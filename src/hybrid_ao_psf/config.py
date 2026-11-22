@@ -83,6 +83,7 @@ class HybridConfiguration(Configuration):
     one_ngs_displacements: tuple[float, ...] = (0, 10, 30, 50, 70)
     multi_ngs_displacements: tuple[float, ...] = (20, 40)
     lo_actuation_gain: float = 1.0
+    reconstructor_noise_variance_multiplier: float = 1.0
 
 
 def load_configuration(
@@ -414,6 +415,7 @@ def _decode_ho_configuration(ini_source, dtype):
         "OneNGSDisplacements",
         "MultiNGSDisplacements",
         "LOActuationGain",
+        "ReconstructorNoiseVarianceMultiplier",
     }
     if set(section) - allowed:
         raise ValueError(
@@ -453,6 +455,19 @@ def _decode_ho_configuration(ini_source, dtype):
     )
     if not np.isfinite(actuation) or actuation <= 0:
         raise ValueError("hybrid.LOActuationGain must be positive and finite")
+    prior_multiplier = (
+        read_ini_scalar(
+            section,
+            "ReconstructorNoiseVarianceMultiplier",
+            label="hybrid.ReconstructorNoiseVarianceMultiplier",
+        )
+        if "ReconstructorNoiseVarianceMultiplier" in section
+        else 1.0
+    )
+    if not np.isfinite(prior_multiplier) or prior_multiplier <= 0:
+        raise ValueError(
+            "hybrid.ReconstructorNoiseVarianceMultiplier must be positive and finite"
+        )
     request = HybridRequest(
         dtype=section.get("Precision", "float32") if dtype is None else dtype,
         science_positions=science.directions,
@@ -477,6 +492,7 @@ def _decode_ho_configuration(ini_source, dtype):
         lo_model=LowOrderModel.HO_PSF_DRIVEN,
         noise_model=noise_model,
         lo_actuation_gain=float(actuation),
+        reconstructor_noise_variance_multiplier=float(prior_multiplier),
         one_ngs_displacements=_read_displacements(
             section, "OneNGSDisplacements", (0, 10, 30, 50, 70)
         ),

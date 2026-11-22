@@ -131,7 +131,12 @@ def _ho_prediction_values(prediction):
     _check_ho_prediction(prediction)
     d = prediction.diagnostics
     dtype = np.dtype(np.float64)
-    values = {"optical/centroid_scale": d.optical.centroid_scale}
+    values = {
+        "optical/centroid_scale": d.optical.centroid_scale,
+        "optical/reconstructor_noise_variance_multiplier": u.Quantity(
+            d.optical.reconstructor_noise_variance_multiplier, u.one, dtype=dtype
+        ),
+    }
     for name in (
         "pixel_scale",
         "photons_per_frame",
@@ -219,6 +224,12 @@ def _ho_prediction_fields(prediction, num_ngs):
 
 def _read_ho_prediction(values, dtype):
     """Restore a self-contained typed prediction and check its scientific terms."""
+    if "reconstructor_noise_variance_multiplier" not in values["optical"]:
+        raise ValueError(
+            "HO PSF-Driven optical diagnostics require "
+            "reconstructor_noise_variance_multiplier; regenerate the result "
+            "with the current model."
+        )
     controls = values["control"]
     scalar = controls["scalar_feedback"]
     feedback = ScalarFeedback(

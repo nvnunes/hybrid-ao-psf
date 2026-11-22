@@ -396,10 +396,23 @@ DiagnosticsLevel = debug
     )
     parsed = load_configuration(ini)
     assert parsed.noise_model == noise_mode
+    assert parsed.reconstructor_noise_variance_multiplier == 1
+    ini_text = ini.read_text()
+    for invalid in ("0", "-1", "nan", "inf"):
+        ini.write_text(ini_text + f"ReconstructorNoiseVarianceMultiplier = {invalid}\n")
+        with pytest.raises(ValueError, match="positive and finite|finite"):
+            load_configuration(ini)
+    ini.write_text(ini_text + "ReconstructorNoiseVarianceMultiplier = 1.25\n")
+    parsed = load_configuration(ini)
+    assert parsed.reconstructor_noise_variance_multiplier == 1.25
     assert parsed.one_ngs_displacements == (0, 10, 30, 50, 70)
     result = run_configuration(ini)
     loaded = load_result(tmp_path / "result.h5")
     np.testing.assert_array_equal(result.psfs, loaded.psfs)
+    assert (
+        loaded.diagnostics.ho_psf_driven.diagnostics.optical.reconstructor_noise_variance_multiplier
+        == 1.25
+    )
     with h5py.File(tmp_path / "result.h5") as saved:
         assert saved["simulation/name"].asstr()[()] == "ho-psf-driven"
         assert saved["simulation/precision"].asstr()[()] == "float32"
@@ -551,3 +564,122 @@ def test_debug_declarations_require_the_matching_prediction_contract(physical_mo
         "ho-psf-driven", "debug", prediction=prediction, num_ngs=2, **kwargs
     )
     assert specs["ho_psf_driven/ngs/psfs"]["shape"] == (2, 41, 41)
+
+
+@pytest.mark.parametrize(
+    "multiplier",
+    [0, -1, np.nan, np.inf, [1.25], [1, 2], np.array([1.25]), np.array([1, 2])],
+)
+def test_invalid_prior_multiplier_fails_before_loading(physical_model, multiplier):
+    config, _ = physical_model
+    config.ngs_psf_file.unlink()
+    with pytest.raises(ValueError, match="ReconstructorNoiseVarianceMultiplier"):
+        HoPsfDrivenModel(
+            replace(config, reconstructor_noise_variance_multiplier=multiplier)
+        )
+
+
+@pytest.mark.parametrize("noise_mode", ["gaussian", "numerical"])
+@pytest.mark.parametrize("num_ngs", [1, 2, 3])
+def test_prior_multiplier_scales_only_calculated_prior(
+    physical_model, monkeypatch, tmp_path, noise_mode, num_ngs
+):
+    import hybrid_ao_psf._ho_noise as noise
+
+    monkeypatch.setattr(noise, "_ONE_NGS_NOISE_FRAMES", 4096)
+    monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 4096)
+    config, provider = physical_model
+    request = replace(
+        config.request,
+        ngs_positions=[[-10, 0], [10, 0], [0, 15]][:num_ngs] * u.arcsec,
+        ngs_magnitude=[12, 13, 14][:num_ngs] * u.mag,
+    )
+    config = replace(config, request=request, noise_model=noise_mode)
+    model = HoPsfDrivenModel(config)
+    adjusted = HoPsfDrivenModel(
+        replace(config, reconstructor_noise_variance_multiplier=1.25)
+    )
+    args = {
+        "ngs_positions": request.ngs_positions,
+        "ngs_magnitude": request.ngs_magnitude,
+        "science_positions": request.science_positions,
+        "zenith_angle": request.zenith_angle,
+        "diagnostics_level": "debug",
+    }
+    original = model.predict(**args)
+    scaled = adjusted.predict(**args)
+    prior = original.diagnostics.ngs.reconstructor_noise_covariance
+    np.testing.assert_array_equal(
+        scaled.diagnostics.ngs.reconstructor_noise_covariance, 1.25 * prior
+    )
+    for field in (
+        "photons_per_frame",
+        "sensing_gains",
+        "wfs_noise_variances",
+        "coma_response_coefficients",
+    ):
+        np.testing.assert_array_equal(
+            getattr(original.diagnostics.ngs, field),
+            getattr(scaled.diagnostics.ngs, field),
+        )
+    assert (
+        original.diagnostics.control.effective_gain
+        == scaled.diagnostics.control.effective_gain
+    )
+    if num_ngs > 1:
+        assert not np.array_equal(
+            original.diagnostics.control.reconstructor,
+            scaled.diagnostics.control.reconstructor,
+        )
+
+    # The same explicit prior gives exactly the same prediction, independent
+    # of the configured multiplier, including the seeded numerical blur.
+    explicit = model.predict(**args, reconstructor_noise_covariance=1.25 * prior)
+    override = adjusted.predict(**args, reconstructor_noise_covariance=1.25 * prior)
+    for prediction in (explicit, override):
+        np.testing.assert_array_equal(
+            prediction.displacement_distribution.covariance,
+            scaled.displacement_distribution.covariance,
+        )
+        assert (
+            prediction.diagnostics.optical.reconstructor_noise_variance_multiplier == 1
+        )
+        if noise_mode == "numerical":
+            np.testing.assert_array_equal(
+                prediction.displacement_distribution.noise_displacements,
+                scaled.displacement_distribution.noise_displacements,
+            )
+    assert scaled.diagnostics.optical.reconstructor_noise_variance_multiplier == 1.25
+    result = simulate(request, provider, lo_model=adjusted)
+    loaded = load_result(save_result(tmp_path / "scaled-prior.h5", result))
+    assert (
+        loaded.diagnostics.ho_psf_driven.diagnostics.optical.reconstructor_noise_variance_multiplier
+        == 1.25
+    )
+    np.testing.assert_array_equal(loaded.psfs, result.psfs)
+
+
+def test_missing_required_optical_diagnostic_is_rejected_clearly(
+    physical_model, tmp_path, monkeypatch
+):
+    from hybrid_ao_psf import result_io
+
+    config, provider = physical_model
+    result = simulate(config.request, provider, lo_model=HoPsfDrivenModel(config))
+    field = "ho_psf_driven/optical/reconstructor_noise_variance_multiplier"
+    path = tmp_path / "missing-prior-multiplier.h5"
+    # Omit both the value and its declaration, so AO Core can read the file
+    # and Hybrid validates the required model-specific diagnostic family.
+    with monkeypatch.context() as saving:
+        for name in ("diagnostic_values", "diagnostic_fields"):
+            original = getattr(result_io, name)
+
+            def omit_field(*args, _function=original, **kwargs):
+                values = _function(*args, **kwargs)
+                values.pop(field)
+                return values
+
+            saving.setattr(result_io, name, omit_field)
+        save_result(path, result)
+    with pytest.raises(ValueError, match="require.*multiplier; regenerate"):
+        load_result(path)

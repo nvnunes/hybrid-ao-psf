@@ -110,9 +110,14 @@ class _HoControlDiagnostics(_ControlSolution, _PhysicalRecord):
 
 @dataclass(frozen=True, kw_only=True, eq=False)
 class _HoOpticalDiagnostics(_PhysicalRecord):
-    """Optical centroid normalization, independent of LO actuation gain."""
+    """Optical angular calibration and the applied design-prior adjustment.
+
+    The multiplier scales only a calculated noise prior. It is one when an
+    explicit prior matrix is supplied; physical WFS noise and LO gain are separate.
+    """
 
     centroid_scale: u.Quantity
+    reconstructor_noise_variance_multiplier: float
 
     def __post_init__(self):
         object.__setattr__(
@@ -126,6 +131,12 @@ class _HoOpticalDiagnostics(_PhysicalRecord):
                 dtype=self.centroid_scale.dtype,
             ),
         )
+        multiplier = float(self.reconstructor_noise_variance_multiplier)
+        if not np.isfinite(multiplier) or multiplier <= 0:
+            raise ValueError(
+                "Reconstructor noise variance multiplier must be positive and finite"
+            )
+        object.__setattr__(self, "reconstructor_noise_variance_multiplier", multiplier)
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -138,6 +149,9 @@ class HoPsfDrivenDiagnostics:
 
     Attributes:
         optical: ``centroid_scale`` is scalar mas per detector centroid pixel.
+            ``reconstructor_noise_variance_multiplier`` is the positive,
+            dimensionless factor applied to the calculated design prior, or
+            one for an explicitly supplied prior. It does not scale WFS noise.
         ngs: ``psfs`` has shape (N,y,x) and contains incident-photon fractions.
             ``pixel_scale`` is (N,) in mas per image pixel; ``photons_per_frame``
             is (N,) in photons. ``sensing_gains`` is dimensionless (N,);

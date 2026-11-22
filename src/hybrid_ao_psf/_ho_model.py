@@ -56,6 +56,7 @@ class _MeasuredNgs:
     variances: np.ndarray
     responses: np.ndarray
     prior: np.ndarray
+    prior_multiplier: float
     widths: np.ndarray | None
     energies: np.ndarray | None
 
@@ -135,6 +136,14 @@ def _validate_configuration(configuration):
         or configuration.lo_actuation_gain <= 0
     ):
         raise ValueError("LOActuationGain must be positive and finite")
+    if (
+        np.ndim(configuration.reconstructor_noise_variance_multiplier) != 0
+        or not np.isfinite(configuration.reconstructor_noise_variance_multiplier)
+        or configuration.reconstructor_noise_variance_multiplier <= 0
+    ):
+        raise ValueError(
+            "ReconstructorNoiseVarianceMultiplier must be positive and finite"
+        )
     for name, values in (
         ("OneNGSDisplacements", configuration.one_ngs_displacements),
         ("MultiNGSDisplacements", configuration.multi_ngs_displacements),
@@ -326,7 +335,11 @@ class HoPsfDrivenModel:
         widths = energies = None
         if debug or (prior is None and len(positions) > 1):
             widths, energies = _spot_metrics(cube, pixels)
+        prior_multiplier = 1.0
         if prior is None:
+            prior_multiplier = (
+                self.configuration.reconstructor_noise_variance_multiplier
+            )
             prior = (
                 np.zeros((2, 2))
                 if len(positions) == 1
@@ -338,6 +351,7 @@ class HoPsfDrivenModel:
                     self.configuration.low_order_detector,
                 )
             )
+            prior = prior * prior_multiplier
         gains = np.array([state.gain for state in states], dtype=np.float64)
         if np.any(gains <= 0):
             raise ValueError("Supplied NGS spots must give positive sensing gains")
@@ -350,6 +364,7 @@ class HoPsfDrivenModel:
             np.array([state.variance for state in states], dtype=np.float64),
             np.array([state.coma_response for state in states], dtype=np.float64),
             prior.astype(np.float64),
+            prior_multiplier,
             widths,
             energies,
         )
@@ -485,7 +500,8 @@ class HoPsfDrivenModel:
 
         return HoPsfDrivenDiagnostics(
             optical=_HoOpticalDiagnostics(
-                centroid_scale=q(self._optical.centroid_scale, u.mas / u.pix)
+                centroid_scale=q(self._optical.centroid_scale, u.mas / u.pix),
+                reconstructor_noise_variance_multiplier=ngs.prior_multiplier,
             ),
             ngs=_HoNgsDiagnostics(
                 psfs=ngs.images.psfs,
