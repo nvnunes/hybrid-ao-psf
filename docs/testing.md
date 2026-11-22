@@ -104,3 +104,15 @@ Corrupted model-specific fields and declared precision mismatches are rejected.
 A fresh-process CLI test forbids MASTSEL and native imports; saved results load
 after removing the fitted product/provider files. Existing MASTSEL golden,
 correction and standalone tests protect that peer path.
+
+## HO PSF-Driven Coverage
+
+`test_ho_model.py` exercises physical construction, binary/centred pupil and
+read-noise rejection, fixed float64 calculation/cached state, output precision,
+prior/noise separation, actuation-gain equivalence, configured asymmetric LGS
+geometry and independent HO timing. It uses synthetic PSF files and shared
+physical INI sections, with no native runtime or fitted products.
+`test_ho_noise.py` checks deterministic sampling, Lyapunov consistency,
+self-contained saved numerical distributions, odd/even image rendering and
+non-Gaussian shape at fixed total covariance. Existing peer-model regressions
+remain in the full suite.

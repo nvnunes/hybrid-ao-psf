@@ -17,6 +17,12 @@ from ._e2e_prediction import (
     _check_saved_prediction,
     _NgsDiagnostics,
 )
+from ._ho_diagnostic_io import (
+    _ho_prediction_fields,
+    _ho_prediction_values,
+    _read_ho_prediction,
+)
+from ._ho_prediction import HoPsfDrivenPrediction
 from ._lo_model import (
     _ControlSolution,
     _LowOrderCovariances,
@@ -49,9 +55,13 @@ _COMMAND_COVARIANCE_FIELDS = {
     "atmospheric_command": ("atmospheric_command_covariance", (2, 2)),
     "ho_command": ("ho_command_covariance", (2, 2)),
     "atmospheric_ho_command": ("atmospheric_ho_command_covariance", (2, 2)),
-    "science_atmospheric_command": ("science_atmospheric_command_covariance", ("num_sci", 2, 2)),
+    "science_atmospheric_command": (
+        "science_atmospheric_command_covariance",
+        ("num_sci", 2, 2),
+    ),
     "science_ho_command": ("science_ho_command_covariance", ("num_sci", 2, 2)),
 }
+
 
 def _field(dtype: str, shape: tuple = (), unit: str | None = None) -> dict[str, Any]:
     spec = {"dtype": dtype, "shape": shape}
@@ -273,6 +283,9 @@ def _restore_diagnostics(
         covariance=CovarianceDiagnostics(**covariance),
         mastsel=mastsel,
         e2e_calibrated=prediction,
+        ho_psf_driven=_read_ho_prediction(values["ho_psf_driven"], dtype)
+        if "ho_psf_driven" in values
+        else None,
         psfs_ho=values["psfs_ho"].to_value(u.one) if "psfs_ho" in values else None,
     )
 
@@ -284,6 +297,7 @@ def diagnostic_fields(
     dtype: DTypeLike = np.float32,
     psf_shape: tuple[int, int] | None = None,
     num_ngs: int | None = None,
+    prediction: HoPsfDrivenPrediction | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Declare the diagnostics a Hybrid simulation saves for a model and level.
 
@@ -295,15 +309,22 @@ def diagnostic_fields(
         num_ngs: Active NGS count. Omit it for batches that use the AO Core
             ``num_ngs`` slot axis. E2E matrix fields then express each
             combined NGS-tilt axis as ``(num_ngs, 2)``.
+        prediction: Required for HO PSF-Driven debug declarations. Supply the
+            executed debug ``result.diagnostics.ho_psf_driven`` prediction at
+            dtype. It supplies NGS image dimensions, distribution type and
+            noise-sample count. Other models/levels do not use this argument.
 
     Returns:
         AO Core field declarations, keyed by paths relative to ``/diagnostics``.
         The shapes describe one observation. Callers saving batches align
-        values on the NGS slot axis.
+        values on the NGS slot axis. HO debug image/sample dimensions are
+        fixed by prediction; batch callers must group compatible shapes.
+        This operation does not pad those dimensions.
 
     Raises:
-        ValueError: If the model or level is invalid or a required dimension
-            is missing.
+        ValueError: If the model or level is invalid, a required dimension or
+            HO debug prediction is missing, or its output dtype disagrees.
+        TypeError: If a supplied HO debug prediction has the wrong type.
     """
     model = LowOrderModel(lo_model)
     level = DiagnosticsLevel(level)
@@ -323,6 +344,25 @@ def diagnostic_fields(
                 for name, spec in _mastsel_fields(
                     precision, "num_ngs" if num_ngs is None else num_ngs, debug
                 ).items()
+            }
+        )
+    elif model is LowOrderModel.HO_PSF_DRIVEN and debug:
+        if prediction is None:
+            raise ValueError("HO PSF-Driven debug declarations require its prediction")
+        if not isinstance(prediction, HoPsfDrivenPrediction):
+            raise TypeError("prediction must be a HoPsfDrivenPrediction")
+        if prediction.displacement_distribution.dtype.name != precision:
+            raise ValueError("HO debug prediction must match declared output dtype")
+        if (
+            num_ngs is not None
+            and prediction.diagnostics is not None
+            and num_ngs != len(prediction.diagnostics.ngs.sensing_gains)
+        ):
+            raise ValueError("num_ngs must match the HO debug prediction")
+        specs.update(
+            {
+                f"ho_psf_driven/{name}": spec
+                for name, spec in _ho_prediction_fields(prediction, num_ngs).items()
             }
         )
     elif debug:
@@ -382,4 +422,13 @@ def diagnostic_values(diagnostics: HybridDiagnostics | None) -> dict[str, Any]:
         )
     if diagnostics.psfs_ho is not None:
         values["psfs_ho"] = u.Quantity(diagnostics.psfs_ho, u.one, copy=False)
+    if diagnostics.ho_psf_driven is not None:
+        values.update(
+            {
+                f"ho_psf_driven/{name}": value
+                for name, value in _ho_prediction_values(
+                    diagnostics.ho_psf_driven
+                ).items()
+            }
+        )
     return values

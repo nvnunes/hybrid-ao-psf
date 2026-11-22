@@ -30,9 +30,7 @@ def _result_diagnostic_fields(
     if configured:
         model = LowOrderModel(simulation["name"])
         level = DiagnosticsLevel(simulation["diagnostics_level"])
-        num_ngs = (
-            len(options["ngs_r"]) if model is LowOrderModel.E2E_CALIBRATED else None
-        )
+        num_ngs = len(options["ngs_r"]) if model is not LowOrderModel.MASTSEL else None
     else:
         diagnostics = result.diagnostics
         if diagnostics is None:
@@ -42,6 +40,7 @@ def _result_diagnostic_fields(
         debug = (
             diagnostics.psfs_ho is not None
             or calibrated is not None
+            or diagnostics.ho_psf_driven is not None
             or (mastsel is not None and mastsel.effective_ini is not None)
         )
         level = DiagnosticsLevel.DEBUG if debug else DiagnosticsLevel.VALIDATION
@@ -50,17 +49,24 @@ def _result_diagnostic_fields(
             if mastsel is not None or diagnostics.covariance.psd_clipped is not None
             else LowOrderModel.E2E_CALIBRATED
         )
+        if diagnostics.ho_psf_driven is not None:
+            model = LowOrderModel.HO_PSF_DRIVEN
         num_ngs = None
         if mastsel is not None:
             num_ngs = len(mastsel.ngs_metrics.ee)
         elif calibrated is not None:
             num_ngs = len(calibrated.diagnostics.ngs.metrics.ee)
+        elif diagnostics.ho_psf_driven is not None:
+            num_ngs = len(diagnostics.ho_psf_driven.diagnostics.ngs.sensing_gains)
     specs = diagnostic_fields(
         model,
         level,
         dtype=result.psfs.dtype,
         psf_shape=result.psfs.shape[-2:],
         num_ngs=num_ngs,
+        prediction=result.diagnostics.ho_psf_driven
+        if result.diagnostics is not None
+        else None,
     )
     if not configured:
         specs = {path: spec for path, spec in specs.items() if path in values}
@@ -89,6 +95,20 @@ def _check_result_diagnostics(result: HybridResult) -> None:
         ):
             raise ValueError(
                 "Diagnostic ctot must match the applied distribution covariance."
+            )
+
+    if diagnostics.ho_psf_driven is not None:
+        if diagnostics.covariance.psd_clipped is not None:
+            raise ValueError("HO PSF-Driven results do not apply covariance clipping")
+        covariance = diagnostics.ho_psf_driven.displacement_distribution.covariance
+        if not np.allclose(
+            ctot.value,
+            covariance.value,
+            rtol=max(1e-10, 16 * np.finfo(ctot.dtype).eps),
+            atol=1e-8,
+        ):
+            raise ValueError(
+                "Diagnostic ctot must match the applied HO PSF-Driven distribution"
             )
 
 

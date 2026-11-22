@@ -12,6 +12,7 @@ from dataclasses import replace
 from io import StringIO
 
 import numpy as np
+from ao_core.models.optics import covariance_matched_displacement_otfs
 from ao_core.photometry import (
     magnitudes_to_effective_photons_per_second,
 )
@@ -21,6 +22,8 @@ from scipy.fft import fft2, ifft2
 
 from ._coordinates import _cartesian_to_polar
 from ._e2e_model import E2ECalibratedModel
+from ._ho_model import HoPsfDrivenModel
+from ._ho_prediction import NumericalLowOrderDistribution
 from ._mastsel import (
     MastselModel,
     _capture_mastsel,
@@ -64,7 +67,7 @@ from .psf_files import PsfFileProvider
 def _validate_simulation_inputs(
     request: HybridRequest,
     science_psfs: PsfProvider,
-    lo_model: MastselModel | E2ECalibratedModel,
+    lo_model: MastselModel | E2ECalibratedModel | HoPsfDrivenModel,
 ) -> None:
     """Check the observation against the selected model before evaluation."""
     if not isinstance(request, HybridRequest):
@@ -77,11 +80,13 @@ def _validate_simulation_inputs(
             and lo_model.ngs_magnitude_zeropoint is None
         ):
             raise ValueError("MASTSEL magnitudes require ngs_magnitude_zeropoint.")
-    elif isinstance(lo_model, E2ECalibratedModel):
+    elif isinstance(lo_model, (E2ECalibratedModel, HoPsfDrivenModel)):
         if request.ngs_magnitude is None:
             raise ValueError("E2E-calibrated prediction requires ngs_magnitude.")
     else:
-        raise TypeError("lo_model must be a MastselModel or E2ECalibratedModel.")
+        raise TypeError(
+            "lo_model must be a MastselModel, E2ECalibratedModel or HoPsfDrivenModel."
+        )
 
 
 def _provider_at_precision[Provider](provider: Provider, dtype: np.dtype) -> Provider:
@@ -92,6 +97,27 @@ def _provider_at_precision[Provider](provider: Provider, dtype: np.dtype) -> Pro
     ):
         return provider._with_dtype(dtype)
     return provider
+
+
+def _prepare_observation(request, model):
+    """Prepare physical observations at the model's calculation precision.
+
+    Older models keep cast-before-unit-conversion arithmetic. HO physical
+    calculations use float64 independently of image/output precision.
+    """
+    dtype = np.float64 if isinstance(model, HoPsfDrivenModel) else request.dtype
+    values = {}
+    for name, unit in (
+        ("science_positions", u.arcsec),
+        ("ngs_positions", u.arcsec),
+        ("ngs_flux", u.photon / u.s),
+        ("ngs_magnitude", u.mag),
+        ("wavelength", u.um),
+        ("zenith_angle", u.deg),
+    ):
+        value = getattr(request, name)
+        values[name] = None if value is None else value.astype(dtype).to(unit)
+    return replace(request, **values)
 
 
 def _evaluate_science_psfs(
@@ -154,9 +180,7 @@ def _simulate_mastsel(
     )
 
 
-def _predict_mastsel(
-    request: HybridRequest, model: MastselModel
-) -> _MastselPrediction:
+def _predict_mastsel(request: HybridRequest, model: MastselModel) -> _MastselPrediction:
     """Evaluate and condition MASTSEL covariance at the requested precision."""
     ngs_metrics = _provider_at_precision(model.ngs_metrics, request.dtype)
     metrics = ngs_metrics.evaluate(
@@ -297,6 +321,54 @@ def _simulate_calibrated(
     )
 
 
+def _simulate_ho_psf_driven(request, science, model):
+    """Apply the calculated distribution on the supplied square science grid."""
+    if science.psfs.shape[-2] != science.psfs.shape[-1]:
+        raise ValueError("HO PSF-Driven requires square science PSFs")
+    if not np.isclose(
+        science.metadata.tel_diameter.to_value(u.m),
+        model.configuration.telescope.diameter.to_value(u.m),
+        rtol=1e-6,
+    ):
+        raise ValueError(
+            "Science PSF telescope diameter differs from model configuration"
+        )
+    model = model.prepare(dtype=request.dtype)
+    prediction = model.predict(
+        ngs_positions=request.ngs_positions,
+        ngs_magnitude=request.ngs_magnitude,
+        science_positions=request.science_positions,
+        zenith_angle=request.zenith_angle,
+        diagnostics_level=request.diagnostics_level,
+    )
+    distribution = prediction.displacement_distribution
+    psfs = np.array(science.psfs, dtype=request.dtype, copy=True)
+    if isinstance(distribution, NumericalLowOrderDistribution):
+        _apply_numerical_displacements(psfs, distribution, science.pixel_scale)
+    else:
+        _apply_displacement_mixture(
+            psfs, distribution, science.pixel_scale, request.dtype
+        )
+    covariance = distribution.covariance
+    diagnostics = None
+    if request.diagnostics_level is not DiagnosticsLevel.NONE:
+        debug = request.diagnostics_level is DiagnosticsLevel.DEBUG
+        diagnostics = HybridDiagnostics(
+            covariance=CovarianceDiagnostics(
+                ctot=covariance, psd_valid_mask=_displacement_psd_mask(covariance)
+            ),
+            ho_psf_driven=prediction if debug else None,
+            psfs_ho=science.psfs if debug else None,
+        )
+    return HybridResult(
+        positions=request.science_positions,
+        psfs=psfs,
+        jitter=_jitter_from_ctot(covariance),
+        metadata=science.metadata,
+        diagnostics=diagnostics,
+    )
+
+
 def _apply_displacement_mixture(
     psfs: np.ndarray,
     distribution: LowOrderDistribution,
@@ -318,6 +390,25 @@ def _apply_displacement_mixture(
                 )
             )
             for matrices in distribution.covariances.value
+        ]
+    )
+    apply_finite_fov_otfs(psfs, otfs)
+
+
+def _apply_numerical_displacements(psfs, distribution, pixel_scale):
+    """Render the reference covariance-matched noise OTF on the science grid."""
+    side = 2 * psfs.shape[-1]
+    pixel = float(pixel_scale.to_value(u.mas))
+    noise_otf, _ = covariance_matched_displacement_otfs(
+        distribution.noise_displacements.to_value(u.mas),
+        distribution.noise_covariance.to_value(u.mas**2),
+        pixel,
+        side,
+    )
+    otfs = np.stack(
+        [
+            image_plane_gaussian_otf(covariance / pixel**2, (side, side)) * noise_otf
+            for covariance in distribution.noiseless_covariance.to_value(u.mas**2)
         ]
     )
     apply_finite_fov_otfs(psfs, otfs)
@@ -728,12 +819,12 @@ def simulate(
     request: HybridRequest,
     science_psfs: PsfProvider,
     *,
-    lo_model: MastselModel | E2ECalibratedModel,
+    lo_model: MastselModel | E2ECalibratedModel | HoPsfDrivenModel,
 ) -> HybridResult:
     """Run the selected low-order model and blur one field of science PSFs.
 
-    The science provider determines the sampling and flux convention. Both
-    low-order models use the same finite-field convolution. E2E-Calibrated
+    The science provider determines the sampling and flux convention. The
+    low-order models share finite-field convolution. E2E-Calibrated
     uses the full calibrated two-Gaussian mixture. The operation borrows the
     providers, prepares them for the request dtype when needed, and returns
     independent result arrays.
@@ -744,7 +835,7 @@ def simulate(
             in the calibrated convention for E2E-Calibrated.
         science_psfs: Image provider evaluated at the science coordinates,
             zenith angle and wavelength of the request.
-        lo_model: Configured MASTSEL or E2E-Calibrated model, including its NGS
+        lo_model: Configured MASTSEL, E2E-Calibrated or HO PSF-Driven model, including its NGS
             provider and photometry settings.
 
     Returns:
@@ -756,10 +847,13 @@ def simulate(
             provider support or produce invalid scientific results.
     """
     _validate_simulation_inputs(request, science_psfs, lo_model)
+    request = _prepare_observation(request, lo_model)
     science_psfs = _provider_at_precision(science_psfs, request.dtype)
     science = _evaluate_science_psfs(request, science_psfs)
     if isinstance(lo_model, MastselModel):
         return _simulate_mastsel(request, science, lo_model)
+    if isinstance(lo_model, HoPsfDrivenModel):
+        return _simulate_ho_psf_driven(request, science, lo_model)
     return _simulate_calibrated(request, science, lo_model)
 
 

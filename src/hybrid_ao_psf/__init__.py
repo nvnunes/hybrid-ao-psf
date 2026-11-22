@@ -62,6 +62,12 @@ from ._covariance_calibration import (
 from ._diagnostic_io import diagnostic_fields, diagnostic_values
 from ._e2e_model import E2ECalibratedModel, load_e2e_calibrated_model
 from ._e2e_prediction import E2ELowOrderDiagnostics, E2ELowOrderPrediction
+from ._ho_model import HoPsfDrivenModel
+from ._ho_prediction import (
+    HoPsfDrivenDiagnostics,
+    HoPsfDrivenPrediction,
+    NumericalLowOrderDistribution,
+)
 from ._mastsel import MastselModel
 from ._noise_blur import NoiseBlurModel
 from ._reconstructor_calibration import (
@@ -205,6 +211,10 @@ __all__ = [  # noqa: RUF022
     "load_psf_metric_interpolator",
     # Calibrated low-order prediction
     "E2ECalibratedModel",
+    "HoPsfDrivenModel",
+    "HoPsfDrivenPrediction",
+    "NumericalLowOrderDistribution",
+    "HoPsfDrivenDiagnostics",
     "load_e2e_calibrated_model",
     "E2ELowOrderDiagnostics",
     "E2ELowOrderPrediction",

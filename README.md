@@ -1,11 +1,11 @@
 # Hybrid AO PSF
 
 Hybrid AO PSF is a standalone Python engine for producing adaptive-optics
-science PSFs by combining interpolated high-order PSFs with either MASTSEL or
-E2E-calibrated low-order motion. Researchers can run one simulation directly
+science PSFs by combining interpolated high-order PSFs with MASTSEL,
+E2E-Calibrated or HO PSF-Driven low-order motion. Researchers can run one simulation directly
 from an INI file or use the typed Python API from a larger orchestration system.
 
-The project owns Hybrid-specific interpolation products, both low-order models,
+The project owns Hybrid-specific interpolation products, low-order models,
 scientific execution, engine diagnostics, and standalone results. AO Core
 provides shared configuration, control, reconstruction, photometry, and
 PSF metadata and measurements.
@@ -47,7 +47,8 @@ The configured HDF5 result is written at the same time. For callers that
 already manage loaded interpolation providers, `simulate()` is the lower-level
 stateless operation. MASTSEL is the default; see
 [Calibrated prediction](docs/e2e-model.md) for the calibrated model and
-[Configuration](docs/configuration.md) for both INI formats.
+[HO PSF-Driven prediction](docs/ho-psf-driven.md) for the calculated model, and
+[Configuration](docs/configuration.md) for their INI formats.
 
 ## Development Setup
 

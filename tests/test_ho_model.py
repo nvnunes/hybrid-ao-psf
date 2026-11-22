@@ -1,0 +1,553 @@
+"""Calculated prediction from physical inputs and independent synthetic PSF files."""
+
+from dataclasses import replace
+from functools import partial
+
+import h5py
+import numpy as np
+import pytest
+from ao_core.models.config import (
+    AtmosphereConfig,
+    Configuration,
+    DetectorConfig,
+    FittingConfig,
+    LensletConfig,
+    LoopConfig,
+    Pupil,
+    SourceConfig,
+    TelescopeConfig,
+)
+from astropy import units as u
+
+from hybrid_ao_psf import (
+    HoPsfDrivenModel,
+    HybridConfiguration,
+    HybridRequest,
+    PsfSamples,
+    build_psf_interpolator,
+    load_result,
+    save_psf_interpolator,
+    save_result,
+    simulate,
+)
+from hybrid_ao_psf._ho_optics import _prepare_pupil_modes
+
+
+@pytest.fixture
+def physical_model(tmp_path, monkeypatch):
+    # Resolve the same physical integrals on a smaller numerical grid. No native
+    # modes, telemetry, model coefficients or software enter this fixture.
+    import hybrid_ao_psf._ho_covariance as covariance
+
+    monkeypatch.setattr(covariance, "_COMA_GRID_SIDE", 128)
+    monkeypatch.setattr(covariance, "_COMA_GRID_WIDTH", 32.0)
+    monkeypatch.setattr(covariance, "_COMA_FREQUENCY_CUTOFF", 1.2)
+    monkeypatch.setattr(covariance, "_TILT_FOURIER_SIDE", 256)
+    monkeypatch.setattr(covariance, "_TILT_FREQUENCY_ORDER", 12)
+    monkeypatch.setattr(covariance, "_TILT_TRANSVERSE_ORDER", 8)
+    monkeypatch.setattr(covariance, "_TILT_TRANSVERSE_LIMIT", 0.6)
+    monkeypatch.setattr(
+        covariance,
+        "wind_aligned_tilt_covariance",
+        partial(covariance.wind_aligned_tilt_covariance, frequency_max=4),
+    )
+    y, x = np.mgrid[:24, :24] - 11.5
+    pupil = ((x * x + y * y <= 12**2) & (x * x + y * y >= 2**2)).astype(float)
+    y, x = np.mgrid[-20:21, -20:21]
+    image = np.exp(-(x * x + y * y) / (2 * 4**2))
+    image *= 0.8 / image.sum()
+    field = np.array([[-20, -20], [-20, 20], [20, -20], [20, 20]])
+    samples = PsfSamples(
+        x=field[:, 0] * u.arcsec,
+        y=field[:, 1] * u.arcsec,
+        psfs=np.repeat(image[None], 4, axis=0),
+        wavelength=710 * u.nm,
+        zenith_angle=20 * u.deg,
+        pixel_scale=10 * u.mas,
+        tel_diameter=8 * u.m,
+        tel_pupil=pupil * u.one,
+    )
+    provider = build_psf_interpolator(samples, dtype=np.float64)
+    path = tmp_path / "ngs.pkl"
+    save_psf_interpolator(provider, path)
+    physical = Configuration(
+        telescope=TelescopeConfig(diameter=8 * u.m, zenith_angle=20 * u.deg),
+        atmosphere=AtmosphereConfig(
+            reference_wavelength=500 * u.nm,
+            fried_parameter=0.18 * u.m,
+            outer_scale=25 * u.m,
+            layer_heights=[0, 5000] * u.m,
+            layer_weights=[0.7, 0.3] * u.one,
+            wind_speeds=[8, 15] * u.m / u.s,
+            wind_directions=[0, 45] * u.deg,
+        ),
+        pupil=Pupil(amplitude=pupil, pitch=(8 / 24) * u.m),
+        high_order_sources=SourceConfig(
+            directions=[[0, 0], [20, -10]] * u.arcsec, height=90000 * u.m
+        ),
+        high_order_lenslets=LensletConfig(grid_offsets=[[0.1, 0.2], [-0.2, 0.3]] * u.m),
+        low_order_sources=SourceConfig(wavelengths=[710] * u.nm),
+        fitting=FittingConfig(
+            directions=[[0, 0], [5, 10]] * u.arcsec, weights=[0.4, 0.6] * u.one
+        ),
+        low_order_detector=DetectorConfig(
+            pixel_scale=(710e-9 / ((8 / 24) * 96) * 6 * u.rad.to(u.mas))
+            * u.mas
+            / u.pix,
+            field_of_view=5 * u.pix,
+            read_noise=0.5 * u.electron,
+            threshold=0 * u.electron,
+            lenslet_counts=[1] * u.one,
+        ),
+        low_order_loop=LoopConfig(
+            gain=0.3 * u.one, frame_rate=500 * u.Hz, delay_frames=2
+        ),
+        high_order_loop=LoopConfig(
+            gain=0.4 * u.one, frame_rate=1000 * u.Hz, delay_frames=1
+        ),
+    )
+    request = HybridRequest(
+        science_positions=[[0, 0], [5, 10]] * u.arcsec,
+        ngs_positions=[[-10, 0], [10, 0]] * u.arcsec,
+        ngs_magnitude=[12, 13] * u.mag,
+        wavelength=710 * u.nm,
+        zenith_angle=20 * u.deg,
+        dtype="float64",
+        diagnostics_level="debug",
+    )
+    config = HybridConfiguration.from_config(
+        physical,
+        request=request,
+        science_psf_file=path,
+        ngs_psf_file=path,
+        ngs_metric_file=None,
+        output=tmp_path / "output.h5",
+        source=tmp_path / "test.ini",
+        base_config="",
+        lo_model="ho-psf-driven",
+        ngs_magnitude_zeropoint=1e10 * u.photon / (u.m**2 * u.s),
+    )
+    return config, provider
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("indices", [[0], [0, 1]])
+def test_prediction_is_physical_cached_and_self_contained(
+    physical_model, dtype, indices, tmp_path
+):
+    config, provider = physical_model
+    request = replace(
+        config.request,
+        ngs_positions=config.request.ngs_positions[indices],
+        ngs_magnitude=config.request.ngs_magnitude[indices],
+        dtype=dtype,
+    )
+    model = HoPsfDrivenModel(config, dtype=dtype)
+    result = simulate(request, provider, lo_model=model)
+    prediction = result.diagnostics.ho_psf_driven
+    diagnostic = prediction.diagnostics
+    assert result.psfs.dtype == dtype
+    assert prediction.displacement_distribution.dtype == dtype
+    assert diagnostic.ngs.sensing_gains.dtype == np.float64
+    assert diagnostic.control.reconstructor.dtype == np.float64
+    np.testing.assert_allclose(
+        result.jitter.value**2,
+        np.trace(
+            prediction.displacement_distribution.covariance.value, axis1=-2, axis2=-1
+        ),
+        rtol=2e-6,
+    )
+    if len(indices) == 1:
+        np.testing.assert_array_equal(diagnostic.control.reconstructor, np.eye(2))
+    state = model._at_zenith(20 * u.deg)
+    assert state is model._at_zenith(20 * u.deg)
+    assert state.coma.tilt.dtype == np.complex128
+    assert all(layer.weight.dtype == np.float64 for layer in state.coma.layers)
+    path = tmp_path / "result.h5"
+    save_result(path, result)
+    config.ngs_psf_file.unlink()
+    loaded = load_result(path)
+    np.testing.assert_array_equal(loaded.psfs, result.psfs)
+    np.testing.assert_array_equal(
+        loaded.diagnostics.ho_psf_driven.displacement_distribution.covariance,
+        prediction.displacement_distribution.covariance,
+    )
+    with h5py.File(path) as saved:
+        assert "diagnostics/ho_psf_driven/ngs/psfs" in saved
+
+
+def test_physical_calculation_and_cached_state_retain_reference_precision(
+    physical_model, monkeypatch
+):
+    import hybrid_ao_psf._ho_covariance as covariance
+
+    config, _ = physical_model
+    solve = covariance.factor_modal_covariance
+    observed = []
+
+    def capture(matrix):
+        observed.append(matrix.dtype)
+        return solve(matrix)
+
+    monkeypatch.setattr(covariance, "factor_modal_covariance", capture)
+    model = HoPsfDrivenModel(config, dtype="float32")
+    state = model._at_zenith(20 * u.deg)
+    assert observed == [np.dtype("float64")]
+    assert state.coma.coma.dtype == np.complex128
+    assert all(layer.correction.dtype == np.complex128 for layer in state.coma.layers)
+
+
+@pytest.mark.parametrize(
+    "amplitude,match",
+    [
+        (np.ones((24, 24)) * 0.5, "binary"),
+        (np.pad(np.ones((20, 20)), ((0, 4), (2, 2))), "centred"),
+    ],
+)
+def test_unsupported_pupils_are_rejected(amplitude, match):
+    with pytest.raises(ValueError, match=match):
+        _prepare_pupil_modes(
+            Pupil(amplitude=amplitude, pitch=(8 / 24) * u.m), 8 * u.m, 500 * u.nm
+        )
+
+
+def test_zero_read_noise_is_rejected_before_loading(physical_model):
+    config, _ = physical_model
+    config = replace(
+        config,
+        low_order_detector=replace(
+            config.low_order_detector, read_noise=0 * u.electron
+        ),
+    )
+    with pytest.raises(ValueError, match="positive read noise"):
+        HoPsfDrivenModel(config)
+
+
+def test_precision_conversion_reuses_loaded_inputs_without_reopening(physical_model):
+    config, _ = physical_model
+    model = HoPsfDrivenModel(config, dtype="float64")
+    model._at_zenith(20 * u.deg)
+    config.ngs_psf_file.unlink()
+    prepared = model.prepare(dtype="float32")
+    assert prepared.dtype == np.dtype("float32")
+    assert prepared._ngs_psfs is model._ngs_psfs
+    assert prepared._at_zenith(20 * u.deg) is model._at_zenith(20 * u.deg)
+    assert model.dtype == np.dtype("float64")
+
+
+def test_actuation_gain_changes_controller_once_and_leaves_optical_sensing_unchanged(
+    physical_model,
+):
+    config, _ = physical_model
+    with_actuation = replace(config, lo_actuation_gain=1.2)
+    with_gain = replace(
+        config, low_order_loop=replace(config.low_order_loop, gain=0.36 * u.one)
+    )
+    predictions = []
+    for settings in (with_actuation, with_gain):
+        model = HoPsfDrivenModel(settings)
+        request = settings.request
+        predictions.append(
+            model.predict(
+                ngs_positions=request.ngs_positions,
+                ngs_magnitude=request.ngs_magnitude,
+                science_positions=request.science_positions,
+                zenith_angle=request.zenith_angle,
+                diagnostics_level="debug",
+            )
+        )
+    a, b = predictions
+    for key in (
+        "sensing_gains",
+        "wfs_noise_variances",
+        "coma_response_coefficients",
+        "reconstructor_noise_covariance",
+    ):
+        np.testing.assert_array_equal(
+            getattr(a.diagnostics.ngs, key), getattr(b.diagnostics.ngs, key)
+        )
+    np.testing.assert_array_equal(
+        a.displacement_distribution.covariance, b.displacement_distribution.covariance
+    )
+
+
+def test_explicit_prior_is_separate_from_actual_noise_variance(physical_model):
+    config, _ = physical_model
+    model = HoPsfDrivenModel(config)
+    request = config.request
+
+    def predict(prior):
+        return model.predict(
+            ngs_positions=request.ngs_positions,
+            ngs_magnitude=request.ngs_magnitude,
+            science_positions=request.science_positions,
+            zenith_angle=request.zenith_angle,
+            reconstructor_noise_covariance=prior,
+            diagnostics_level="debug",
+        )
+
+    default = predict(None)
+    explicit = predict(np.eye(4) * 1e5 * u.mas**2)
+    np.testing.assert_array_equal(
+        default.diagnostics.ngs.wfs_noise_variances,
+        explicit.diagnostics.ngs.wfs_noise_variances,
+    )
+    assert not np.allclose(
+        default.diagnostics.control.reconstructor,
+        explicit.diagnostics.control.reconstructor,
+    )
+
+
+def test_physical_geometry_and_ho_timing_come_from_configuration(physical_model):
+    config, _ = physical_model
+    model = HoPsfDrivenModel(config)
+    original = model._at_zenith(20 * u.deg).coma
+    changed = replace(
+        config,
+        high_order_sources=replace(
+            config.high_order_sources, directions=[[0, 0], [-15, 30]] * u.arcsec
+        ),
+        high_order_loop=replace(config.high_order_loop, delay_frames=2),
+    )
+    other = HoPsfDrivenModel(changed)._at_zenith(20 * u.deg).coma
+    assert not np.allclose(original.layers[1].correction, other.layers[1].correction)
+    assert model._controller.frame_rate == config.low_order_loop.frame_rate
+    np.testing.assert_array_equal(
+        config.high_order_lenslets.grid_offsets.value, [[0.1, 0.2], [-0.2, 0.3]]
+    )
+
+
+@pytest.mark.parametrize("noise_mode", ["gaussian", "numerical"])
+def test_ini_runs_with_standard_physical_sections_and_no_calibration_files(
+    physical_model, tmp_path, monkeypatch, noise_mode
+):
+    from astropy.io import fits
+
+    from hybrid_ao_psf import load_configuration, run_configuration
+
+    config, _ = physical_model
+    fits.writeto(tmp_path / "pupil.fits", config.pupil.amplitude)
+    ini = tmp_path / "hybrid.ini"
+    ini.write_text("""[telescope]
+TelescopeDiameter = 8
+Resolution = 24
+ZenithAngle = 20
+PathPupil = pupil.fits
+[atmosphere]
+Wavelength = 5e-7
+r0_Value = .18
+L0 = 25
+Cn2Heights = [0, 5000]
+Cn2Weights = [.7, .3]
+WindSpeed = [8, 15]
+WindDirection = [0, 45]
+[sources_HO]
+Zenith = [0, 22.360679775]
+Azimuth = [0, 333.434948823]
+Height = 90000
+[sensor_HO]
+NumberLenslets = [16, 16]
+GridOffsets = [[.1,.2],[-.2,.3]]
+[sources_LO]
+Zenith = [10, 10]
+Azimuth = [180, 0]
+Wavelength = [7.1e-7]
+[sources_science]
+Zenith = [0, 11.180339887]
+Azimuth = [0, 63.434948823]
+Wavelength = [7.1e-7]
+[sensor_LO]
+PixelScale = 60
+FieldOfView = 5
+SigmaRON = .5
+ThresholdWCoG = 0
+NumberLenslets = [1]
+[DM]
+OptimizationZenith = [0, 11.180339887]
+OptimizationAzimuth = [0, 63.434948823]
+OptimizationWeight = [.4,.6]
+[RTC]
+LoopGain_LO = .3
+SensorFrameRate_LO = 500
+LoopDelaySteps_LO = 2
+LoopGain_HO = .4
+SensorFrameRate_HO = 1000
+LoopDelaySteps_HO = 1
+[hybrid]
+LOModel = ho-psf-driven
+ScienceHOPSFPath = ngs.pkl
+NGSHOPSFPath = ngs.pkl
+OutputPath = result.h5
+NGSMagnitude = [12, 13]
+NGSMagZeropoint = 1e10
+Precision = float32
+DiagnosticsLevel = debug
+""")
+    if noise_mode == "numerical":
+        import hybrid_ao_psf._ho_noise as noise
+
+        monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 4096)
+        ini.write_text(ini.read_text() + "NoiseModel = numerical\n")
+    ini.write_text(
+        ini.read_text().replace(
+            "PixelScale = 60",
+            f"PixelScale = {config.low_order_detector.pixel_scale.to_value(u.mas / u.pix):.17g}",
+        )
+    )
+    parsed = load_configuration(ini)
+    assert parsed.noise_model == noise_mode
+    assert parsed.one_ngs_displacements == (0, 10, 30, 50, 70)
+    result = run_configuration(ini)
+    loaded = load_result(tmp_path / "result.h5")
+    np.testing.assert_array_equal(result.psfs, loaded.psfs)
+    with h5py.File(tmp_path / "result.h5") as saved:
+        assert saved["simulation/name"].asstr()[()] == "ho-psf-driven"
+        assert saved["simulation/precision"].asstr()[()] == "float32"
+
+
+def test_asymmetric_lgs_directions_and_offsets_reach_physical_geometry_unchanged(
+    physical_model, monkeypatch
+):
+    import hybrid_ao_psf._ho_covariance as covariance
+
+    config, _ = physical_model
+    original = covariance.lgs_footprint_phase
+    calls = []
+
+    def capture(kx, ky, height, directions, *, cone, offsets):
+        calls.append((height, directions.copy(), cone, offsets.copy()))
+        return original(kx, ky, height, directions, cone=cone, offsets=offsets)
+
+    monkeypatch.setattr(covariance, "lgs_footprint_phase", capture)
+    model = HoPsfDrivenModel(config)
+    state = model._at_zenith(20 * u.deg)
+    airmass = 1 / np.cos((20 * u.deg).to_value(u.rad))
+    for (height, directions, cone, offsets), expected_height in zip(
+        calls, state.atmosphere.layer_heights.value, strict=True
+    ):
+        np.testing.assert_array_equal(
+            directions, config.high_order_sources.directions.to_value(u.rad)
+        )
+        np.testing.assert_array_equal(
+            offsets, config.high_order_lenslets.grid_offsets.to_value(u.m)
+        )
+        assert height == expected_height
+        assert cone == 1 - height / (
+            config.high_order_sources.height.to_value(u.m) * airmass
+        )
+
+
+def test_output_precision_does_not_round_physical_ho_observations(physical_model):
+    config, provider = physical_model
+    model = HoPsfDrivenModel(config)
+    source = {
+        "science_positions": [[0.123456789, 0.987654321], [5.123456789, 9.876543219]]
+        * u.arcsec,
+        "ngs_positions": [[-10.123456789, 1.234567891], [9.987654321, -0.987654321]]
+        * u.arcsec,
+        "ngs_magnitude": [12.123456789, 13.234567891] * u.mag,
+    }
+    predictions = []
+    for dtype in (np.float32, np.float64):
+        request = replace(config.request, **source, dtype=dtype)
+        result = simulate(request, provider, lo_model=model)
+        predictions.append(result.diagnostics.ho_psf_driven)
+        assert result.psfs.dtype == dtype
+    a, b = predictions
+    for name in (
+        "photons_per_frame",
+        "sensing_gains",
+        "wfs_noise_variances",
+        "coma_response_coefficients",
+        "reconstructor_noise_covariance",
+    ):
+        np.testing.assert_array_equal(
+            getattr(a.diagnostics.ngs, name), getattr(b.diagnostics.ngs, name)
+        )
+    np.testing.assert_array_equal(
+        a.diagnostics.control.reconstructor, b.diagnostics.control.reconstructor
+    )
+    for name in ("atmospheric_residual", "ho_correction", "noiseless", "noise_command"):
+        np.testing.assert_array_equal(
+            getattr(a.diagnostics.covariances, name),
+            getattr(b.diagnostics.covariances, name),
+        )
+
+
+@pytest.mark.parametrize("invalid", ["negative", "asymmetric"])
+def test_explicit_prior_matches_reference_acceptance_before_wfs_work(
+    physical_model, monkeypatch, invalid
+):
+    config, _ = physical_model
+    model = HoPsfDrivenModel(config)
+    prior = np.eye(4)
+    if invalid == "negative":
+        prior[0, 0] = -5e-9
+    else:
+        prior[0, 1] = 5e-9
+
+    def unexpected(*args):
+        raise AssertionError("Invalid prior must fail before measuring the WFS")
+
+    monkeypatch.setattr(model._sensing, "measure", unexpected)
+    with pytest.raises(ValueError, match="symmetric|positive semidefinite"):
+        model.predict(
+            ngs_positions=config.request.ngs_positions,
+            science_positions=config.request.science_positions,
+            ngs_magnitude=config.request.ngs_magnitude,
+            zenith_angle=config.request.zenith_angle,
+            reconstructor_noise_covariance=prior * u.mas**2,
+        )
+
+
+def test_debug_covariances_are_immutable_in_generated_and_loaded_records(
+    physical_model, tmp_path
+):
+    config, provider = physical_model
+    model = HoPsfDrivenModel(config)
+    result = simulate(config.request, provider, lo_model=model)
+    path = save_result(tmp_path / "immutable.h5", result)
+    for saved in (result, load_result(path)):
+        cov = saved.diagnostics.ho_psf_driven.diagnostics.covariances
+        for name in (
+            "atmospheric_residual",
+            "ho_correction",
+            "noiseless",
+            "noise_command",
+        ):
+            values = getattr(cov, name).value
+            assert values.dtype == np.float64
+            assert not values.flags.writeable
+            with pytest.raises(ValueError):
+                values.flat[0] = 0
+            with pytest.raises(ValueError):
+                values.setflags(write=True)
+
+
+def test_debug_declarations_require_the_matching_prediction_contract(physical_model):
+    from hybrid_ao_psf import diagnostic_fields
+
+    config, provider = physical_model
+    result = simulate(config.request, provider, lo_model=HoPsfDrivenModel(config))
+    prediction = result.diagnostics.ho_psf_driven
+    kwargs = {"dtype": result.psfs.dtype, "psf_shape": result.psfs.shape[-2:]}
+    with pytest.raises(ValueError, match="require.*prediction"):
+        diagnostic_fields("ho-psf-driven", "debug", **kwargs)
+    with pytest.raises(TypeError, match="HoPsfDrivenPrediction"):
+        diagnostic_fields("ho-psf-driven", "debug", prediction=object(), **kwargs)
+    with pytest.raises(ValueError, match="output dtype"):
+        diagnostic_fields(
+            "ho-psf-driven",
+            "debug",
+            prediction=prediction,
+            psf_shape=result.psfs.shape[-2:],
+            dtype=np.float32,
+        )
+    with pytest.raises(ValueError, match="num_ngs"):
+        diagnostic_fields(
+            "ho-psf-driven", "debug", prediction=prediction, num_ngs=1, **kwargs
+        )
+    specs = diagnostic_fields(
+        "ho-psf-driven", "debug", prediction=prediction, num_ngs=2, **kwargs
+    )
+    assert specs["ho_psf_driven/ngs/psfs"]["shape"] == (2, 41, 41)

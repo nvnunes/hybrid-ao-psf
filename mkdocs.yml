@@ -12,6 +12,7 @@ nav:
   - Interpolation Products: interpolation.md
   - Calibration: calibration.md
   - Calibrated LO Model: e2e-model.md
+  - HO PSF-Driven Model: ho-psf-driven.md
   - Engine: engine.md
   - Result Files: results.md
   - Architecture: architecture.md

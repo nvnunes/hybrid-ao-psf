@@ -9,11 +9,12 @@ from numpy.typing import DTypeLike
 
 from ._coordinates import _cartesian_to_polar
 from ._e2e_model import E2ECalibratedModel, load_e2e_calibrated_model
+from ._ho_model import HoPsfDrivenModel
 from ._mastsel import MastselModel
 from ._version import __version__
 from .config import HybridConfiguration, load_configuration
 from .contracts import HybridResult, LowOrderModel
-from .engine import simulate
+from .engine import _prepare_observation, simulate
 from .interpolation import (
     load_psf_interpolator,
     load_psf_metric_interpolator,
@@ -46,8 +47,10 @@ def simulate_configuration(configuration: HybridConfiguration) -> HybridResult:
 
 def _load_model(
     configuration: HybridConfiguration,
-) -> MastselModel | E2ECalibratedModel:
+) -> MastselModel | E2ECalibratedModel | HoPsfDrivenModel:
     """Open the files required by the selected low-order model."""
+    if configuration.lo_model is LowOrderModel.HO_PSF_DRIVEN:
+        return HoPsfDrivenModel(configuration)
     if configuration.lo_model is LowOrderModel.E2E_CALIBRATED:
         if configuration.e2e_configuration is None:
             raise ValueError("E2E configuration requires its shared model INI")
@@ -66,7 +69,8 @@ def _load_model(
 
 
 def _simulation_settings(
-    configuration: HybridConfiguration, model: MastselModel | E2ECalibratedModel
+    configuration: HybridConfiguration,
+    model: MastselModel | E2ECalibratedModel | HoPsfDrivenModel,
 ) -> dict[str, str]:
     """Record the selected model, original INI and resolved provider paths."""
     settings = {
@@ -75,10 +79,14 @@ def _simulation_settings(
         "base_config": configuration.base_config,
         "diagnostics_level": configuration.request.diagnostics_level.value,
         "science_ho_psf_interpolator_path": str(configuration.science_psf_file),
-        "ngs_ho_metric_interpolator_path": model._input_files["ngs_metrics"],
     }
     if configuration.ngs_mag_standard is not None:
         settings["ngs_mag_standard"] = configuration.ngs_mag_standard
+    if isinstance(model, HoPsfDrivenModel):
+        settings["ngs_ho_psf_interpolator_path"] = str(configuration.ngs_psf_file)
+        settings["noise_model"] = configuration.noise_model
+        return settings
+    settings["ngs_ho_metric_interpolator_path"] = model._input_files["ngs_metrics"]
     if isinstance(model, MastselModel):
         settings["non_psd_policy"] = configuration.non_psd_policy.value
     else:
@@ -120,7 +128,7 @@ def run_configuration(
     science_psfs = load_psf_interpolator(configuration.science_psf_file)
     model = _load_model(configuration)
     result = simulate(configuration.request, science_psfs, lo_model=model)
-    request = configuration.request
+    request = _prepare_observation(configuration.request, model)
     ngs_r, ngs_theta = _cartesian_to_polar(request.ngs_positions.astype(np.float64))
     setup = {}
     if configuration.ngs_magnitude_zeropoint is not None:

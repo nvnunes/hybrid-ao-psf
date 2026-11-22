@@ -1,0 +1,125 @@
+# HO PSF-Driven Low-Order Prediction
+
+`HoPsfDrivenModel` calculates atmospheric and residual-coma covariances from
+physical AO configuration and measures WFS responses from supplied NGS HO
+PSFs. The common-HO calculation uses ideal LGS modal sensing through radial
+order 9 and a field-optimized minimum-variance correction; residual coma retains
+orders 3, 5 and 7. It uses no fitted covariance, coma or sensing calibration files.
+MASTSEL and E2E-Calibrated remain separate model choices.
+
+## Construction And Reuse
+
+```python
+from hybrid_ao_psf import HoPsfDrivenModel, load_configuration, simulate
+from hybrid_ao_psf import load_psf_interpolator
+
+configuration = load_configuration("hybrid.ini")
+model = HoPsfDrivenModel(configuration)
+science = load_psf_interpolator(configuration.science_psf_file)
+result = simulate(configuration.request, science, lo_model=model)
+```
+
+The constructor takes the shared `HybridConfiguration` and an optional `dtype`
+override. It prepares pupil projections, coma orders 3/5/7, diffraction-based
+centroid calibration and detector quadrature once. On first use at each zenith
+angle it projects the nominal atmospheric profile once and caches the common
+HO response. Reuse the model across asterisms at the same zenith angle.
+
+Physical calculations and cached state use float64/complex128. Completed
+displacement covariances convert to the selected output precision; debug
+diagnostics retain float64 calculation values.
+Science-image storage and convolution use the request precision. Changing
+output precision preserves loaded physical state and does not reopen files.
+
+## Physical Inputs
+
+The shared AO sections supply telescope diameter, a sampled pupil, nominal
+zenith atmosphere, LGS directions and beacon height, sensor-grid offsets,
+fitting directions and weights, separate HO/LO controller settings, NGS
+sensing wavelength and detector properties. The nominal profile must not
+already include the observing-angle projection. Layer winds are transverse
+speeds and directions in the same physical coordinate frame as the field.
+
+This version requires:
+
+- an even square, centred binary pupil, with amplitude 0 or 1 and physical pitch;
+- square science and NGS images, with odd or even side lengths;
+- one full-aperture centroid per NGS and positive detector read noise;
+- one NGS sensing wavelength and positive layer wind speeds;
+- detector sampling representable by the retained commensurate FFT/bin grid.
+
+The diffraction calibration uses that FFT/bin prescription. Unsupported detector
+sampling raises. Supplied NGS-image pixel scales and dimensions remain independent
+of the detector grid.
+
+Images retain their supplied sampling and incident-photon normalization.
+NGS image sums may be below one to represent field losses; the model does not
+renormalize them. Unsupported inputs raise rather than selecting a different
+model or changing their physical conventions.
+
+## Prediction
+
+`predict()` receives angular Cartesian `ngs_positions` and `science_positions`,
+`ngs_magnitude`, and a scalar `zenith_angle`. It measures sensing gains,
+measurement-noise variances and per-order coma responses; solves the asterism's
+LO reconstructor and feedback; then calculates the filtered command covariances
+and assembles the residual image motion through AO Core.
+
+The reconstructor design prior is separate from actual WFS noise. Its default
+uses a centred Gaussian spot prescription with the supplied spot FWHM, EE and
+photon counts. `reconstructor_noise_covariance` optionally supplies an explicit
+angular-squared matrix with shape `(2 * num_ngs, 2 * num_ngs)`. One NGS uses
+identity reconstruction. An explicit prior must be symmetric and positive
+semidefinite, with interleaved x/y axes for each NGS. Instability and invalid residual covariances raise.
+
+The returned `HoPsfDrivenPrediction.displacement_distribution` contains the
+applied angular distribution. Gaussian mode has one covariance per science
+position. Prediction requires no science-image dimensions or pixel scale;
+`simulate()` renders the distribution on the supplied science grid.
+
+## Numerical Noise
+
+Set `NoiseModel = numerical` to use `NumericalLowOrderDistribution`. Its
+`noiseless_covariance` contains one float64 matrix per science point;
+`noise_displacements` retains float64 angular noise samples common to the
+asterism; `noise_covariance` is the analytical Lyapunov covariance. Its
+`.covariance` returns completed total covariance in output precision.
+
+The model samples conditional Poisson/read-noise centroid errors and filters
+them through the actual reconstructed LO feedback. It retains the existing
+seed sequence, starts from zero command history and discards a settling window
+of at least 512 frames, doubling until the transition-power norm is at most
+1e-10. Retained lengths are 2**20 frames for one NGS and 2**18 for multiple
+NGSs. These numerical choices are internal. The mode is fixed by model
+configuration; prediction does not switch it dynamically.
+
+Rendering centres the retained noise and matches its covariance to the
+Lyapunov result through AO Core's existing covariance-matched empirical OTF,
+then combines it with the noiseless Gaussian motion. Gaussian mode skips this
+sampling. The sampled shape is retained; replacing it with a Gaussian of the
+same covariance is not equivalent.
+
+## Diagnostics
+
+Validation level retains total angular covariance and its PSD validity mask.
+Debug adds the HO science images and `ho_psf_driven` prediction with groups:
+
+- `optical`: diffraction-derived angular centroid scale;
+- `ngs`: supplied images, photon counts, sensing responses, spot metrics and prior;
+- `control`: reconstructor, feedback decomposition and controller settings;
+- `covariances`: science/command terms and atmospheric, HO, noiseless and noise contributions.
+
+The public `HoPsfDrivenDiagnostics` contract in the
+[Python reference](reference/api.md#hybrid_ao_psf.HoPsfDrivenDiagnostics) defines
+all nested field names, shapes, units, axis ordering and fixed precision.
+
+Saved debug results contain their applied distribution and calculated inputs.
+They load without reopening PSF files or constructing the physical model.
+
+## Validation Scope
+
+Reference comparisons establish implementation preservation for the tested
+physical configurations and sampling. They do not establish physical agreement
+with every E2E system or general convergence of the retained quadrature.
+Unsupported calibration sampling is rejected rather than selecting another
+numerical prescription.

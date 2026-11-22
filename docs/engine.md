@@ -2,7 +2,8 @@
 
 `simulate()` accepts one `HybridRequest`, `science_psfs` implementing
 `PsfProvider`, and an explicit `lo_model`. Pass a `MastselModel` with its
-NGS metric provider or a loaded `E2ECalibratedModel`. It returns one
+NGS metric provider, a loaded `E2ECalibratedModel`, or a prepared
+`HoPsfDrivenModel`. It returns one
 immutable `HybridResult` and retains no mutable run state. Loading and provider
 reuse remain the caller's responsibility, so fitted products can be reused
 efficiently across repeated simulations.
@@ -30,7 +31,14 @@ The engine converts the angular component covariances to pixel units,
 forms the weighted Gaussian OTF and convolves the science PSFs. The
 mixture's weighted covariance supplies Ctot and jitter.
 
-Both paths use the provider-owned pixel scale, physical x/y axes and the same
+`HoPsfDrivenModel.predict()` measures NGS image responses, solves the LO loop
+and assembles atmospheric/coma/noise covariances. Gaussian mode uses total
+covariance; numerical mode combines noiseless Gaussian motion with the retained
+noise samples after reference centring/covariance matching. The engine supplies
+the science pixel scale and image dimensions for rendering. See
+[HO PSF-Driven prediction](ho-psf-driven.md).
+
+All paths use the provider-owned pixel scale, physical x/y axes and the same
 finite-field FFT/crop on a private selected-precision PSF copy. The crop is not renormalized. Energy blurred beyond the retained
 PSF support remains absent from the result.
 
@@ -85,13 +93,14 @@ physical PSF metadata. The diagnostics level controls the additional
 calculation details available on the result.
 
 - `none` returns the standard result.
-- `validation` adds `diagnostics.covariance` for both models. It contains the
+- `validation` adds `diagnostics.covariance` for all models. It contains the
   applied angular covariance `ctot` in mas², the `psd_valid_mask` and the
   PSD-valid count and fraction derived from the mask. MASTSEL also supplies
   `covariance.psd_clipped` and a `mastsel` record with `ngs_metrics`, `ngs_flux`,
   `frame_rate` and `angle_to_wavefront_scale`.
-- `debug` adds `psfs_ho` for both models. MASTSEL adds `mastsel.effective_ini`.
+- `debug` adds `psfs_ho` for all models. MASTSEL adds `mastsel.effective_ini`.
   E2E-Calibrated adds its full prediction at `e2e_calibrated`, including
-  `displacement_distribution`.
+  `displacement_distribution`. HO PSF-Driven adds its physical prediction at
+  `ho_psf_driven`, including the applied Gaussian/numerical distribution.
 
 Final-PSF EE, FWHM and Strehl are measured with `ao_core.stats`.

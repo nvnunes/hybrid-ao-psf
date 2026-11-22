@@ -9,9 +9,13 @@ keyword-only inputs use Astropy quantities. Supply `science_positions` and
 `ngs_positions` as angular arrays of shape `(N, 2)`, with an `(x, y)` pair per
 row. Supply the WFS-effective photon rate as `ngs_flux` in `photon / s`, or
 supply `ngs_magnitude` in `mag`. Give one value per NGS in the same order.
-Array inputs are read-only copies.
+Array inputs are read-only copies that retain supplied physical units and
+floating precision. `dtype` selects calculation/output precision. MASTSEL and
+E2E-Calibrated prepare physical inputs at that precision; HO PSF-Driven uses
+float64 physical inputs/calculation independently of output precision.
 
-Pass a `MastselModel` or `E2ECalibratedModel` as `lo_model` to `simulate()`.
+Pass a `MastselModel`, `E2ECalibratedModel` or `HoPsfDrivenModel` as `lo_model`
+to `simulate()`.
 `MastselModel` holds the INI text, NGS metric provider, non-PSD policy and
 optional covariance correction. For magnitudes, set the model's positive scalar
 `ngs_magnitude_zeropoint` in `photon / (m2 s)`. The engine uses
@@ -56,6 +60,16 @@ a `displacement_distribution` at the requested science positions. Pass
 `diagnostics_level="debug"` to retain the evaluated NGS inputs, control
 solution and intermediate covariance terms. See [Calibrated LO prediction](e2e-model.md).
 
+## HO PSF-Driven Model
+
+`HoPsfDrivenModel(configuration, dtype=...)` prepares physical calculations
+and loads NGS HO images. Its `predict()` returns a `HoPsfDrivenPrediction`
+with `displacement_distribution`: a Gaussian `LowOrderDistribution` by default,
+or a `NumericalLowOrderDistribution` with retained angular noise samples and
+analytical covariance. `simulate()` renders that distribution on the science
+PSF grid. See [HO PSF-Driven prediction](ho-psf-driven.md) for construction,
+physical input requirements, fixed calculation precision and nested diagnostics.
+
 ## Results
 
 `HybridResult` returns the ordered Cartesian science `positions`, final
@@ -68,7 +82,21 @@ Optional `diagnostics` provide validation and debug information
 from the low-order calculation. See [Engine diagnostics](engine.md#diagnostics)
 for the data provided at each level. Use `diagnostic_fields()` and
 `diagnostic_values()` to save the same diagnostic fields through AO Core from
-a batch workflow.
+a batch workflow. For HO debug, first execute the prediction and supply it:
+
+```python
+from hybrid_ao_psf import diagnostic_fields
+
+fields = diagnostic_fields(
+    "ho-psf-driven", "debug", dtype=result.psfs.dtype,
+    psf_shape=result.psfs.shape[-2:],
+    num_ngs=len(result.diagnostics.ho_psf_driven.diagnostics.ngs.sensing_gains),
+    prediction=result.diagnostics.ho_psf_driven,
+)
+```
+
+These declarations describe one observation; HO image/sample dimensions come
+from its prediction. Batch writers must group compatible fixed dimensions.
 
 Use `run_configuration()` to run and save an INI observation with its inputs.
 Use `save_result()` to save the science output and diagnostics of a
@@ -78,7 +106,7 @@ Use `save_result()` to save the science output and diagnostics of a
 
 `simulate(request, science_psfs, lo_model=model)` runs one observation.
 The engine evaluates the selected LO prediction, applies
-the corresponding Gaussian or full mixture blur, derives jitter and returns
+the corresponding Gaussian, full mixture or sampled-noise blur, derives jitter and returns
 `HybridResult`. Providers are borrowed and
 may be reused across calls. See [Engine](engine.md) for the Ctot and diagnostic
 policies.

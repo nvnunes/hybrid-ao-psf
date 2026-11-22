@@ -1,0 +1,518 @@
+"""HO PSF-Driven prediction from physical configuration and supplied NGS spots.
+
+The constructor prepares fixed pupil/optical state. A zenith cache holds the
+projected atmosphere and common-HO response. Prediction measures the supplied
+spots, solves this asterism's LO loop, then assembles the residual covariance.
+MASTSEL and fitted E2E products are not used on this path.
+"""
+
+from __future__ import annotations
+
+from copy import copy
+from dataclasses import dataclass
+from types import MappingProxyType
+
+import numpy as np
+from ao_core.models.atmosphere import project_atmosphere
+from ao_core.models.control import FixedGainIntegrator, TipTiltControl
+from ao_core.models.reconstruction import solve_lo_reconstructor
+from ao_core.models.residual import assemble_tilt_residual_covariances
+from ao_core.photometry import WFSPhotometryConfig, magnitudes_to_photons_per_frame
+from astropy import units as u
+from numpy.typing import DTypeLike
+
+from ._calibration_contracts import _angle, _quantity
+from ._ho_covariance import _AtmosphericCovariances, _tilt_pupil_response
+from ._ho_noise import _sample_noise_displacements
+from ._ho_optics import _prepare_optical_calibration, _prepare_pupil_modes
+from ._ho_prediction import (
+    HoPsfDrivenDiagnostics,
+    HoPsfDrivenPrediction,
+    NumericalLowOrderDistribution,
+    _HoControlDiagnostics,
+    _HoNgsDiagnostics,
+    _HoOpticalDiagnostics,
+)
+from ._ho_sensing import _calculate_noise_prior, _SensingCalculator, _spot_metrics
+from ._lo_model import (
+    _check_prediction_covariances,
+    _LowOrderCovariances,
+)
+from ._validation import validate_psf_dtype
+from .config import HybridConfiguration
+from .contracts import DiagnosticsLevel, LowOrderDistribution, PsfPrediction
+from .interpolation import load_psf_interpolator
+
+
+@dataclass(frozen=True)
+class _MeasuredNgs:
+    """One asterism's images, detector statistics and independent design prior."""
+
+    images: PsfPrediction
+    pixels: np.ndarray
+    photons: np.ndarray
+    states: tuple
+    gains: np.ndarray
+    variances: np.ndarray
+    responses: np.ndarray
+    prior: np.ndarray
+    widths: np.ndarray | None
+    energies: np.ndarray | None
+
+
+def _require(record, name, *fields):
+    if record is None or any(getattr(record, field) is None for field in fields):
+        raise ValueError(f"HO PSF-Driven requires {name}: {', '.join(fields)}")
+    return record
+
+
+def _validate_configuration(configuration):
+    """Reject incomplete or unsupported physical inputs before optical preparation."""
+    _require(configuration.telescope, "telescope", "diameter")
+    atmosphere = _require(
+        configuration.atmosphere,
+        "atmosphere",
+        "reference_wavelength",
+        "outer_scale",
+        "layer_heights",
+        "layer_weights",
+        "wind_speeds",
+        "wind_directions",
+    )
+    project_atmosphere(atmosphere, 0 * u.deg)
+    if np.any(atmosphere.wind_speeds.value <= 0):
+        raise ValueError("HO PSF-Driven requires positive layer wind speeds")
+    sources = _require(
+        configuration.high_order_sources, "LGS sources", "directions", "height"
+    )
+    if not len(sources.directions) or sources.height.value <= 0:
+        raise ValueError(
+            "HO PSF-Driven requires LGS directions and a positive beacon height"
+        )
+    _require(configuration.low_order_sources, "NGS sources", "wavelengths")
+    wavelengths = configuration.low_order_sources.wavelengths
+    if wavelengths.size != 1 or wavelengths.value[0] <= 0:
+        raise ValueError("HO PSF-Driven requires one positive NGS sensing wavelength")
+    fitting = _require(configuration.fitting, "fitting field", "directions")
+    if not len(fitting.directions):
+        raise ValueError("HO PSF-Driven requires nonempty fitting directions")
+    for name, loop in (
+        ("HO", configuration.high_order_loop),
+        ("LO", configuration.low_order_loop),
+    ):
+        _require(loop, f"{name} loop", "gain", "frame_rate", "delay_frames")
+        if loop.gain.value <= 0 or loop.delay_frames % 1:
+            raise ValueError(
+                f"{name} loop requires positive gain and a whole-frame delay"
+            )
+    detector = _require(
+        configuration.low_order_detector,
+        "LO detector",
+        "pixel_scale",
+        "field_of_view",
+        "read_noise",
+        "threshold",
+        "lenslet_counts",
+    )
+    if detector.read_noise.value <= 0:
+        raise ValueError(
+            "HO PSF-Driven requires positive read noise; SigmaRON=0 is unsupported"
+        )
+    if detector.threshold.value < 0:
+        raise ValueError("HO PSF-Driven requires a nonnegative detector threshold")
+    if not np.all(detector.lenslet_counts.value == 1):
+        raise ValueError("HO PSF-Driven requires one full-aperture centroid per NGS")
+    if configuration.pupil is None:
+        raise ValueError("HO PSF-Driven requires the configured sampled pupil")
+    if configuration.ngs_psf_file is None:
+        raise ValueError("HO PSF-Driven requires NGSHOPSFPath")
+    if configuration.ngs_magnitude_zeropoint is None:
+        raise ValueError("HO PSF-Driven requires NGSMagZeropoint")
+    if configuration.noise_model not in ("gaussian", "numerical"):
+        raise ValueError("noise_model must be gaussian or numerical")
+    if (
+        not np.isfinite(configuration.lo_actuation_gain)
+        or configuration.lo_actuation_gain <= 0
+    ):
+        raise ValueError("LOActuationGain must be positive and finite")
+    for name, values in (
+        ("OneNGSDisplacements", configuration.one_ngs_displacements),
+        ("MultiNGSDisplacements", configuration.multi_ngs_displacements),
+    ):
+        array = np.asarray(values)
+        if (
+            array.ndim != 1
+            or not array.size
+            or not np.isfinite(array).all()
+            or np.any(array < 0)
+            or not np.any(array > 0)
+        ):
+            raise ValueError(
+                f"{name} requires nonnegative magnitudes including a nonzero displacement"
+            )
+
+
+@dataclass(frozen=True, init=False, eq=False)
+class HoPsfDrivenModel:
+    """Prepared calculated low-order model using NGS high-order PSF images.
+
+    Args:
+        configuration: Hybrid extension of AO Core physical configuration.
+            It supplies a centred binary pupil, nominal zenith atmosphere,
+            LGS/fitting geometry, separate HO/LO loop timing, LO detector,
+            NGS sensing wavelength and photometry, and NGSHOPSFPath. Paths
+            identify trusted PSF interpolation files. The default noise mode
+            is Gaussian. This version requires square NGS/science images,
+            positive read noise and a full-aperture centroid for each NGS.
+        dtype: Optional float32/float64 output precision override. None uses
+            configuration precision. The physical calculation remains float64.
+
+    Attributes:
+        configuration: Physical settings and resolved model options.
+        dtype: Selected prediction/output precision.
+
+    Fixed pupil/optical state is prepared once. Projected atmospheric and
+    common-HO state is prepared on first use and reused at that zenith angle.
+    Physical calculations and reusable state retain float64/complex128.
+    Completed displacement covariances convert to output precision; debug
+    diagnostics retain the physical calculation precision.
+    Construction loads the NGS interpolator but runs no calibration or native
+    simulation. Invalid inputs fail explicitly; no model fallback is used.
+    """
+
+    configuration: HybridConfiguration
+    dtype: np.dtype
+
+    def __init__(
+        self, configuration: HybridConfiguration, *, dtype: DTypeLike | None = None
+    ):
+        if not isinstance(configuration, HybridConfiguration):
+            raise TypeError("configuration must be a HybridConfiguration")
+        _validate_configuration(configuration)
+        dtype = validate_psf_dtype(
+            configuration.request.dtype if dtype is None else dtype
+        )
+        object.__setattr__(self, "configuration", configuration)
+        object.__setattr__(self, "dtype", dtype)
+        phase_wavelength = configuration.atmosphere.reference_wavelength
+        pupil = _prepare_pupil_modes(
+            configuration.pupil, configuration.telescope.diameter, phase_wavelength
+        )
+        optical = _prepare_optical_calibration(
+            pupil,
+            configuration.low_order_sources.wavelengths[0],
+            configuration.low_order_detector.pixel_scale,
+            int(configuration.low_order_detector.field_of_view.value),
+        )
+        loop = configuration.low_order_loop
+        controller = FixedGainIntegrator(
+            gain=float(loop.gain.value) * configuration.lo_actuation_gain,
+            delay=int(loop.delay_frames),
+            frame_rate=loop.frame_rate,
+            dtype=np.float64,
+        )
+        photometry = WFSPhotometryConfig(
+            telescope_diameter=configuration.telescope.diameter,
+            n_channels=1.0,
+            frame_rate=loop.frame_rate,
+            zeropoint=configuration.ngs_magnitude_zeropoint,
+        )
+        object.__setattr__(self, "_pupil", pupil)
+        object.__setattr__(self, "_optical", optical)
+        object.__setattr__(self, "_controller", controller)
+        object.__setattr__(self, "_photometry", photometry)
+        object.__setattr__(
+            self,
+            "_ngs_psfs",
+            load_psf_interpolator(configuration.ngs_psf_file, dtype=np.float64),
+        )
+        object.__setattr__(
+            self,
+            "_sensing",
+            _SensingCalculator(
+                optical,
+                configuration.low_order_detector,
+                configuration.one_ngs_displacements,
+                configuration.multi_ngs_displacements,
+            ),
+        )
+        object.__setattr__(self, "_tilt_response", _tilt_pupil_response(pupil))
+        object.__setattr__(self, "_zenith_states", {})
+        object.__setattr__(
+            self,
+            "_input_files",
+            MappingProxyType({"ngs_psfs": str(configuration.ngs_psf_file)}),
+        )
+
+    def prepare(self, *, dtype: DTypeLike) -> HoPsfDrivenModel:
+        """Return prepared state at the requested precision, preserving this model.
+
+        Reuse this instance when precision agrees. Otherwise share the loaded
+        physical state and inputs without reopening files; only completed
+        outputs change precision. Physical calculations remain float64.
+        """
+        dtype = validate_psf_dtype(dtype)
+        if dtype == self.dtype:
+            return self
+        prepared = copy(self)
+        object.__setattr__(prepared, "dtype", dtype)
+        return prepared
+
+    def _at_zenith(self, zenith_angle):
+        key = float(zenith_angle.to_value(u.deg))
+        if key not in self._zenith_states:
+            atmosphere, airmass = project_atmosphere(
+                self.configuration.atmosphere, zenith_angle
+            )
+            self._zenith_states[key] = _AtmosphericCovariances(
+                self._pupil,
+                atmosphere,
+                self.configuration,
+                airmass,
+                self._controller,
+                self._tilt_response,
+            )
+        return self._zenith_states[key]
+
+    def _measure_ngs(self, positions, magnitudes, zenith_angle, prior, debug):
+        if prior is not None:
+            prior = _quantity(
+                prior, u.mas**2, "reconstructor_noise_covariance", 2, dtype=np.float64
+            ).value
+            if prior.shape != (2 * len(positions),) * 2:
+                raise ValueError("Reconstructor prior must have shape (2N,2N)")
+            if not np.allclose(prior, prior.T, rtol=0, atol=1e-10):
+                raise ValueError("Reconstructor noise covariance must be symmetric")
+            if np.linalg.eigvalsh(prior).min() < -1e-10:
+                raise ValueError(
+                    "Reconstructor noise covariance must be positive semidefinite"
+                )
+        images = self._ngs_psfs.evaluate(
+            zenith_angle=zenith_angle,
+            wavelength=self.configuration.low_order_sources.wavelengths[0],
+            x=positions[:, 0],
+            y=positions[:, 1],
+        )
+        if not np.isclose(
+            images.metadata.tel_diameter.to_value(u.m),
+            self.configuration.telescope.diameter.to_value(u.m),
+            rtol=1e-6,
+        ):
+            raise ValueError(
+                "NGS PSF telescope diameter differs from model configuration"
+            )
+        cube = images.psfs
+        if (
+            len(cube) != len(positions)
+            or cube.shape[1] != cube.shape[2]
+            or cube.shape[1] < 3
+        ):
+            raise ValueError(
+                "HO PSF-Driven requires one square NGS PSF of at least three pixels per axis per star"
+            )
+        if np.any(
+            cube.sum(axis=(-2, -1)) > 1 + max(1e-6, 8 * np.finfo(self.dtype).eps)
+        ):
+            raise ValueError(
+                "NGS PSFs must contain incident-photon fractions, including lost flux"
+            )
+        pixels = np.broadcast_to(images.pixel_scale.to_value(u.mas), (len(cube),))
+        photons = (
+            magnitudes_to_photons_per_frame(magnitudes, self._photometry)
+            .to_value(u.photon)
+            .astype(np.float64)
+        )
+        states = self._sensing.measure(cube, pixels, photons)
+        widths = energies = None
+        if debug or (prior is None and len(positions) > 1):
+            widths, energies = _spot_metrics(cube, pixels)
+        if prior is None:
+            prior = (
+                np.zeros((2, 2))
+                if len(positions) == 1
+                else _calculate_noise_prior(
+                    photons,
+                    widths,
+                    energies,
+                    self._optical,
+                    self.configuration.low_order_detector,
+                )
+            )
+        gains = np.array([state.gain for state in states], dtype=np.float64)
+        if np.any(gains <= 0):
+            raise ValueError("Supplied NGS spots must give positive sensing gains")
+        return _MeasuredNgs(
+            images,
+            pixels,
+            photons,
+            states,
+            gains,
+            np.array([state.variance for state in states], dtype=np.float64),
+            np.array([state.coma_response for state in states], dtype=np.float64),
+            prior.astype(np.float64),
+            widths,
+            energies,
+        )
+
+    def _solve_control(self, state, positions, ngs):
+        if len(positions) == 1:
+            return TipTiltControl(
+                reconstructor=np.eye(2, dtype=np.float64) * u.one,
+                sensing_gains=ngs.gains * u.one,
+                controller=self._controller,
+            )
+        design = state.joint_tilt(np.vstack([[0.0, 0.0], positions]), [])
+        reconstructor = solve_lo_reconstructor(
+            design[2:, 2:] * u.mas**2,
+            design[:2, 2:] * u.mas**2,
+            ngs.prior * u.mas**2,
+            dtype=np.float64,
+        )
+        return TipTiltControl(
+            reconstructor=reconstructor,
+            sensing_gains=ngs.gains * u.one,
+            controller=self._controller,
+        )
+
+    def predict(
+        self,
+        *,
+        ngs_positions: u.Quantity,
+        ngs_magnitude: u.Quantity,
+        science_positions: u.Quantity,
+        zenith_angle: u.Quantity,
+        diagnostics_level: DiagnosticsLevel | str = DiagnosticsLevel.NONE,
+        reconstructor_noise_covariance: u.Quantity | None = None,
+    ) -> HoPsfDrivenPrediction:
+        """Calculate the LO displacement distribution for one physical asterism.
+
+        Args:
+            ngs_positions: Cartesian angular coordinates, shape (NGS,2).
+            ngs_magnitude: One magnitude per NGS in the configured convention.
+            science_positions: Cartesian angular query coordinates, (science,2).
+            zenith_angle: Scalar observing angle in [0,90) degrees. The configured
+                atmosphere is nominal zenith input and is projected once.
+            diagnostics_level: Debug retains inputs and covariance composition;
+                none/validation return the distribution without debug state.
+            reconstructor_noise_covariance: Optional explicit angular-squared
+                symmetric positive-semidefinite (2N,2N) design prior, with
+                interleaved x/y axes for each NGS. Symmetry uses absolute
+                tolerance 1e-10 mas squared and eigenvalues below -1e-10 mas
+                squared are rejected. Overrides the Gaussian spot prescription;
+                it does not replace the measured WFS-noise variance.
+
+        Returns:
+            A physical displacement distribution, with optional debug groups.
+
+        Raises:
+            TypeError: If required inputs lack physical quantities.
+            ValueError: If geometry, PSF support, physical inputs or feedback
+                stability/covariance checks fail. There is no extrapolation.
+        """
+        positions = _quantity(
+            ngs_positions, u.arcsec, "ngs_positions", 2, dtype=np.float64
+        )
+        science = _quantity(
+            science_positions, u.arcsec, "science_positions", 2, dtype=np.float64
+        )
+        magnitude = _quantity(
+            ngs_magnitude, u.mag, "ngs_magnitude", 1, dtype=np.float64
+        )
+        zenith = _angle(zenith_angle, dtype=np.float64)
+        level = DiagnosticsLevel(diagnostics_level)
+        if (
+            positions.shape != (len(magnitude), 2)
+            or not len(positions)
+            or science.shape[1:] != (2,)
+            or not len(science)
+        ):
+            raise ValueError(
+                "Positions must be nonempty angular (points,2) arrays matching NGS magnitudes"
+            )
+        if len(np.unique(positions.value, axis=0)) != len(positions):
+            raise ValueError("NGS positions must be distinct")
+
+        ngs = self._measure_ngs(
+            positions,
+            magnitude,
+            zenith,
+            reconstructor_noise_covariance,
+            level is DiagnosticsLevel.DEBUG,
+        )
+        state = self._at_zenith(zenith)
+        control = self._solve_control(state, positions.value, ngs)
+        terms = state.command_covariances(
+            positions.value, science.value, control, ngs.responses
+        )
+        residual = assemble_tilt_residual_covariances(
+            terms,
+            command_noise=control.command_noise_covariance(ngs.variances * u.mas**2),
+        )
+        _check_prediction_covariances(terms, residual)
+        if np.linalg.eigvalsh(residual.noiseless.value).min() <= 0:
+            raise ValueError("Nonpositive noiseless covariance")
+        if self.configuration.noise_model == "gaussian":
+            distribution = LowOrderDistribution(
+                weights=np.ones(1, dtype=self.dtype),
+                covariances=residual.total[:, None],
+                dtype=self.dtype,
+            )
+        else:
+            displacements = _sample_noise_displacements(
+                ngs.states,
+                control,
+                self._optical,
+                self.configuration.low_order_detector,
+            )
+            distribution = NumericalLowOrderDistribution(
+                noiseless_covariance=residual.noiseless,
+                noise_displacements=displacements * u.mas,
+                noise_covariance=residual.command_noise,
+                dtype=self.dtype,
+            )
+        diagnostics = (
+            self._build_diagnostics(ngs, control, terms, residual)
+            if level is DiagnosticsLevel.DEBUG
+            else None
+        )
+        return HoPsfDrivenPrediction(
+            displacement_distribution=distribution, diagnostics=diagnostics
+        )
+
+    def _build_diagnostics(self, ngs, control, terms, residual):
+        def q(values, unit):
+            return u.Quantity(values, unit, dtype=np.float64)
+
+        return HoPsfDrivenDiagnostics(
+            optical=_HoOpticalDiagnostics(
+                centroid_scale=q(self._optical.centroid_scale, u.mas / u.pix)
+            ),
+            ngs=_HoNgsDiagnostics(
+                psfs=ngs.images.psfs,
+                pixel_scale=q(ngs.pixels, u.mas),
+                photons_per_frame=q(ngs.photons, u.photon),
+                sensing_gains=q(ngs.gains, u.one),
+                wfs_noise_variances=q(ngs.variances, u.mas**2),
+                coma_response_coefficients=q(ngs.responses, u.mas / u.nm),
+                reconstructor_noise_covariance=q(ngs.prior, u.mas**2),
+                fwhm=q(ngs.widths, u.mas),
+                ee=q(ngs.energies, u.one),
+            ),
+            control=_HoControlDiagnostics(
+                reconstructor=control.reconstructor.value,
+                feedback=control.feedback,
+                scalar_feedback=control.scalar_feedback,
+                gain=float(self.configuration.low_order_loop.gain.value),
+                actuation_gain=self.configuration.lo_actuation_gain,
+                effective_gain=self._controller.gain,
+                frame_rate=self._controller.frame_rate,
+                delay=self._controller.delay,
+            ),
+            covariances=_LowOrderCovariances(
+                terms=terms,
+                atmospheric_residual=q(residual.atmospheric_residual, u.mas**2),
+                ho_correction=q(residual.ho_contribution, u.mas**2),
+                noiseless=q(residual.noiseless, u.mas**2),
+                noise_command=q(residual.command_noise, u.mas**2),
+            ),
+        )

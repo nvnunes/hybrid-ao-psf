@@ -18,6 +18,7 @@ from ._validation import validate_psf_dtype
 
 if TYPE_CHECKING:
     from ._e2e_prediction import E2ELowOrderPrediction
+    from ._ho_prediction import HoPsfDrivenPrediction
 
 # Calibrated against released MASTSEL output. Negative eigenvalues at or below
 # this magnitude represent a material covariance failure in nm^2.
@@ -29,6 +30,7 @@ class LowOrderModel(StrEnum):
 
     MASTSEL = "mastsel"
     E2E_CALIBRATED = "e2e-calibrated"
+    HO_PSF_DRIVEN = "ho-psf-driven"
 
 
 class NonPsdPolicy(StrEnum):
@@ -208,7 +210,10 @@ class HybridRequest(_PhysicalRecord):
     """Observation and output settings for one Hybrid AO PSF simulation.
 
     Attributes:
-        dtype: Real calculation/state precision, float32 by default or float64.
+        dtype: Calculation/output precision, float32 by default or float64.
+            Physical observations retain supplied units and floating precision.
+            Model boundaries prepare them for calculation: MASTSEL/E2E use
+            dtype, while HO PSF-Driven uses float64 and casts completed output.
         science_positions: Angular science coordinates of shape ``(science, 2)``,
             one Cartesian (x, y) pair per row.
         ngs_positions: Angular NGS coordinates of shape ``(NGS, 2)`` in the
@@ -236,8 +241,8 @@ class HybridRequest(_PhysicalRecord):
         dtype = validate_psf_dtype(self.dtype)
         object.__setattr__(self, "dtype", dtype)
         for name in ("science_positions", "ngs_positions"):
-            positions = _readonly_quantity(
-                getattr(self, name), u.arcsec, name, ndim=2, dtype=dtype
+            positions = _observation_quantity(
+                getattr(self, name), u.arcsec, name, ndim=2
             )
             if positions.shape[1] != 2:
                 raise ValueError(f"{name} must have shape (N, 2) in (x, y) order.")
@@ -247,20 +252,26 @@ class HybridRequest(_PhysicalRecord):
         ngs_flux = None
         ngs_magnitude = None
         if self.ngs_flux is not None:
-            ngs_flux = _readonly_quantity(
-                self.ngs_flux, u.photon / u.s, "ngs_flux", ndim=1, dtype=dtype
+            ngs_flux = _observation_quantity(
+                self.ngs_flux, u.photon / u.s, "ngs_flux", ndim=1
             )
             if np.any(ngs_flux.value <= 0.0):
                 raise ValueError("ngs_flux must be positive.")
         else:
-            ngs_magnitude = _readonly_quantity(
-                self.ngs_magnitude, u.mag, "ngs_magnitude", ndim=1, dtype=dtype
+            ngs_magnitude = _observation_quantity(
+                self.ngs_magnitude, u.mag, "ngs_magnitude", ndim=1
             )
         ngs_input = ngs_flux if ngs_flux is not None else ngs_magnitude
         if len(self.ngs_positions) != len(ngs_input):
-            raise ValueError("Supply one NGS flux or magnitude per row of ngs_positions.")
-        wavelength = _positive_scalar(self.wavelength, u.um, "wavelength", dtype=dtype)
-        zenith_angle = _scalar(self.zenith_angle, u.deg, "zenith_angle", dtype=dtype)
+            raise ValueError(
+                "Supply one NGS flux or magnitude per row of ngs_positions."
+            )
+        wavelength = _observation_quantity(self.wavelength, u.um, "wavelength", ndim=0)
+        if wavelength.value <= 0:
+            raise ValueError("wavelength must be positive.")
+        zenith_angle = _observation_quantity(
+            self.zenith_angle, u.deg, "zenith_angle", ndim=0
+        )
         if not 0.0 <= zenith_angle.to_value(u.deg) < 90.0:
             raise ValueError("zenith_angle must be in [0, 90) deg.")
         try:
@@ -488,12 +499,18 @@ class MastselDiagnostics(_PhysicalRecord):
             raise TypeError("ngs_metrics must be a PsfMetricPrediction.")
         dtype = validate_psf_dtype(self.ngs_metrics.dtype)
         flux = _vector_with_length(
-            self.ngs_flux, u.photon / u.s, "ngs_flux", self.ngs_metrics.ee.size,
-            positive=True, dtype=dtype,
+            self.ngs_flux,
+            u.photon / u.s,
+            "ngs_flux",
+            self.ngs_metrics.ee.size,
+            positive=True,
+            dtype=dtype,
         )
         frame_rate = _positive_scalar(self.frame_rate, u.Hz, "frame_rate", dtype=dtype)
         scale = _positive_scalar(
-            self.angle_to_wavefront_scale, u.nm / u.mas, "angle_to_wavefront_scale",
+            self.angle_to_wavefront_scale,
+            u.nm / u.mas,
+            "angle_to_wavefront_scale",
             dtype=dtype,
         )
         if self.effective_ini is not None and (
@@ -512,6 +529,7 @@ class HybridDiagnostics:
     Attributes:
         covariance: Applied angular covariance and PSD checks.
         mastsel: MASTSEL sensing inputs, with the effective INI at Debug level.
+        ho_psf_driven: Calculated physical prediction at debug level, otherwise None.
         e2e_calibrated: Full E2E-Calibrated prediction at Debug level.
         psfs_ho: Science PSFs before low-order blur at Debug level, in
             ``(N, y, x)`` order.
@@ -521,12 +539,40 @@ class HybridDiagnostics:
     mastsel: MastselDiagnostics | None = None
     e2e_calibrated: E2ELowOrderPrediction | None = None
     psfs_ho: np.ndarray | None = None
+    ho_psf_driven: HoPsfDrivenPrediction | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.covariance, CovarianceDiagnostics):
             raise TypeError("covariance must be a CovarianceDiagnostics instance.")
         dtype = self.covariance.ctot.dtype
         field_length = len(self.covariance.ctot)
+        if (
+            sum(
+                value is not None
+                for value in (self.mastsel, self.e2e_calibrated, self.ho_psf_driven)
+            )
+            > 1
+        ):
+            raise ValueError("A single result can contain only one model's diagnostics")
+        if self.ho_psf_driven is not None:
+            from ._ho_prediction import HoPsfDrivenPrediction
+
+            prediction = self.ho_psf_driven
+            if (
+                not isinstance(prediction, HoPsfDrivenPrediction)
+                or prediction.diagnostics is None
+            ):
+                raise ValueError(
+                    "HO PSF-Driven debug output requires prediction diagnostics"
+                )
+            if (
+                prediction.displacement_distribution.dtype != dtype
+                or prediction.displacement_distribution.covariance.shape
+                != (field_length, 2, 2)
+            ):
+                raise ValueError(
+                    "HO PSF-Driven prediction must match covariance precision and length"
+                )
         if self.mastsel is not None:
             if not isinstance(self.mastsel, MastselDiagnostics):
                 raise TypeError("mastsel must be a MastselDiagnostics instance.")
@@ -538,15 +584,21 @@ class HybridDiagnostics:
             if not isinstance(self.e2e_calibrated, E2ELowOrderPrediction):
                 raise TypeError("e2e_calibrated must be an E2ELowOrderPrediction.")
             if self.mastsel is not None:
-                raise ValueError("A single result can contain only one model's diagnostics.")
+                raise ValueError(
+                    "A single result can contain only one model's diagnostics."
+                )
             prediction = self.e2e_calibrated
             if prediction.diagnostics is None:
-                raise ValueError("E2E-Calibrated debug output requires prediction diagnostics.")
+                raise ValueError(
+                    "E2E-Calibrated debug output requires prediction diagnostics."
+                )
             if (
                 prediction.displacement_distribution.dtype != dtype
                 or len(prediction.displacement_distribution.covariances) != field_length
             ):
-                raise ValueError("The E2E prediction must match covariance precision and length.")
+                raise ValueError(
+                    "The E2E prediction must match covariance precision and length."
+                )
         if self.psfs_ho is not None:
             psfs_ho = _readonly_array(
                 self.psfs_ho, dtype=dtype, label="psfs_ho", ndim=3
@@ -650,8 +702,13 @@ class HybridResult(_PhysicalRecord):
             if ctot.dtype != dtype:
                 raise ValueError("diagnostics precision must match the PSFs.")
             if len(ctot) != num_science:
-                raise ValueError("diagnostic covariance must match the science field length.")
-            if diagnostics.psfs_ho is not None and diagnostics.psfs_ho.shape != psfs.shape:
+                raise ValueError(
+                    "diagnostic covariance must match the science field length."
+                )
+            if (
+                diagnostics.psfs_ho is not None
+                and diagnostics.psfs_ho.shape != psfs.shape
+            ):
                 raise ValueError("diagnostic psfs_ho must match psfs shape.")
         object.__setattr__(self, "positions", positions)
         object.__setattr__(self, "psfs", psfs)
@@ -673,6 +730,22 @@ def _readonly_array(
     if not np.all(np.isfinite(array)):
         raise ValueError(f"{label} must contain only finite values.")
     return np.frombuffer(array.tobytes(), dtype=array.dtype).reshape(array.shape)
+
+
+def _observation_quantity(value, unit, label, *, ndim):
+    """Validate physical observations without rounding or converting their units.
+
+    Retaining the supplied units lets model preparation preserve the existing
+    cast-before-conversion arithmetic at its chosen calculation precision.
+    """
+    if not isinstance(value, u.Quantity):
+        raise TypeError(f"{label} must be an Astropy Quantity.")
+    if not value.unit.is_equivalent(unit):
+        raise u.UnitConversionError(f"{label} must be convertible to {unit}.")
+    if value.dtype.kind not in "fiu":
+        raise ValueError(f"{label} must contain real physical values.")
+    dtype = np.result_type(value.dtype, np.float32)
+    return _readonly_quantity(value, value.unit, label, ndim=ndim, dtype=dtype)
 
 
 def _readonly_quantity(

@@ -214,3 +214,36 @@ The prediction writes
 
 To substitute your own captured files, follow
 [Calibration From HDF5](calibration.md#calibration-from-hdf5).
+
+## HO PSF-Driven Configuration
+
+Select `LOModel = ho-psf-driven` and provide standard AO Core physical sections
+for the telescope/pupil, atmosphere, HO/LO sources, detector, RTC and fitting
+field. Put the following settings together under `[hybrid]`:
+
+```ini
+[hybrid]
+LOModel = ho-psf-driven
+ScienceHOPSFPath = science.pkl
+NGSHOPSFPath = ngs.pkl
+OutputPath = result.h5
+NGSMagnitude = [12, 14]
+NGSMagZeropoint = 1e10
+NoiseModel = gaussian
+Precision = float64
+DiagnosticsLevel = debug
+```
+
+`NGSMagZeropoint` is the zero-magnitude photon rate per square metre per second;
+AO Core applies telescope area scaling and the configured LO frame rate.
+`NGSMagStandard` optionally records the magnitude convention. All paths resolve
+relative to the INI. Shared source sections provide observation coordinates and
+wavelengths. Gaussian noise is the default.
+
+`OneNGSDisplacements` defaults to `[0, 10, 30, 50, 70]` and
+`MultiNGSDisplacements` to `[20, 40]`, in mas. Each nonzero magnitude generates
+positive and negative offsets on both axes. A configured zero contributes one
+zero offset; the default multi-NGS set contains none. These sets
+control the sensing-response calculation, separately for one and multiple NGSs.
+See [HO PSF-Driven prediction](ho-psf-driven.md) for physical requirements,
+preparation reuse and precision exceptions.

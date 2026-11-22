@@ -48,15 +48,21 @@ class HybridConfiguration(Configuration):
         mastsel_ini: MASTSEL configuration text for MASTSEL runs.
         non_psd_policy: Covariance conditioning policy for MASTSEL.
         science_psf_file: Science high-order PSF provider file.
-        ngs_metric_file: External MASTSEL metric provider path; None for E2E,
-            whose metrics belong to the loaded calibrated model.
+        ngs_metric_file: External MASTSEL metric provider path. None for E2E,
+            whose metrics belong to its fitted model, and for HO PSF-Driven,
+            which measures supplied NGS images.
         output: Configured standalone result path.
         source: Absolute source INI path.
         base_config: Original INI text, before resolving run overrides.
-        ngs_magnitude_zeropoint: MASTSEL zero-magnitude flux before WFS
-            area scaling, in photon per square metre per second.
+        ngs_magnitude_zeropoint: MASTSEL/HO PSF-Driven zero-magnitude flux
+            before WFS area scaling, in photon per square metre per second.
         ngs_mag_standard: Magnitude convention, if supplied in the INI.
-        e2e_configuration: Shared calibration/model INI for E2E; None for MASTSEL.
+        ngs_psf_file: NGS image interpolator path for HO PSF-Driven; None otherwise.
+        noise_model: HO PSF-Driven blur mode, gaussian by default or numerical.
+        one_ngs_displacements: Signed-axis displacement magnitudes in mas for
+            measuring sensing responses with one NGS; a configured zero appears once.
+        multi_ngs_displacements: Displacement magnitudes in mas for multiple NGSs.
+        e2e_configuration: Shared calibration/model INI for E2E; None for other models.
             Loading configuration does not acquire native data or load fitted models.
     """
 
@@ -72,6 +78,11 @@ class HybridConfiguration(Configuration):
     e2e_configuration: Path | None = None
     mastsel_ini: str | None = None
     non_psd_policy: NonPsdPolicy = NonPsdPolicy.ERROR
+    ngs_psf_file: Path | None = None
+    noise_model: str = "gaussian"
+    one_ngs_displacements: tuple[float, ...] = (0, 10, 30, 50, 70)
+    multi_ngs_displacements: tuple[float, ...] = (20, 40)
+    lo_actuation_gain: float = 1.0
 
 
 def load_configuration(
@@ -107,16 +118,24 @@ def load_configuration(
 def _decode_configuration(
     ini_source: IniSource, ao_config: Configuration, *, dtype: DTypeLike | None
 ) -> HybridConfiguration:
-    ini_path, base_ini_text, parser = ini_source.path, ini_source.text, ini_source.parser
+    ini_path, base_ini_text, parser = (
+        ini_source.path,
+        ini_source.text,
+        ini_source.parser,
+    )
     assert ini_path is not None and base_ini_text is not None
     if not parser.has_section(_HYBRID_SECTION):
         raise ValueError("Configuration requires [hybrid].")
     hybrid_section = parser[_HYBRID_SECTION]
     low_order_model = LowOrderModel(
-        hybrid_section.get("LOModel", hybrid_section.get("lo_model", LowOrderModel.MASTSEL.value))
+        hybrid_section.get(
+            "LOModel", hybrid_section.get("lo_model", LowOrderModel.MASTSEL.value)
+        )
     )
     if low_order_model is LowOrderModel.E2E_CALIBRATED:
         return _decode_calibrated_configuration(ini_source, ao_config, dtype)
+    if low_order_model is LowOrderModel.HO_PSF_DRIVEN:
+        return _decode_ho_configuration(ini_source, dtype)
     for section in (
         _HYBRID_SECTION,
         "telescope",
@@ -194,7 +213,9 @@ def _decode_configuration(
             "ngs_metric_file",
             source=ini_path,
         ),
-        output=_resolved_path(hybrid_section, "output", source=ini_path, must_exist=False),
+        output=_resolved_path(
+            hybrid_section, "output", source=ini_path, must_exist=False
+        ),
         source=ini_path,
         base_config=base_ini_text,
         ngs_magnitude_zeropoint=zeropoint,
@@ -240,9 +261,13 @@ def _read_mastsel_magnitudes(
         if low_order_loop is None or low_order_loop.frame_rate is None:
             raise ValueError("MASTSEL configuration requires RTC.SensorFrameRate_LO.")
         if telescope_config is None or telescope_config.diameter is None:
-            raise ValueError("MASTSEL configuration requires telescope.TelescopeDiameter for magnitudes.")
+            raise ValueError(
+                "MASTSEL configuration requires telescope.TelescopeDiameter for magnitudes."
+            )
         if low_order_detector is None or low_order_detector.lenslet_counts is None:
-            raise ValueError("MASTSEL configuration requires sensor_LO.NumberLenslets for magnitudes.")
+            raise ValueError(
+                "MASTSEL configuration requires sensor_LO.NumberLenslets for magnitudes."
+            )
         photometry = WFSPhotometryConfig(
             telescope_diameter=telescope_config.diameter,
             n_channels=float(low_order_detector.lenslet_counts[0].value),
@@ -256,7 +281,9 @@ def _read_mastsel_magnitudes(
     return magnitudes, zeropoint, standard
 
 
-def _read_mag_standard(section: SectionProxy, key: str = "ngs_mag_standard") -> str | None:
+def _read_mag_standard(
+    section: SectionProxy, key: str = "ngs_mag_standard"
+) -> str | None:
     standard = section.get(key)
     if standard is not None and not standard.strip():
         raise ValueError(f"hybrid.{key} must be nonempty when supplied.")
@@ -267,7 +294,11 @@ def _decode_calibrated_configuration(
     ini_source: IniSource, ao_config: Configuration, dtype: DTypeLike | None
 ) -> HybridConfiguration:
     """Parse Cartesian prediction inputs and the shared calibration INI paths."""
-    ini_path, base_ini_text, parser = ini_source.path, ini_source.text, ini_source.parser
+    ini_path, base_ini_text, parser = (
+        ini_source.path,
+        ini_source.text,
+        ini_source.parser,
+    )
     assert ini_path is not None and base_ini_text is not None
     hybrid_section = parser[_HYBRID_SECTION]
     allowed = {
@@ -290,15 +321,17 @@ def _decode_calibrated_configuration(
         raise ValueError(
             f"unsupported E2E [hybrid] keys: {sorted(unknown)}; Precision belongs in [settings]"
         )
-    calibration_config = _read_e2e_calibration_configuration(parser, ini_path, prediction=True)
+    calibration_config = _read_e2e_calibration_configuration(
+        parser, ini_path, prediction=True
+    )
     policy = NonPsdPolicy(hybrid_section.get("NonPSDPolicy", NonPsdPolicy.ERROR.value))
     if policy is not NonPsdPolicy.ERROR:
-        raise ValueError(
-            "E2E-calibrated configuration requires NonPSDPolicy = error."
-        )
+        raise ValueError("E2E-calibrated configuration requires NonPSDPolicy = error.")
     sources = ao_config.science_sources
     if sources is None or sources.wavelengths is None or sources.wavelengths.size != 1:
-        raise ValueError("[sources_science] Wavelength requires one science wavelength.")
+        raise ValueError(
+            "[sources_science] Wavelength requires one science wavelength."
+        )
     telescope = ao_config.telescope
     if telescope is None or telescope.zenith_angle is None:
         raise ValueError("[telescope] requires ZenithAngle.")
@@ -340,6 +373,121 @@ def _decode_calibrated_configuration(
         e2e_configuration=ini_path,
         base_config=base_ini_text,
         ngs_mag_standard=_read_mag_standard(hybrid_section, "NGSMagStandard"),
+    )
+
+
+def _read_displacements(section, key, default):
+    """Read nonnegative angular magnitudes with at least one nonzero offset."""
+    values = (
+        np.asarray(default, dtype=float)
+        if key not in section
+        else read_ini_array(section, key, label=f"hybrid.{key}")
+    )
+    if (
+        values.ndim != 1
+        or not len(values)
+        or not np.isfinite(values).all()
+        or np.any(values < 0)
+        or not np.any(values > 0)
+    ):
+        raise ValueError(
+            f"hybrid.{key} requires nonnegative magnitudes including a nonzero displacement"
+        )
+    return tuple(float(value) for value in values)
+
+
+def _decode_ho_configuration(ini_source, dtype):
+    """Decode calculated-model settings beside the shared physical AO sections."""
+    path, parser = ini_source.path, ini_source.parser
+    section = parser[_HYBRID_SECTION]
+    allowed = {
+        "LOModel",
+        "NoiseModel",
+        "Precision",
+        "ScienceHOPSFPath",
+        "NGSHOPSFPath",
+        "OutputPath",
+        "NGSMagnitude",
+        "NGSMagZeropoint",
+        "NGSMagStandard",
+        "DiagnosticsLevel",
+        "OneNGSDisplacements",
+        "MultiNGSDisplacements",
+        "LOActuationGain",
+    }
+    if set(section) - allowed:
+        raise ValueError(
+            f"Unsupported HO PSF-Driven [hybrid] keys: {sorted(set(section) - allowed)}"
+        )
+    physical = Configuration.from_ini(parser, ini_path=path, load_pupil=True)
+    science, ngs, telescope = (
+        physical.science_sources,
+        physical.low_order_sources,
+        physical.telescope,
+    )
+    if (
+        science is None
+        or science.directions is None
+        or science.wavelengths is None
+        or science.wavelengths.size != 1
+    ):
+        raise ValueError(
+            "HO PSF-Driven requires science directions and one science wavelength"
+        )
+    if (
+        ngs is None
+        or ngs.directions is None
+        or telescope is None
+        or telescope.zenith_angle is None
+    ):
+        raise ValueError(
+            "HO PSF-Driven requires NGS directions and telescope.ZenithAngle"
+        )
+    noise_model = section.get("NoiseModel", "gaussian")
+    if noise_model not in ("gaussian", "numerical"):
+        raise ValueError("hybrid.NoiseModel must be gaussian or numerical")
+    actuation = (
+        read_ini_scalar(section, "LOActuationGain", label="hybrid.LOActuationGain")
+        if "LOActuationGain" in section
+        else 1.0
+    )
+    if not np.isfinite(actuation) or actuation <= 0:
+        raise ValueError("hybrid.LOActuationGain must be positive and finite")
+    request = HybridRequest(
+        dtype=section.get("Precision", "float32") if dtype is None else dtype,
+        science_positions=science.directions,
+        ngs_positions=ngs.directions,
+        ngs_magnitude=read_ini_array(
+            section, "NGSMagnitude", label="hybrid.NGSMagnitude"
+        )
+        * u.mag,
+        wavelength=science.wavelengths[0],
+        zenith_angle=telescope.zenith_angle,
+        diagnostics_level=section.get("DiagnosticsLevel", DiagnosticsLevel.NONE.value),
+    )
+    return HybridConfiguration.from_config(
+        physical,
+        request=request,
+        science_psf_file=_resolved_path(section, "ScienceHOPSFPath", source=path),
+        ngs_metric_file=None,
+        ngs_psf_file=_resolved_path(section, "NGSHOPSFPath", source=path),
+        output=_resolved_path(section, "OutputPath", source=path, must_exist=False),
+        source=path,
+        base_config=ini_source.text,
+        lo_model=LowOrderModel.HO_PSF_DRIVEN,
+        noise_model=noise_model,
+        lo_actuation_gain=float(actuation),
+        one_ngs_displacements=_read_displacements(
+            section, "OneNGSDisplacements", (0, 10, 30, 50, 70)
+        ),
+        multi_ngs_displacements=_read_displacements(
+            section, "MultiNGSDisplacements", (20, 40)
+        ),
+        ngs_magnitude_zeropoint=read_ini_scalar(
+            section, "NGSMagZeropoint", label="hybrid.NGSMagZeropoint"
+        )
+        * _ZEROPOINT_UNIT,
+        ngs_mag_standard=section.get("NGSMagStandard"),
     )
 
 

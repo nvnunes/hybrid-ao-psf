@@ -9,7 +9,7 @@ Hybrid AO PSF owns:
 
 - PSF image and metric interpolation products;
 - translation of Hybrid inputs into MASTSEL configuration;
-- explicit MASTSEL and E2E-Calibrated low-order execution;
+- explicit MASTSEL, E2E-Calibrated and HO PSF-Driven low-order execution;
 - a downstream field-wide Ctot hook with transient runtime/statistics context;
 - finite-field Gaussian/mixture blur, jitter, and engine-level diagnostics;
 - standalone combined-INI and versioned HDF5 result contracts; and
@@ -46,7 +46,9 @@ package-root OTF helpers are the supported numerical primitives for external
 finite-field blur comparisons; other numerical helpers remain private.
 
 Physical values use Astropy quantities. Public requests and results are
-immutable typed objects. A simulation call accepts an observation request,
+immutable typed objects. Observation requests retain supplied physical units
+and floating precision; conversion belongs to model preparation, before which
+no output-precision rounding is applied. A simulation call accepts an observation request,
 a science PSF provider and a low-order model. Orchestration and provider reuse
 belong to the caller.
 
@@ -84,7 +86,7 @@ models and calibration selection stay with the caller. The engine invokes the
 callback before conditioning and its single Gaussian blur. See the [API guide](api.md#covariance-corrections).
 
 `simulate()` borrows its immutable providers, dispatches the supplied
-`MastselModel` or `E2ECalibratedModel` and returns a new result.
+`MastselModel`, `E2ECalibratedModel` or `HoPsfDrivenModel` and returns a new result.
 `simulate_configuration()` constructs the model selected by the INI and runs
 it in memory. The CLI uses `run_configuration()`, which saves the result and
 records the observation inputs and file paths.
@@ -141,8 +143,10 @@ with a science provider. See
 ## Coordinate And Image Orientation
 
 `HybridRequest.science_positions` and `HybridRequest.ngs_positions` are
-Cartesian angular arrays with one `(x, y)` pair per row. Hybrid stores the
-pairs in arcseconds and passes them to MASTSEL in that order. Each Ctot matrix
+Cartesian angular arrays with one `(x, y)` pair per row. Requests retain
+supplied units and floating precision. Model boundaries
+prepare coordinates in arcseconds at the calculation precision and pass them
+to MASTSEL in that order. Each Ctot matrix
 uses `(x, y)` on both axes: element `[0, 0]` is x variance, `[1, 1]` is
 y variance, and `[0, 1]` is x/y covariance. PSF cubes have shape
 `(N, y, x)`. Increasing column index points toward `+x`; increasing row
@@ -185,3 +189,13 @@ Hybrid owns the diagnostic declarations and computed values for each model
 and level. The standalone INI workflow
 records the observation settings and input paths beside that result.
 See [Result files](results.md) for the layout and validation contract.
+
+## Calculated LO Model
+
+`HoPsfDrivenModel` owns physical pupil preparation, NGS spot response evaluation
+and per-zenith common-HO state. AO Core supplies profile projection, spectral
+primitives, reconstruction, control and residual assembly. This path loads
+NGS image interpolation files and uses no fitted E2E products or MASTSEL.
+Physical calculation and cached state retain float64/complex128; completed
+prediction arrays convert to requested output precision. Existing calibrated/MASTSEL ownership is unchanged.
+See [HO PSF-Driven prediction](ho-psf-driven.md).

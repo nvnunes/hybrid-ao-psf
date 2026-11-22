@@ -30,7 +30,9 @@ For an INI run, `/simulation/name` identifies the selected model and
 Resolved paths are stored as `science_ho_psf_interpolator_path` and
 `ngs_ho_metric_interpolator_path`. E2E-Calibrated also records
 `covariance_model_path`, `coma_model_path`, `sensing_model_path`, and
-`reconstructor_model_path`.
+`reconstructor_model_path`. HO PSF-Driven records
+`ngs_ho_psf_interpolator_path` and the fixed `noise_model` instead of fitted
+model paths.
 
 INI runs record zenith angle and `ngs_r`, `ngs_theta`, and `ngs_magnitude`
 under `/options`. The zeropoint used for MASTSEL magnitudes is recorded
@@ -52,6 +54,12 @@ Debug adds `/diagnostics/psfs_ho` and model-specific details. MASTSEL
 saves its effective INI as `/diagnostics/mastsel/effective_ini`.
 E2E-Calibrated saves its prediction under `/diagnostics/e2e_calibrated`,
 including the displacement mixture weights and angular covariances.
+HO PSF-Driven saves `optical`, `ngs`, `control`, `covariances` and
+`displacement_distribution` groups under `/diagnostics/ho_psf_driven`.
+Its physical debug values retain float64. The distribution identifies Gaussian
+weights/covariances or numerical noiseless covariance, analytical noise
+covariance and retained angular noise displacements. These data restore and
+render the applied blur without opening model inputs.
 
 Hybrid checks the scientific relationships among jitter, covariance and
 the applied mixture. Saving with explicit overwrite replaces the file atomically.
