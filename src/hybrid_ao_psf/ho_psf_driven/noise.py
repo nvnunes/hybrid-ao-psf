@@ -11,6 +11,13 @@ _NOISE_SEED = 0
 _NOISE_SEED_NAMESPACE = 20261024
 
 
+def _noise_frames(num_ngs=None):
+    """Retained displacement samples for one observation or a mixed batch."""
+    if num_ngs is None:
+        return max(_ONE_NGS_NOISE_FRAMES, _MULTI_NGS_NOISE_FRAMES)
+    return _ONE_NGS_NOISE_FRAMES if num_ngs == 1 else _MULTI_NGS_NOISE_FRAMES
+
+
 def _sample_noise_displacements(states, control, optical, detector):
     """Retain the reference draws, settling criterion and zero-history filter.
 
@@ -24,7 +31,7 @@ def _sample_noise_displacements(states, control, optical, detector):
     discard = 512
     while np.linalg.norm(np.linalg.matrix_power(transition, discard), 2) > 1e-10:
         discard *= 2
-    frames = _ONE_NGS_NOISE_FRAMES if len(states) == 1 else _MULTI_NGS_NOISE_FRAMES
+    frames = _noise_frames(len(states))
     driving = np.zeros((frames + discard, 2))
     for g, state in enumerate(states):
         rng = np.random.default_rng(

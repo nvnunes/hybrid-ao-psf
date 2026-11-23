@@ -102,7 +102,10 @@ Each realization is an independent atmospheric history. Tilt and coma align
 frame by frame at the configured `SensorFrameRate_LO` and retain their means.
 Use at least two distinct coordinates along each spatial axis and enough frames
 to leave at least three after controller settling. Use the same directions and
-frame counts at each zenith.
+frame counts at each zenith. An optional `[atmosphere]` section records the
+nominal zenith profile in the fitted covariance manifest. Supply the
+reference wavelength, Fried parameter, outer scale, and layer heights,
+weights and winds used to generate the histories.
 
 ### Coma Telemetry
 

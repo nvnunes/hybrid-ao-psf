@@ -6,6 +6,7 @@ import argparse
 from collections.abc import Sequence
 from pathlib import Path
 
+from .contracts import LowOrderModel
 from .standalone import run_configuration
 
 
@@ -15,15 +16,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         prog="hybrid-ao-psf",
         description="Run one Hybrid AO PSF simulation with the selected low-order model.",
     )
+    parser.add_argument("model", choices=[model.value for model in LowOrderModel], help="low-order model")
     parser.add_argument(
         "configuration",
         type=Path,
-        help="Hybrid INI with MASTSEL or E2E-calibrated inputs",
+        help="Hybrid INI for the selected model and observation",
     )
     parser.add_argument(
         "--output",
         type=Path,
-        help="override [hybrid] output (relative paths use the working directory)",
+        help="override the configured result path (relative paths use the working directory)",
     )
     parser.add_argument(
         "--overwrite",
@@ -38,6 +40,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = parser.parse_args(argv)
     try:
         run_configuration(
+            arguments.model,
             arguments.configuration,
             output=arguments.output,
             overwrite=arguments.overwrite,

@@ -10,7 +10,8 @@ from hybrid_ao_psf import interpolation
 
 
 def test_package_root_exports_supported_contracts() -> None:
-    assert hybrid_ao_psf.__version__ == "0.1.0"
+    assert hybrid_ao_psf.DEFAULT_LO_MODEL == "mastsel"
+    assert hybrid_ao_psf.__version__ == "0.2.0"
     assert not hasattr(hybrid_ao_psf, "HYBRID_SECTION")
     core_names = {
         "diagnostic_fields",
@@ -26,6 +27,8 @@ def test_package_root_exports_supported_contracts() -> None:
         "HybridRequest",
         "HybridResult",
         "LowOrderModel",
+        "DEFAULT_LO_MODEL",
+        "BaseModel",
         "MastselModel",
         "LowOrderDistribution",
         "NonPsdPolicy",
@@ -37,6 +40,8 @@ def test_package_root_exports_supported_contracts() -> None:
         "blur_psfs_with_ctot",
         "image_plane_gaussian_otf",
         "load_configuration",
+        "load_model_configuration",
+        "load_model",
         "load_result",
         "run_configuration",
         "save_result",
@@ -96,6 +101,7 @@ def test_package_root_exports_supported_contracts() -> None:
         "E2ELowOrderDiagnostics",
         "E2ELowOrderPrediction",
         "load_e2e_calibrated_model",
+        "load_ho_psf_driven_model",
         "E2ECalibration",
         "TelemetryCalibration",
         "ZenithTelemetry",

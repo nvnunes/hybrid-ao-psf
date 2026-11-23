@@ -530,10 +530,10 @@ def test_configured_native_free_loading_and_conflicts(synthetic, tmp_path, monke
     )
     original_import = builtins.__import__
 
-    def guarded(name, *args, **kwargs):
-        if name.startswith(("girmos_oomao", "ao_tools", "oomao", "mastsel")):
+    def guarded(name, globals=None, locals=None, fromlist=(), level=0):
+        if level == 0 and name.partition(".")[0] in {"mastsel", "girmos_oomao", "ao_tools", "oomao"}:
             raise AssertionError(f"native/downstream dependency: {name}")
-        return original_import(name, *args, **kwargs)
+        return original_import(name, globals, locals, fromlist, level)
 
     monkeypatch.setattr(builtins, "__import__", guarded)
     loaded = load_e2e_calibrated_model(ini)
@@ -566,10 +566,10 @@ def test_configured_native_free_loading_and_conflicts(synthetic, tmp_path, monke
     code = """
 import builtins
 original = builtins.__import__
-def guarded(name, *args, **kwargs):
-    if name.startswith(('mastsel','girmos_oomao','ao_tools','oomao')):
+def guarded(name, globals=None, locals=None, fromlist=(), level=0):
+    if level == 0 and name.partition(".")[0] in {"mastsel", "girmos_oomao", "ao_tools", "oomao"}:
         raise AssertionError(name)
-    return original(name, *args, **kwargs)
+    return original(name, globals, locals, fromlist, level)
 builtins.__import__ = guarded
 from astropy import units as u
 from hybrid_ao_psf import load_e2e_calibrated_model
@@ -652,7 +652,7 @@ def test_prediction_only_builds_debug_diagnostics_when_requested(
         pytest.fail("Prediction built a debug record without a debug request.")
 
     monkeypatch.setattr(
-        "hybrid_ao_psf._e2e_model.E2ELowOrderDiagnostics", unexpected_diagnostics
+        "hybrid_ao_psf.e2e_calibrated.model.E2ELowOrderDiagnostics", unexpected_diagnostics
     )
     for prediction in (
         model.predict(**query),

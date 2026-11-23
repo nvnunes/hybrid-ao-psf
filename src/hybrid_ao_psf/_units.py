@@ -7,6 +7,8 @@ from typing import Any
 import numpy as np
 from astropy import units as u
 
+from ._validation import validate_psf_dtype
+
 UNITS_ATTRIBUTE = "units"
 
 
@@ -67,6 +69,34 @@ def freeze_quantity(value: u.Quantity) -> u.Quantity:
     quantity = u.Quantity(value, copy=False)
     quantity.setflags(write=False)
     return quantity
+
+
+def _quantity(value, unit, name, ndim, *, dtype=np.float64):
+    if not isinstance(value, u.Quantity):
+        raise TypeError(f"{name} must be an Astropy Quantity")
+    dtype = validate_psf_dtype(dtype)
+    if value.dtype.kind not in "fiu":
+        raise ValueError(f"{name} must be finite real {ndim}D values")
+    array = np.asarray(value.astype(dtype).to_value(unit))
+    if (
+        array.dtype.kind not in "fiu"
+        or array.ndim != ndim
+        or not np.isfinite(array).all()
+    ):
+        raise ValueError(f"{name} must be finite real {ndim}D values")
+    if any(n == 0 for n in array.shape):
+        raise ValueError(f"{name} must not be empty")
+    dtype = validate_psf_dtype(dtype)
+    array = np.asarray(array, dtype=dtype, order="C")
+    immutable = np.frombuffer(array.tobytes(), dtype=dtype).reshape(array.shape)
+    return u.Quantity(immutable, unit, copy=False)
+
+
+def _angle(value, *, dtype=np.float64):
+    angle = _quantity(value, u.deg, "zenith_angle", 0, dtype=dtype)
+    if not 0 <= angle.value < 90:
+        raise ValueError("zenith_angle must lie in [0,90) degrees")
+    return angle
 
 
 class _PhysicalRecord:

@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterator, Mapping
 from configparser import BasicInterpolation, ConfigParser
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from inspect import Parameter, signature
 from numbers import Real
 from pathlib import Path
@@ -15,33 +15,44 @@ from typing import Any
 
 import numpy as np
 from ao_core.io.ini import parse_ini, read_ini_array, read_ini_scalar
-from ao_core.photometry import WFSPhotometryConfig
+from ao_core.models.config import AtmosphereConfig
+from ao_core.photometry import (
+    WFSPhotometryConfig,
+    magnitudes_to_effective_photons_per_second,
+)
 from astropy import units as u
+from numpy.typing import DTypeLike
 
-from ._units import _PhysicalRecord
-from .contracts import (
+from .._base_model import BaseModel
+from .._coordinates import _cartesian_to_polar
+from .._units import _PhysicalRecord
+from ..config import HybridConfiguration
+from ..contracts import (
     HybridCtotCorrection,
     HybridMastselStatistics,
     HybridRequest,
+    LowOrderModel,
     NonPsdPolicy,
     PsfMetricPrediction,
     PsfMetricProvider,
+    PsfProvider,
     _positive_scalar,
     _vector_with_length,
 )
+from ..interpolation import PsfMetricInterpolator, load_psf_metric_interpolator
 
 
 @dataclass(frozen=True, kw_only=True)
-class MastselModel(_PhysicalRecord):
+class MastselModel(_PhysicalRecord, BaseModel):
     """MASTSEL inputs for reusable low-order prediction through ``simulate()``.
 
     Attributes:
         mastsel_ini: Complete MASTSEL INI text. Each simulation applies its
-            observation's field coordinates, science wavelength and zenith angle
+            observation's atmosphere, field coordinates, wavelength and zenith angle
             to a separate copy of this configuration.
         ngs_metrics: Provider of NGS high-order EE, FWHM and Strehl.
         ngs_magnitude_zeropoint: Pre-aperture photon flux per area and second at
-            magnitude zero. Required when the request supplies magnitudes.
+            magnitude zero, used when a magnitude request omits its zeropoint.
         non_psd_policy: Handling of materially non-PSD MASTSEL covariance.
         ctot_correction: Optional field-wide correction applied to baseline
             MASTSEL covariance before conditioning and blur.
@@ -49,6 +60,9 @@ class MastselModel(_PhysicalRecord):
     Construction validates the provider, options and INI syntax. It does not
     start MASTSEL. The same model may be used for multiple observations.
     """
+
+    kind = LowOrderModel.MASTSEL
+    accepts_observation_atmosphere = True
 
     mastsel_ini: str
     ngs_metrics: PsfMetricProvider
@@ -59,6 +73,7 @@ class MastselModel(_PhysicalRecord):
     _parsed_ini: ConfigParser = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        super().__post_init__()
         if not isinstance(self.mastsel_ini, str) or not self.mastsel_ini.strip():
             raise ValueError("mastsel_ini must not be empty.")
         if not isinstance(self.ngs_metrics, PsfMetricProvider):
@@ -80,6 +95,72 @@ class MastselModel(_PhysicalRecord):
         object.__setattr__(self, "non_psd_policy", NonPsdPolicy(self.non_psd_policy))
         object.__setattr__(self, "_parsed_ini", parse_ini(ini))
 
+    @classmethod
+    def from_configuration(cls, configuration: HybridConfiguration, *, dtype: DTypeLike) -> MastselModel:
+        """Open the configured science and NGS libraries and retain the native base INI."""
+        if configuration.ngs_metric_file is None or configuration.mastsel_ini is None:
+            raise ValueError("MASTSEL configuration requires its INI and NGS metrics.")
+        return cls.from_metric_file(
+            mastsel_ini=configuration.mastsel_ini,
+            science_psfs=cls._configured_science_psfs(configuration, dtype),
+            ngs_metric_file=configuration.ngs_metric_file,
+            dtype=dtype,
+            non_psd_policy=configuration.non_psd_policy,
+            ngs_magnitude_zeropoint=configuration.ngs_magnitude_zeropoint,
+        )
+
+    @classmethod
+    def from_metric_file(
+        cls,
+        *,
+        mastsel_ini: str,
+        ngs_metric_file: Path,
+        science_psfs: PsfProvider | None = None,
+        dtype: DTypeLike | None = None,
+        ngs_magnitude_zeropoint: u.Quantity | None = None,
+        non_psd_policy: NonPsdPolicy | str = NonPsdPolicy.ERROR,
+        ctot_correction: HybridCtotCorrection | None = None,
+    ) -> MastselModel:
+        """Construct a model using a saved NGS metric interpolator.
+
+        Args:
+            mastsel_ini: Complete MASTSEL INI text.
+            science_psfs: Optional science HO image source for simulation.
+            ngs_metric_file: Trusted file containing the NGS EE, FWHM and Strehl.
+            dtype: Metric evaluation precision. Defaults to the stored precision.
+            ngs_magnitude_zeropoint: Photon flux per area and second at magnitude zero.
+            non_psd_policy: Handling of materially non-PSD covariance.
+            ctot_correction: Optional correction to the native covariance.
+
+        Returns:
+            A model ready to evaluate NGS metrics for successive observations.
+        """
+        path = Path(ngs_metric_file).expanduser().resolve()
+        metrics = load_psf_metric_interpolator(path, dtype=dtype)
+        return cls(
+            mastsel_ini=mastsel_ini,
+            ngs_metrics=metrics,
+            science_psfs=science_psfs,
+            ngs_magnitude_zeropoint=ngs_magnitude_zeropoint,
+            non_psd_policy=non_psd_policy,
+            ctot_correction=ctot_correction,
+            _ngs_metric_file=path,
+        )
+
+    def _evaluate_ngs_metrics(self, request: HybridRequest) -> PsfMetricPrediction:
+        """Evaluate the active stars in request order at the prediction precision."""
+        provider = self.ngs_metrics
+        if isinstance(provider, PsfMetricInterpolator) and provider.dtype != request.dtype:
+            provider = provider._with_dtype(request.dtype)
+        metrics = provider.evaluate(
+            zenith_angle=request.zenith_angle,
+            x=request.ngs_positions[:, 0],
+            y=request.ngs_positions[:, 1],
+        )
+        if metrics.ee.size != len(request.ngs_positions):
+            raise ValueError("NGS provider output length does not match the request.")
+        return replace(metrics, dtype=request.dtype)
+
     @property
     def _input_files(self) -> dict[str, str]:
         """Report the known NGS metric and correction files."""
@@ -92,9 +173,106 @@ class MastselModel(_PhysicalRecord):
             files["ngs_metrics"] = str(self._ngs_metric_file)
         return files
 
-    def _copy_ini(self) -> ConfigParser:
-        """Supply an independent parser for observation-specific overrides."""
-        return deepcopy(self._parsed_ini)
+    def _observation_ini(self, request: HybridRequest) -> ConfigParser:
+        """Build this observation's native configuration from the parsed base INI."""
+        parser = deepcopy(self._parsed_ini)
+        if request.atmosphere is not None:
+            _apply_atmosphere(parser, request.atmosphere)
+        for section in ("telescope", "sources_LO"):
+            if not parser.has_section(section):
+                raise ValueError(f"MASTSEL configuration requires [{section}].")
+        if not parser.has_section("sources_science"):
+            parser.add_section("sources_science")
+        parser["telescope"]["ZenithAngle"] = _format_scalar(
+            request.zenith_angle.to_value(u.deg)
+        )
+        science_r, science_theta = _cartesian_to_polar(request.science_positions)
+        ngs_r, ngs_theta = _cartesian_to_polar(request.ngs_positions)
+        parser["sources_science"]["Wavelength"] = _format_array(
+            np.asarray([request.wavelength.to_value(u.m)])
+        )
+        parser["sources_science"]["Zenith"] = _format_array(science_r.to_value(u.arcsec))
+        parser["sources_science"]["Azimuth"] = _format_array(science_theta.to_value(u.deg))
+        parser["sources_LO"]["Zenith"] = _format_array(ngs_r.to_value(u.arcsec))
+        parser["sources_LO"]["Azimuth"] = _format_array(ngs_theta.to_value(u.deg))
+        if parser.has_section("sensor_LO") and "NumberLenslets" in parser["sensor_LO"]:
+            lenslets = _parse_numeric_array(parser["sensor_LO"]["NumberLenslets"])
+            if lenslets.size == 0:
+                raise ValueError("sensor_LO.NumberLenslets must not be empty.")
+            parser["sensor_LO"]["NumberLenslets"] = _format_array(
+                np.full(len(request.ngs_positions), lenslets[0], dtype=float)
+            )
+        return parser
+
+    def _observation_photometry(
+        self, request: HybridRequest, parser: ConfigParser
+    ) -> tuple[u.Quantity, u.Quantity, u.Quantity | None]:
+        """Resolve frame rate, effective photon rates and the applied zeropoint."""
+        lo_frame_rate = _mastsel_frame_rate(parser)
+        zeropoint = None
+        if request.ngs_flux is not None:
+            ngs_flux = request.ngs_flux
+        else:
+            zeropoint = request.ngs_magnitude_zeropoint
+            if zeropoint is None:
+                zeropoint = self.ngs_magnitude_zeropoint
+            zeropoint = _positive_scalar(
+                zeropoint,
+                u.photon / (u.m**2 * u.s),
+                "ngs_magnitude_zeropoint",
+                dtype=request.dtype,
+            )
+            photometry = _mastsel_photometry(parser, lo_frame_rate, zeropoint)
+            ngs_flux = magnitudes_to_effective_photons_per_second(
+                request.ngs_magnitude, photometry
+            )
+            if np.any(ngs_flux.to_value(u.photon / u.s) <= 0.0):
+                raise ValueError("ngs_magnitude resolves to non-positive ngs_flux.")
+        return lo_frame_rate, ngs_flux, zeropoint
+
+
+def _apply_atmosphere(parser: ConfigParser, atmosphere: AtmosphereConfig) -> None:
+    """Apply physical overrides using the native six-significant-digit profile convention."""
+    if not parser.has_section("atmosphere"):
+        parser.add_section("atmosphere")
+    section = parser["atmosphere"]
+    # AtmosphereConfig stores each field in its canonical physical unit.
+    if atmosphere.reference_wavelength is not None:
+        section["Wavelength"] = f"{atmosphere.reference_wavelength.to_value(u.m):.6g}"
+    if atmosphere.outer_scale is not None:
+        section["L0"] = f"{atmosphere.outer_scale.to_value(u.m):.6g}"
+    for key, values in (
+        ("Cn2Heights", atmosphere.layer_heights),
+        ("Cn2Weights", atmosphere.layer_weights),
+        ("WindSpeed", atmosphere.wind_speeds),
+        ("WindDirection", atmosphere.wind_directions),
+    ):
+        if values is not None:
+            section[key] = "[" + ",".join(f"{v:.6g}" for v in values.value) + "]"
+    if atmosphere.fried_parameter is not None:
+        section["r0_Value"] = f"{atmosphere.fried_parameter.to_value(u.m):.6g}"
+        section.pop("Seeing", None)
+    elif atmosphere.seeing is not None:
+        section["Seeing"] = f"{atmosphere.seeing.to_value(u.arcsec):.6g}"
+        section.pop("r0_Value", None)
+
+
+def _format_scalar(value: float) -> str:
+    return f"{float(value):.16g}"
+
+
+def _format_array(values: np.ndarray) -> str:
+    return "[" + ", ".join(_format_scalar(value) for value in values) + "]"
+
+
+def _parse_numeric_array(value: str) -> np.ndarray:
+    stripped = str(value).strip().strip("[]")
+    if not stripped:
+        return np.array([], dtype=float)
+    try:
+        return np.asarray([float(item) for item in stripped.split(",")], dtype=float)
+    except ValueError as exc:
+        raise ValueError("MASTSEL numeric array contains a non-numeric value.") from exc
 
 
 @dataclass(frozen=True, kw_only=True)

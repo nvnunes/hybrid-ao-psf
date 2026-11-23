@@ -10,7 +10,9 @@ from ao_core.models.residual import (
 )
 from astropy import units as u
 
-from ._ho_prediction import (
+from .._lo_model import _LowOrderCovariances
+from ..contracts import LowOrderDistribution
+from .prediction import (
     HoPsfDrivenDiagnostics,
     HoPsfDrivenPrediction,
     NumericalLowOrderDistribution,
@@ -18,8 +20,6 @@ from ._ho_prediction import (
     _HoNgsDiagnostics,
     _HoOpticalDiagnostics,
 )
-from ._lo_model import _LowOrderCovariances
-from .contracts import LowOrderDistribution
 
 _COMMAND_TERMS = (
     "science_tilt",
@@ -29,7 +29,6 @@ _COMMAND_TERMS = (
     "science_atmospheric_command",
     "science_ho_command",
 )
-_SCIENCE_TERMS = ("science_tilt", "science_atmospheric_command", "science_ho_command")
 _SCALAR_FIELDS = (
     "effective_feedback",
     "strengths",
@@ -180,46 +179,6 @@ def _ho_prediction_values(prediction):
         )
         values["displacement_distribution/covariances"] = distribution.covariances
     return values
-
-
-def _ho_prediction_fields(prediction, num_ngs):
-    """Declare exact debug shapes from one calculated prediction.
-
-    The prediction supplies image and distribution dimensions, avoiding new
-    configuration for diagnostic-only array sizes. None num_ngs uses the shared
-    AO Core batch NGS slot axis, as for the calibrated model.
-    """
-    values = _ho_prediction_values(prediction)
-    specs = {}
-    for path, value in values.items():
-        array = np.asarray(value)
-        shape = array.shape
-        if path.startswith("ngs/"):
-            if path.endswith("reconstructor_noise_covariance"):
-                shape = shape if num_ngs is not None else ("num_ngs", 2, "num_ngs", 2)
-            else:
-                shape = ((shape[0] if num_ngs is not None else "num_ngs"), *shape[1:])
-        if path == "control/reconstructor" and num_ngs is None:
-            shape = (2, "num_ngs", 2)
-        if (
-            path.startswith("covariances/terms/")
-            and path.rsplit("/", 1)[-1] in _SCIENCE_TERMS
-        ) or path in (
-            "covariances/atmospheric_residual",
-            "covariances/ho_correction",
-            "covariances/noiseless",
-            "displacement_distribution/covariances",
-            "displacement_distribution/noiseless_covariance",
-        ):
-            shape = ("num_sci", *shape[1:])
-        spec = {
-            "dtype": "str" if isinstance(value, str) else array.dtype.name,
-            "shape": shape,
-        }
-        if isinstance(value, u.Quantity):
-            spec["unit"] = str(value.unit)
-        specs[path] = spec
-    return specs
 
 
 def _read_ho_prediction(values, dtype):

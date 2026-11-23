@@ -316,7 +316,7 @@ def test_json_only_model_files_and_bad_array_file_paths(tmp_path):
 
 
 def test_atomic_data_write_preserves_previous_on_cancellation(tmp_path, monkeypatch):
-    import hybrid_ao_psf._calibration_io as implementation
+    import hybrid_ao_psf.e2e_calibrated.calibration.io as implementation
 
     path = tmp_path / "samples.npz"
     save_calibration_data(telemetry(), path)

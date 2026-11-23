@@ -592,7 +592,7 @@ def _clip_field_coordinates(
     return clip_rectangular_field_coordinates(
         interpolator.x.to_value(u.arcsec),
         interpolator.y.to_value(u.arcsec),
-        coordinates,
+        coordinates.astype(interpolator.dtype, copy=False),
     )
 
 
@@ -658,7 +658,9 @@ def _physical_coordinate_values(
         )
         if values[name] < axis[0] - bound or values[name] > axis[-1] + bound:
             raise ValueError(f"{name} outside calibrated range")
-        values[name] = interpolator.dtype.type(np.clip(values[name], axis[0], axis[-1]))
+        # Older libraries can store grid axes more precisely than their pixels.
+        rounded = float(interpolator.dtype.type(values[name]))
+        values[name] = float(np.clip(rounded, float(axis[0]), float(axis[-1])))
     return values
 
 
@@ -691,7 +693,7 @@ def _evaluation_points(
             columns.append(coordinates[:, 0])
         else:
             raise ValueError(f"Unsupported PSF coordinate {name!r}.")
-    return np.column_stack(columns).astype(interpolator.dtype)
+    return np.column_stack(columns)
 
 
 def _extend_weights(

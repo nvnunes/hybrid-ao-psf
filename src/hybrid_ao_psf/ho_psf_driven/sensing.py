@@ -9,7 +9,7 @@ from ao_core.models.sensing import DirectCentroid, PixelSpot, centered_measureme
 from ao_core.stats import compute_psf_stats
 from astropy import units as u
 
-from ._ho_optics import _OpticalCalibration
+from .optics import _OpticalCalibration
 
 
 @dataclass(frozen=True)

@@ -9,14 +9,31 @@ MASTSEL and E2E-Calibrated remain separate model choices.
 
 ## Construction And Reuse
 
-```python
-from hybrid_ao_psf import HoPsfDrivenModel, load_configuration, simulate
-from hybrid_ao_psf import load_psf_interpolator
+Load a reusable low-order model independently of an observation:
 
-configuration = load_configuration("hybrid.ini")
-model = HoPsfDrivenModel(configuration)
-science = load_psf_interpolator(configuration.science_psf_file)
-result = simulate(configuration.request, science, lo_model=model)
+```python
+from hybrid_ao_psf import load_ho_psf_driven_model
+
+model = load_ho_psf_driven_model("hybrid.ini")
+```
+
+The loader reads the shared physical AO sections and `[hybrid]` model settings.
+It opens the sampled pupil and NGS HO image interpolator. Observation directions,
+magnitudes, science wavelength, science PSF file and output destination are not
+required. Pass positions, NGS magnitudes and zenith angle as keyword arguments
+to `model.predict()` for the low-order distribution. For rendered science
+PSFs, pass a `HybridRequest` to `simulate()` with a science provider. Output precision follows `[hybrid] Precision` (default float32),
+with an optional `dtype` override on the loader.
+
+For a complete standalone observation, load the same model settings with its
+request and science/output paths:
+
+```python
+from hybrid_ao_psf import load_configuration, load_model, simulate
+
+configuration = load_configuration("ho-psf-driven", "hybrid.ini")
+model = load_model(configuration)
+result = simulate(configuration.request, lo_model=model)
 ```
 
 The constructor takes the shared `HybridConfiguration` and an optional `dtype`

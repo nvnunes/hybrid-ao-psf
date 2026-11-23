@@ -9,6 +9,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 import numpy as np
+from ao_core.models.config import AtmosphereConfig
 from ao_core.stats import PsfMetadata
 from astropy import units as u
 from numpy.typing import DTypeLike
@@ -17,8 +18,8 @@ from ._units import _PhysicalRecord
 from ._validation import validate_psf_dtype
 
 if TYPE_CHECKING:
-    from ._e2e_prediction import E2ELowOrderPrediction
-    from ._ho_prediction import HoPsfDrivenPrediction
+    from .e2e_calibrated.prediction import E2ELowOrderPrediction
+    from .ho_psf_driven.prediction import HoPsfDrivenPrediction
 
 # Calibrated against released MASTSEL output. Negative eigenvalues at or below
 # this magnitude represent a material covariance failure in nm^2.
@@ -31,6 +32,9 @@ class LowOrderModel(StrEnum):
     MASTSEL = "mastsel"
     E2E_CALIBRATED = "e2e-calibrated"
     HO_PSF_DRIVEN = "ho-psf-driven"
+
+
+DEFAULT_LO_MODEL = LowOrderModel.MASTSEL.value
 
 
 class NonPsdPolicy(StrEnum):
@@ -222,8 +226,15 @@ class HybridRequest(_PhysicalRecord):
             alternative to ``ngs_magnitude`` for models accepting flux.
         ngs_magnitude: Magnitude of each active guide star, when supplying
             magnitudes instead of effective flux.
+        ngs_magnitude_zeropoint: Optional positive zero-magnitude photon flux per
+            square metre per second. MASTSEL uses it for magnitude inputs,
+            falling back to the model's configured value when omitted. HO PSF-Driven
+            uses its configured zeropoint and rejects conflicting values.
         wavelength: Science wavelength.
         zenith_angle: Observation zenith angle.
+        atmosphere: Optional physical atmosphere for this MASTSEL observation.
+            Supplied fields override the base INI. A supplied Fried parameter
+            takes precedence over seeing.
         diagnostics_level: Amount of optional intermediate data to retain.
     """
 
@@ -231,8 +242,10 @@ class HybridRequest(_PhysicalRecord):
     ngs_positions: u.Quantity
     ngs_flux: u.Quantity | None = None
     ngs_magnitude: u.Quantity | None = None
+    ngs_magnitude_zeropoint: u.Quantity | None = None
     wavelength: u.Quantity
     zenith_angle: u.Quantity
+    atmosphere: AtmosphereConfig | None = None
     diagnostics_level: DiagnosticsLevel | str = DiagnosticsLevel.NONE
 
     dtype: DTypeLike = field(default=np.float32, kw_only=True)
@@ -240,6 +253,8 @@ class HybridRequest(_PhysicalRecord):
     def __post_init__(self) -> None:
         dtype = validate_psf_dtype(self.dtype)
         object.__setattr__(self, "dtype", dtype)
+        if self.atmosphere is not None and not isinstance(self.atmosphere, AtmosphereConfig):
+            raise TypeError("atmosphere must be an AtmosphereConfig.")
         for name in ("science_positions", "ngs_positions"):
             positions = _observation_quantity(
                 getattr(self, name), u.arcsec, name, ndim=2
@@ -261,6 +276,14 @@ class HybridRequest(_PhysicalRecord):
             ngs_magnitude = _observation_quantity(
                 self.ngs_magnitude, u.mag, "ngs_magnitude", ndim=1
             )
+        if self.ngs_magnitude_zeropoint is not None:
+            zeropoint = _observation_quantity(
+                self.ngs_magnitude_zeropoint, u.photon / (u.m**2 * u.s),
+                "ngs_magnitude_zeropoint", ndim=0,
+            )
+            if zeropoint.value <= 0:
+                raise ValueError("ngs_magnitude_zeropoint must be positive.")
+            object.__setattr__(self, "ngs_magnitude_zeropoint", zeropoint)
         ngs_input = ngs_flux if ngs_flux is not None else ngs_magnitude
         if len(self.ngs_positions) != len(ngs_input):
             raise ValueError(
@@ -555,7 +578,7 @@ class HybridDiagnostics:
         ):
             raise ValueError("A single result can contain only one model's diagnostics")
         if self.ho_psf_driven is not None:
-            from ._ho_prediction import HoPsfDrivenPrediction
+            from .ho_psf_driven.prediction import HoPsfDrivenPrediction
 
             prediction = self.ho_psf_driven
             if (
@@ -579,7 +602,7 @@ class HybridDiagnostics:
             if self.mastsel.ngs_metrics.dtype != dtype:
                 raise ValueError("MASTSEL diagnostics precision must match covariance.")
         if self.e2e_calibrated is not None:
-            from ._e2e_prediction import E2ELowOrderPrediction
+            from .e2e_calibrated.prediction import E2ELowOrderPrediction
 
             if not isinstance(self.e2e_calibrated, E2ELowOrderPrediction):
                 raise TypeError("e2e_calibrated must be an E2ELowOrderPrediction.")
@@ -903,6 +926,7 @@ def _shared_or_vector(
 
 
 __all__ = [
+    "DEFAULT_LO_MODEL",
     "CovarianceDiagnostics",
     "DiagnosticsLevel",
     "HybridCtotContext",

@@ -15,7 +15,6 @@ from hybrid_ao_psf import (
     PsfFileProvider,
     load_configuration,
     load_psf_interpolator,
-    load_psf_metric_interpolator,
     simulate,
 )
 
@@ -32,7 +31,7 @@ def main(
         raise ValueError(f"{science_dir} contains no FITS PSF cubes.")
     samples = read_psf_samples(files[0])
     indices = [0, len(samples.x) // 2]
-    configuration = load_configuration(configuration)
+    configuration = load_configuration("mastsel", configuration)
     request = replace(
         configuration.request,
         science_positions=np.column_stack((samples.x[indices], samples.y[indices])),
@@ -42,9 +41,11 @@ def main(
     )
     saved_psfs = PsfFileProvider(files=files, reader=read_psf_samples)
     interpolated_psfs = load_psf_interpolator(science_interpolator)
-    model = MastselModel(
+    model = MastselModel.from_metric_file(
         mastsel_ini=configuration.mastsel_ini,
-        ngs_metrics=load_psf_metric_interpolator(ngs_metrics),
+        ngs_metric_file=ngs_metrics,
+        dtype=request.dtype,
+        ngs_magnitude_zeropoint=configuration.ngs_magnitude_zeropoint,
         non_psd_policy=configuration.non_psd_policy,
     )
 

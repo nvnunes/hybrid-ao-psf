@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from ao_core.models.config import AtmosphereConfig
 from ao_core.photometry import (
     WFSPhotometryConfig,
     magnitudes_to_effective_photons_per_second,
@@ -121,6 +122,14 @@ def _providers() -> tuple[_ScienceProvider, _NgsProvider]:
         )
     )
     return science, ngs
+
+
+def test_science_source_belongs_to_model_or_single_observation():
+    science, ngs = _providers()
+    with pytest.raises(ValueError, match="Science PSFs are required"):
+        engine.simulate(_request(), lo_model=_model(ngs))
+    with pytest.raises(ValueError, match="only once"):
+        engine.simulate(_request(), science, lo_model=_model(ngs, science_psfs=science))
 
 
 @pytest.fixture
@@ -414,6 +423,17 @@ def test_invalid_hook_fails_before_runtime(hook_runtime):
     assert not instances
 
 
+def test_atmosphere_validation_follows_model_capability(monkeypatch):
+    _, ngs = _providers()
+    model = _model(ngs)
+    request = replace(_request(), atmosphere=AtmosphereConfig(fried_parameter=0.2 * u.m))
+    engine._validate_simulation_inputs(request, model)
+
+    monkeypatch.setattr(MastselModel, "accepts_observation_atmosphere", False)
+    with pytest.raises(ValueError, match="does not accept a per-observation atmosphere"):
+        engine.simulate(request, lo_model=model)
+
+
 def test_simulate_builds_owned_result_and_passes_resolved_mastsel_inputs(
     stub_mastsel,
 ) -> None:
@@ -500,8 +520,9 @@ Label = 50% transmission
     assert "zenith = [0, 1]" in result.diagnostics.mastsel.effective_ini.lower()
 
 
+@pytest.mark.parametrize("model_scale, use_request", [(1, False), (None, True), (2, True)])
 def test_magnitude_request_resolves_the_same_flux_and_psf_as_direct_flux(
-    stub_mastsel,
+    stub_mastsel, model_scale, use_request,
 ) -> None:
     calls: list[np.ndarray] = []
 
@@ -538,13 +559,13 @@ def test_magnitude_request_resolves_the_same_flux_and_psf_as_direct_flux(
         base,
         ngs_flux=None,
         ngs_magnitude=magnitudes,
+        ngs_magnitude_zeropoint=zeropoint if use_request else None,
     )
-    model = replace(model, mastsel_ini=ini)
-    magnitude_result = engine.simulate(
-        magnitude_request,
-        science,
-        lo_model=replace(model, ngs_magnitude_zeropoint=zeropoint),
+    model = replace(
+        model, mastsel_ini=ini,
+        ngs_magnitude_zeropoint=None if model_scale is None else model_scale * zeropoint,
     )
+    magnitude_result = engine.simulate(magnitude_request, science, lo_model=model)
     direct_result = engine.simulate(
         replace(base, ngs_flux=expected_flux), science, lo_model=model
     )

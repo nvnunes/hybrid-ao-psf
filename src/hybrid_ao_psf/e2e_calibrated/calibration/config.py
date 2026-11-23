@@ -10,15 +10,16 @@ from pathlib import Path
 
 import numpy as np
 from ao_core.io.ini import read_ini, resolve_ini_path
+from ao_core.models.config import AtmosphereConfig
 from astropy import units as u
 from numpy.typing import DTypeLike
 
-from ._calibration_contracts import (
+from ..._units import _quantity
+from ..._validation import validate_psf_dtype
+from .contracts import (
     _count,
     _PhysicalRecord,
-    _quantity,
 )
-from ._validation import validate_psf_dtype
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -165,6 +166,7 @@ class E2ECalibrationConfiguration:
         science_psf: Science HO interpolator path for standalone prediction.
         ngs_psf: NGS HO PSF interpolator path for live fixed-spot measurements.
         ngs_metrics: NGS HO metric interpolator path for calibrated prediction.
+        atmosphere: Nominal zenith atmosphere represented by the covariance histories.
         covariance: Effective common interpolator controls.
         coma: Effective response controls.
         sensing: Effective fixed-spot/simulation controls.
@@ -184,6 +186,7 @@ class E2ECalibrationConfiguration:
     science_psf: Path | None = None
     ngs_psf: Path | None = None
     ngs_metrics: Path | None = None
+    atmosphere: AtmosphereConfig | None = None
     covariance: CovarianceCalibrationSettings = field(
         default_factory=CovarianceCalibrationSettings
     )
@@ -321,6 +324,8 @@ def load_e2e_calibration_configuration(path: str | Path) -> E2ECalibrationConfig
     relative to the INI. Read precision from [settings]. The four calibration
     sections use their family names.
     Provider paths can be omitted when the workflow uses saved telemetry.
+    The optional [atmosphere] records the nominal zenith profile of the
+    covariance histories.
     Existing combined INIs can use [e2e] with [calibration.<family>].
     Parsing opens no model or native files. Unknown keys in owned sections
     raise. Values use Python literals; enum strings may be
@@ -438,4 +443,5 @@ def _read_e2e_calibration_configuration(
                 else:
                     raise TypeError(f"Invalid [{section}] {key}: {raw}") from None
         values[family] = cls(**kwargs)
-    return E2ECalibrationConfiguration(source=source, **values)
+    atmosphere = None if prediction else AtmosphereConfig.from_ini(parser)
+    return E2ECalibrationConfiguration(source=source, atmosphere=atmosphere, **values)

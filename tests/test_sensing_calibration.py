@@ -15,7 +15,9 @@ from hybrid_ao_psf import (
     load_sensing_measurements,
     save_sensing_measurements,
 )
-from hybrid_ao_psf._sensing_measurements import _estimate_sensing_statistics
+from hybrid_ao_psf.e2e_calibrated.calibration.sensing_measurements import (
+    _estimate_sensing_statistics,
+)
 
 
 def samples():

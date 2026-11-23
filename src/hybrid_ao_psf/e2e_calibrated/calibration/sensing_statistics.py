@@ -9,8 +9,8 @@ from numpy.typing import NDArray
 from scipy.optimize import minimize
 from scipy.special import ndtr
 
-from ._noise_blur import NoiseBlurModel
-from ._validation import validate_psf_dtype
+from ..._noise_blur import NoiseBlurModel
+from ..._validation import validate_psf_dtype
 
 RADIAL_EDGES = np.r_[0.0, np.geomspace(1e-4, 200.0, 512), np.inf]
 PROJECTION_EDGES = np.linspace(-8, 8, 257)

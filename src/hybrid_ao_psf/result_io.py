@@ -58,15 +58,16 @@ def _result_diagnostic_fields(
             num_ngs = len(calibrated.diagnostics.ngs.metrics.ee)
         elif diagnostics.ho_psf_driven is not None:
             num_ngs = len(diagnostics.ho_psf_driven.diagnostics.ngs.sensing_gains)
+    ngs_psfs = values.get("ho_psf_driven/ngs/psfs")
+    history = values.get("ho_psf_driven/displacement_distribution/noise_displacements")
     specs = diagnostic_fields(
         model,
         level,
         dtype=result.psfs.dtype,
         psf_shape=result.psfs.shape[-2:],
         num_ngs=num_ngs,
-        prediction=result.diagnostics.ho_psf_driven
-        if result.diagnostics is not None
-        else None,
+        ngs_psf_shape=None if ngs_psfs is None else ngs_psfs.shape[-2:],
+        noise_frames=None if history is None else len(history),
     )
     if not configured:
         specs = {path: spec for path, spec in specs.items() if path in values}

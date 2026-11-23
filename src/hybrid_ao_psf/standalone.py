@@ -8,17 +8,14 @@ import numpy as np
 from numpy.typing import DTypeLike
 
 from ._coordinates import _cartesian_to_polar
-from ._e2e_model import E2ECalibratedModel, load_e2e_calibrated_model
-from ._ho_model import HoPsfDrivenModel
-from ._mastsel import MastselModel
 from ._version import __version__
 from .config import HybridConfiguration, load_configuration
 from .contracts import HybridResult, LowOrderModel
+from .e2e_calibrated.model import E2ECalibratedModel
 from .engine import _prepare_observation, simulate
-from .interpolation import (
-    load_psf_interpolator,
-    load_psf_metric_interpolator,
-)
+from .ho_psf_driven.model import HoPsfDrivenModel
+from .mastsel.model import MastselModel
+from .model import load_model
 from .result_io import _save_result
 
 
@@ -39,33 +36,12 @@ def simulate_configuration(configuration: HybridConfiguration) -> HybridResult:
     """
     if not isinstance(configuration, HybridConfiguration):
         raise TypeError("configuration must be a HybridConfiguration.")
-    science_psfs = load_psf_interpolator(configuration.science_psf_file)
-    return simulate(
-        configuration.request, science_psfs, lo_model=_load_model(configuration)
-    )
-
-
-def _load_model(
-    configuration: HybridConfiguration,
-) -> MastselModel | E2ECalibratedModel | HoPsfDrivenModel:
-    """Open the files required by the selected low-order model."""
-    if configuration.lo_model is LowOrderModel.HO_PSF_DRIVEN:
-        return HoPsfDrivenModel(configuration)
-    if configuration.lo_model is LowOrderModel.E2E_CALIBRATED:
-        if configuration.e2e_configuration is None:
-            raise ValueError("E2E configuration requires its shared model INI")
-        return load_e2e_calibrated_model(
-            configuration.e2e_configuration, dtype=configuration.request.dtype
+    if configuration.request is None or configuration.science_psf_file is None:
+        raise ValueError(
+            "Standalone simulation requires an observation request and science PSF path; "
+            "use load_configuration() for a complete standalone INI."
         )
-    if configuration.ngs_metric_file is None or configuration.mastsel_ini is None:
-        raise ValueError("MASTSEL configuration requires its INI and NGS metrics")
-    return MastselModel(
-        mastsel_ini=configuration.mastsel_ini,
-        ngs_metrics=load_psf_metric_interpolator(configuration.ngs_metric_file),
-        non_psd_policy=configuration.non_psd_policy,
-        ngs_magnitude_zeropoint=configuration.ngs_magnitude_zeropoint,
-        _ngs_metric_file=configuration.ngs_metric_file,
-    )
+    return simulate(configuration.request, lo_model=load_model(configuration))
 
 
 def _simulation_settings(
@@ -96,6 +72,7 @@ def _simulation_settings(
 
 
 def run_configuration(
+    lo_model: LowOrderModel | str,
     path: str | Path,
     *,
     output: str | Path | None = None,
@@ -105,7 +82,8 @@ def run_configuration(
     """Run a single Hybrid INI and save its standalone HDF5 result.
 
     Args:
-        path: Path to the combined or E2E-Calibrated Hybrid INI.
+        lo_model: Low-order model to run.
+        path: Hybrid INI containing the model settings and observation.
         output: Optional destination relative to the current working
             directory if supplied as a relative path. The default uses the
             output path resolved from the INI.
@@ -120,14 +98,13 @@ def run_configuration(
         FileExistsError: If the result already exists and overwrite is false.
         ValueError: If configuration or scientific inputs are invalid.
     """
-    configuration = load_configuration(path, dtype=dtype)
+    configuration = load_configuration(lo_model, path, dtype=dtype)
     destination = (
         configuration.output if output is None else Path(output).expanduser().resolve()
     )
 
-    science_psfs = load_psf_interpolator(configuration.science_psf_file)
-    model = _load_model(configuration)
-    result = simulate(configuration.request, science_psfs, lo_model=model)
+    model = load_model(configuration)
+    result = simulate(configuration.request, lo_model=model)
     request = _prepare_observation(configuration.request, model)
     ngs_r, ngs_theta = _cartesian_to_polar(request.ngs_positions.astype(np.float64))
     setup = {}

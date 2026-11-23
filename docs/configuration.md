@@ -1,8 +1,8 @@
 # Configuration
 
-Hybrid AO PSF uses one INI file for one simulation. MASTSEL is the default.
-For E2E-Calibrated prediction, set `[hybrid]` `LOModel = e2e-calibrated`.
-Paths resolve relative to the INI.
+Run `hybrid-ao-psf <model> <ini>` with `mastsel`, `e2e-calibrated` or
+`ho-psf-driven`. The INI provides the settings for that model and observation.
+Hybrid library paths resolve relative to the INI.
 The loader assembles each model's INI coordinates into Cartesian `(x, y)` rows
 for `HybridRequest.science_positions` and `HybridRequest.ngs_positions`.
 
@@ -69,7 +69,10 @@ The two polar coordinate pairs are converted to Cartesian arcsecond vectors
 before `HybridRequest` is constructed. All other non-Hybrid sections and
 values remain MASTSEL-owned configuration and are retained for engine use.
 The engine reads the positive scalar `RTC.SensorFrameRate_LO` from the effective
-MASTSEL configuration and applies it to each active NGS.
+MASTSEL configuration and applies it to each active NGS. An optional
+`[telescope] windPsdFile` uses native MASTSEL path resolution, including
+`aoSystem/` and `tiptop/` package paths and working-directory-relative files.
+The resolved wind PSD participates in the prediction checksum.
 
 ### Example Shape
 
@@ -148,7 +151,6 @@ ZenithAngle = 20
 Wavelength = [2.179e-6]
 
 [hybrid]
-LOModel = e2e-calibrated
 ScienceX = [0.0, 12.0]
 ScienceY = [0.0, 12.0]
 NGSX = [12.0, -24.0]
@@ -189,7 +191,7 @@ bin=../../.conda/bin
 "$bin/python" generate_synthetic_telemetry.py calibrate.ini \
   --ngs-metrics products/ngs-metrics.pkl --output-dir products/telemetry
 "$bin/python" calibrate.py calibrate.ini
-"$bin/hybrid-ao-psf" hybrid.ini --precision float64 --overwrite
+"$bin/hybrid-ao-psf" e2e-calibrated hybrid.ini --precision float64 --overwrite
 ```
 
 `calibrate.ini` lists the telemetry files in `[inputs]` and the four
@@ -217,13 +219,12 @@ To substitute your own captured files, follow
 
 ## HO PSF-Driven Configuration
 
-Select `LOModel = ho-psf-driven` and provide standard AO Core physical sections
+Select `ho-psf-driven` on the command line and provide standard AO Core physical sections
 for the telescope/pupil, atmosphere, HO/LO sources, detector, RTC and fitting
 field. Put the following settings together under `[hybrid]`:
 
 ```ini
 [hybrid]
-LOModel = ho-psf-driven
 ScienceHOPSFPath = science.pkl
 NGSHOPSFPath = ngs.pkl
 OutputPath = result.h5
@@ -233,6 +234,12 @@ NoiseModel = gaussian
 Precision = float64
 DiagnosticsLevel = debug
 ```
+
+For model-only loading, call `load_ho_psf_driven_model(path, dtype=...)`.
+The shared physical AO sections, `NGSHOPSFPath` and `NGSMagZeropoint` are
+required. Observation coordinates, magnitudes, science wavelength,
+`ScienceHOPSFPath` and `OutputPath` are not required or opened.
+The other model settings and defaults below apply to both loading routes.
 
 `NGSMagZeropoint` is the zero-magnitude photon rate per square metre per second;
 AO Core applies telescope area scaling and the configured LO frame rate.

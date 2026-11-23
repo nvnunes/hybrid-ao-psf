@@ -14,10 +14,9 @@ from ao_core.models.control import scalar_filter, settling_cut
 from astropy import units as u
 from scipy.interpolate import RegularGridInterpolator
 
-from ._calibration_contracts import CovarianceTelemetry
-from ._calibration_products import immutable_metadata
-from ._covariance_grid import rectangular_mapping
-from ._covariance_statistics import (
+from .contracts import CovarianceTelemetry
+from .covariance_grid import rectangular_mapping
+from .covariance_statistics import (
     FUNCTIONS,
     FilterSettings,
     HistoryArrays,
@@ -25,10 +24,11 @@ from ._covariance_statistics import (
     covariance_tables,
     features,
 )
+from .products import immutable_metadata
 
 if TYPE_CHECKING:
-    from ._covariance_calibration import CovarianceFunctions
-    from ._reconstructor_calibration import ReconstructorNoiseModel
+    from .covariance import CovarianceFunctions
+    from .reconstructor import ReconstructorNoiseModel
 
 
 BOOTSTRAP_DRAWS = 200
@@ -573,7 +573,7 @@ def pilot_diagnostics(
 
 def _check_covariance_against_loop(result, reconstructor, validation_telemetry):
     """Attach a direct-loop comparison for each measured zenith plane."""
-    from ._covariance_calibration import CovarianceCalibrationResult
+    from .covariance import CovarianceCalibrationResult
 
     checks = {}
     for telemetry in validation_telemetry:
@@ -625,8 +625,8 @@ def _validate_covariance_reconstructor(
         TypeError: If inputs are not the required typed records.
         ValueError: If compatibility or agreement checks fail.
     """
-    from ._covariance_calibration import CovarianceFunctions
-    from ._reconstructor_calibration import (
+    from .covariance import CovarianceFunctions
+    from .reconstructor import (
         ReconstructorNoiseModel,
         build_lo_reconstructor,
     )

@@ -10,8 +10,8 @@ from typing import TYPE_CHECKING
 from ao_core.models.control import FixedGainIntegrator
 from astropy import units as u
 
-from ._calibration_config import E2ECalibrationConfiguration, SensingCalibrationSettings
-from ._calibration_contracts import (
+from .config import E2ECalibrationConfiguration, SensingCalibrationSettings
+from .contracts import (
     CalibrationPhotometry,
     ComaWavefronts,
     ComaWfsMeasurements,
@@ -25,21 +25,21 @@ from ._calibration_contracts import (
 )
 
 if TYPE_CHECKING:
-    from ._coma_calibration import ComaCalibrationMeasurements, ComaCalibrationResult
-    from ._covariance_calibration import (
+    from .coma import ComaCalibrationMeasurements, ComaCalibrationResult
+    from .covariance import (
         CovarianceCalibrationMeasurements,
         CovarianceCalibrationResult,
         CovarianceFunctions,
     )
-    from ._reconstructor_calibration import (
+    from .reconstructor import (
         ReconstructorCalibrationMeasurements,
         ReconstructorCalibrationResult,
         ReconstructorNoiseModel,
     )
-    from ._sensing_calibration import SensingCalibrationResult
-    from ._sensing_measurements import SensingCalibrationMeasurements
-    from ._sensing_noise import SensingNoiseMeasurements, SensingNoiseRequest
-    from ._sensing_response import SensingResponseResult
+    from .sensing import SensingCalibrationResult
+    from .sensing_measurements import SensingCalibrationMeasurements
+    from .sensing_noise import SensingNoiseMeasurements, SensingNoiseRequest
+    from .sensing_response import SensingResponseResult
 
 
 class _CalibrationWorkflow:
@@ -68,7 +68,7 @@ class _CalibrationWorkflow:
         Returns:
             The fitted prior with its fit and validation diagnostics.
         """
-        from ._reconstructor_calibration import build_reconstructor_calibration
+        from .reconstructor import build_reconstructor_calibration
 
         return build_reconstructor_calibration(
             measurements,
@@ -91,7 +91,7 @@ class _CalibrationWorkflow:
         Raises:
             TypeError: If result is not a ReconstructorCalibrationResult.
         """
-        from ._reconstructor_calibration import (
+        from .reconstructor import (
             ReconstructorCalibrationResult,
             save_reconstructor_calibration,
         )
@@ -124,15 +124,17 @@ class _CalibrationWorkflow:
         Raises:
             ValueError: If validation inputs are incomplete, incompatible or disagree.
         """
-        from ._covariance_calibration import build_covariance_calibration
-        from ._covariance_validation import _check_covariance_against_loop
+        from .covariance import build_covariance_calibration
+        from .covariance_validation import _check_covariance_against_loop
 
         if (validation_telemetry is None) != (reconstructor is None):
             raise ValueError(
                 "Supply validation histories and the reconstructor model together."
             )
         result = build_covariance_calibration(
-            measurements, dtype=self.configuration.dtype
+            measurements,
+            dtype=self.configuration.dtype,
+            atmosphere=self.configuration.atmosphere,
         )
         if validation_telemetry is not None:
             return _check_covariance_against_loop(
@@ -155,7 +157,7 @@ class _CalibrationWorkflow:
         Raises:
             TypeError: If result is not a CovarianceCalibrationResult.
         """
-        from ._covariance_calibration import (
+        from .covariance import (
             CovarianceCalibrationResult,
             save_covariance_calibration,
         )
@@ -183,7 +185,7 @@ class _CalibrationWorkflow:
         Raises:
             ValueError: If the measurements have insufficient span or conflict.
         """
-        from ._coma_calibration import build_coma_calibration
+        from .coma import build_coma_calibration
 
         return build_coma_calibration(
             measurements,
@@ -205,7 +207,7 @@ class _CalibrationWorkflow:
         Raises:
             TypeError: If result is not a ComaCalibrationResult.
         """
-        from ._coma_calibration import (
+        from .coma import (
             ComaCalibrationResult,
             save_coma_calibration,
         )
@@ -235,7 +237,7 @@ class _CalibrationWorkflow:
         Yields:
             Noise-driven displacement histories in request order for shape fitting.
         """
-        from ._sensing_noise import simulate_sensing_noise
+        from .sensing_noise import simulate_sensing_noise
 
         yield from simulate_sensing_noise(
             response,
@@ -272,7 +274,7 @@ class _CalibrationWorkflow:
         Raises:
             ValueError: If measurement grid is incomplete or inconsistent with the response.
         """
-        from ._sensing_calibration import build_sensing_calibration
+        from .sensing import build_sensing_calibration
 
         return build_sensing_calibration(
             response, noise_measurements, dtype=self.configuration.dtype
@@ -293,7 +295,7 @@ class _CalibrationWorkflow:
         Raises:
             TypeError: If result is not a SensingCalibrationResult.
         """
-        from ._sensing_calibration import (
+        from .sensing import (
             SensingCalibrationResult,
             save_sensing_calibration,
         )
@@ -460,8 +462,8 @@ class E2ECalibration(_CalibrationWorkflow, ABC):
         Raises:
             ValueError: If an input axis or covariance batch is invalid.
         """
-        from ._calibration_contracts import _angle
-        from ._reconstructor_calibration import (
+        from ..._units import _angle
+        from .reconstructor import (
             ReconstructorCalibrationMeasurements,
             _reconstructor_calibration_inputs,
         )
@@ -501,7 +503,7 @@ class E2ECalibration(_CalibrationWorkflow, ABC):
         Yields:
             Accepted numerical planes in the order provided by the native reader.
         """
-        from ._covariance_calibration import measure_covariance_calibration
+        from .covariance import measure_covariance_calibration
 
         for telemetry in self.read_covariance_telemetry(zenith_angles):
             yield measure_covariance_calibration(
@@ -536,12 +538,11 @@ class E2ECalibration(_CalibrationWorkflow, ABC):
             ValueError: If the sampling grid is invalid or the native WFS returns
                 draws on unexpected axes.
         """
-        from ._calibration_contracts import (
+        from ..._units import _angle, _quantity
+        from .coma import _reduce_coma_measurements
+        from .contracts import (
             ComaWfsSampling,
-            _angle,
-            _quantity,
         )
-        from ._coma_calibration import _reduce_coma_measurements
 
         zenith_angle = _angle(zenith_angle, dtype=self.configuration.dtype)
         sensing_wavelength = _quantity(
@@ -605,8 +606,8 @@ class E2ECalibration(_CalibrationWorkflow, ABC):
         """
         import numpy as np
 
-        from ._calibration_contracts import _angle
-        from ._sensing_measurements import (
+        from ..._units import _angle
+        from .sensing_measurements import (
             SensingCalibrationMeasurements,
             _sensing_coordinates,
         )
@@ -681,8 +682,8 @@ class E2ECalibration(_CalibrationWorkflow, ABC):
         """
         import numpy as np
 
-        from ._calibration_contracts import _angle, _quantity
-        from .interpolation import load_psf_interpolator
+        from ..._units import _angle, _quantity
+        from ...interpolation import load_psf_interpolator
 
         zenith_angle = _angle(zenith_angle, dtype=self.configuration.dtype)
         positions = _quantity(

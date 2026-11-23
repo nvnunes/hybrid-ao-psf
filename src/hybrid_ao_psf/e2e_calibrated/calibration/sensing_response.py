@@ -12,17 +12,16 @@ from astropy import units as u
 from numpy.typing import ArrayLike, DTypeLike, NDArray
 from scipy.interpolate import RegularGridInterpolator
 
-from ._calibration_contracts import (
+from ..._units import _angle, _quantity
+from ..._validation import coarsest_precision, snap_coordinate_range, validate_psf_dtype
+from .contracts import (
     CalibrationPhotometry,
-    _angle,
     _controller_at_precision,
     _count,
     _PhysicalRecord,
-    _quantity,
 )
-from ._sensing_grid import calibration_magnitude_intervals, rectangular_neighbors
-from ._sensing_measurements import SensingCalibrationMeasurements
-from ._validation import coarsest_precision, snap_coordinate_range, validate_psf_dtype
+from .sensing_grid import calibration_magnitude_intervals, rectangular_neighbors
+from .sensing_measurements import SensingCalibrationMeasurements
 
 
 def _immutable_array(value, dtype=None):

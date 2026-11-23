@@ -114,7 +114,9 @@ def test_filtered_pooled_covariance_tables_matches_independent_reference(tmp_pat
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_known_wfs_response_and_population_noise_in_selected_precision(dtype):
     from hybrid_ao_psf import SensingWfsMeasurements
-    from hybrid_ao_psf._sensing_measurements import _estimate_sensing_statistics
+    from hybrid_ao_psf.e2e_calibrated.calibration.sensing_measurements import (
+        _estimate_sensing_statistics,
+    )
 
     rng = np.random.default_rng(324)
     zero = rng.normal(size=(4096, 2)) @ np.array([[2.0, 0.3], [0.1, 1.0]]) + [
@@ -198,7 +200,7 @@ def test_coma_fit_precision_roundtrip_and_runtime_preparation(tmp_path, dtype):
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_noise_blur_analytic_derivatives_and_fit(dtype):
     from hybrid_ao_psf import NoiseBlurModel
-    from hybrid_ao_psf._sensing_statistics import (
+    from hybrid_ao_psf.e2e_calibrated.calibration.sensing_statistics import (
         NoiseDisplacementCase,
         NoiseDisplacementStatistics,
         _bin_probability,

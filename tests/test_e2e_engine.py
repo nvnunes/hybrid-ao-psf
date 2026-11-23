@@ -1,5 +1,6 @@
 """Peer-model execution, independent mixture convolution and offline results."""
 
+import json
 import subprocess
 import sys
 from dataclasses import replace
@@ -7,6 +8,7 @@ from dataclasses import replace
 import h5py
 import numpy as np
 import pytest
+from ao_core.models.config import AtmosphereConfig
 from ao_core.stats import PsfMetadata
 from astropy import units as u
 
@@ -20,6 +22,9 @@ from hybrid_ao_psf import (
     build_psf_interpolator,
     diagnostic_values,
     load_configuration,
+    load_e2e_calibrated_model,
+    load_model,
+    load_model_configuration,
     load_result,
     run_configuration,
     save_coma_calibration,
@@ -98,6 +103,13 @@ def independent_blur(images, weights, covariances, pixel):
             )
         )
     return np.array(result)
+
+
+def test_calibrated_model_rejects_observation_atmosphere(synthetic):
+    model, record = synthetic
+    observation = replace(request(record, [0]), atmosphere=AtmosphereConfig(fried_parameter=0.2 * u.m))
+    with pytest.raises(ValueError, match="does not accept a per-observation atmosphere"):
+        simulate(observation, lo_model=model)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -353,16 +365,86 @@ def configured(synthetic, tmp_path):
         "[native]\nsource = unavailable\n"
         "[telescope]\nZenithAngle = 20\n"
         "[sources_science]\nWavelength = [1.65e-6]\n"
-        "[hybrid]\nLOModel = e2e-calibrated\nScienceX = [0,0]\nScienceY = [0,1]\n"
+        "[hybrid]\nScienceX = [0,0]\nScienceY = [0,1]\n"
         "NGSX = [-1,1]\nNGSY = [-1,1]\nNGSMagnitude = [9,9]\n"
     )
     return ini
 
 
+def test_e2e_configuration_rejects_divergent_metric_paths(configured):
+    config = load_model_configuration("e2e-calibrated", configured)
+    with pytest.raises(ValueError, match=r"must match calibrated_inputs\.ngs_metrics"):
+        replace(config, ngs_metric_file=config.ngs_metric_file.with_name("other.pkl"))
+
+
+def test_prediction_inputs_checksum_checks_calibrated_manifest_and_arrays(configured):
+    config = load_model_configuration("e2e-calibrated", configured)
+    baseline = config.prediction_inputs_checksum()
+    manifest = config.calibrated_inputs.covariance_model
+    with manifest.open("ab") as stream:
+        stream.write(b"\n")
+    assert config.prediction_inputs_checksum() != baseline
+
+    array_file = next(manifest.parent.glob("*.npz"))
+    with array_file.open("ab") as stream:
+        stream.write(b"changed")
+    with pytest.raises(ValueError, match="Calibration file content changed"):
+        config.prediction_inputs_checksum()
+
+
+def test_saved_configuration_builds_calibrated_model_after_original_ini_is_removed(configured):
+    from ao_core.io.ini import read_ini_source
+
+    standalone = load_configuration("e2e-calibrated", configured)
+    expected = simulate_configuration(standalone)
+    source = read_ini_source(configured)
+    configured.unlink()
+    batch = load_model_configuration("e2e-calibrated", source)
+    assert batch.request is None and batch.output is None
+    actual = simulate(standalone.request, lo_model=load_model(batch))
+    np.testing.assert_array_equal(actual.psfs, expected.psfs)
+    np.testing.assert_array_equal(actual.jitter, expected.jitter)
+
+
+@pytest.mark.parametrize("entrypoint", ("hybrid", "lo-only"))
+def test_calibrated_model_checks_nominal_atmosphere(configured, entrypoint):
+    manifest = configured.parent / "covariance/model.json"
+    header = json.loads(manifest.read_text())
+    header["atmosphere"] = {
+        "reference_wavelength": 500e-9,
+        "fried_parameter": 0.186,
+        "outer_scale": 30,
+        "layer_heights": [0, 500],
+        "layer_weights": [0.6, 0.4],
+        "wind_directions": [0, 90],
+        "wind_speeds": [5, 10],
+    }
+    manifest.write_text(json.dumps(header))
+    def load(path):
+        if entrypoint == "lo-only":
+            return load_e2e_calibrated_model(path)
+        return load_model(load_model_configuration("e2e-calibrated", path))
+
+    assert load(configured).nominal_atmosphere.fried_parameter == 0.186 * u.m
+    text = configured.read_text()
+    equivalent_r0 = 0.186 * (700 / 500) ** 1.2
+    configured.write_text(
+        text + f"\n[atmosphere]\nWavelength = 700e-9\nr0_Value = {equivalent_r0}\n"
+        "WindDirection = [360, -270]\n"
+    )
+    assert load(configured).nominal_atmosphere.reference_wavelength == 500e-9 * u.m
+    configured.write_text(text + "\n[atmosphere]\nWavelength = 500e-9\nr0_Value = 0.1\n")
+    with pytest.raises(ValueError, match="fried_parameter.*calibration expects"):
+        load(configured)
+    configured.write_text(text + "\n[atmosphere]\nWindDirection = [0, 120]\n")
+    with pytest.raises(ValueError, match="wind_directions.*calibration expects"):
+        load(configured)
+
+
 def test_standalone_and_cli_are_native_free_and_analysis_is_self_contained(
     configured, tmp_path
 ):
-    config = load_configuration(configured)
+    config = load_configuration("e2e-calibrated", configured)
     assert config.request.dtype == np.float64 and config.mastsel_ini is None
     np.testing.assert_array_equal(
         config.request.science_positions.to_value(u.arcsec), [[0, 0], [0, 1]]
@@ -370,10 +452,10 @@ def test_standalone_and_cli_are_native_free_and_analysis_is_self_contained(
     np.testing.assert_array_equal(
         config.request.ngs_positions.to_value(u.arcsec), [[-1, -1], [1, 1]]
     )
-    assert load_configuration(configured, dtype=np.float32).request.dtype == np.float32
+    assert load_configuration("e2e-calibrated", configured, dtype=np.float32).request.dtype == np.float32
     memory_result = simulate_configuration(config)
     assert not config.output.exists()
-    direct = run_configuration(configured)
+    direct = run_configuration("e2e-calibrated", configured)
     np.testing.assert_array_equal(memory_result.psfs, direct.psfs)
     saved = load_result(config.output)
     np.testing.assert_array_equal(direct.jitter, saved.jitter)
@@ -400,12 +482,13 @@ def test_standalone_and_cli_are_native_free_and_analysis_is_self_contained(
     code = """
 import builtins,sys
 original=builtins.__import__
-def guarded(name,*args,**kwargs):
-    if name.startswith(('mastsel','girmos_oomao','ao_tools','oomao')): raise AssertionError(name)
-    return original(name,*args,**kwargs)
+def guarded(name, globals=None, locals=None, fromlist=(), level=0):
+    if level == 0 and name.partition(".")[0] in {"mastsel", "girmos_oomao", "ao_tools", "oomao"}:
+        raise AssertionError(name)
+    return original(name, globals, locals, fromlist, level)
 builtins.__import__=guarded
 from hybrid_ao_psf.cli import main
-main([sys.argv[1],'--output',sys.argv[2]])
+main(['e2e-calibrated',sys.argv[1],'--output',sys.argv[2]])
 """
     subprocess.run(
         [sys.executable, "-c", code, str(configured), str(tmp_path / "cli.h5")],
@@ -447,7 +530,7 @@ def test_e2e_configuration_rejects_foreign_hybrid_fields(configured, field):
     with configured.open("a") as stream:
         stream.write(f"{field} = ignored\n")
     with pytest.raises(ValueError, match="unsupported E2E"):
-        load_configuration(configured)
+        load_configuration("e2e-calibrated", configured)
 
 
 @pytest.mark.parametrize("key", ["SciencePSFPath", "NGSMetricsPath", "CovarianceModelPath"])
@@ -455,7 +538,7 @@ def test_e2e_prediction_requires_its_input_paths(configured, key):
     lines = configured.read_text().splitlines(keepends=True)
     configured.write_text("".join(line for line in lines if not line.startswith(f"{key} = ")))
     with pytest.raises(ValueError, match=key):
-        load_configuration(configured)
+        load_configuration("e2e-calibrated", configured)
 
 
 def test_engine_result_owned_backing_and_unit_metadata(synthetic):

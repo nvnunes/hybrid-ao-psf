@@ -23,21 +23,23 @@ from hybrid_ao_psf import (
     HoPsfDrivenModel,
     HybridConfiguration,
     HybridRequest,
+    LowOrderModel,
     PsfSamples,
     build_psf_interpolator,
+    load_ho_psf_driven_model,
     load_result,
     save_psf_interpolator,
     save_result,
     simulate,
 )
-from hybrid_ao_psf._ho_optics import _prepare_pupil_modes
+from hybrid_ao_psf.ho_psf_driven.optics import _prepare_pupil_modes
 
 
 @pytest.fixture
 def physical_model(tmp_path, monkeypatch):
     # Resolve the same physical integrals on a smaller numerical grid. No native
     # modes, telemetry, model coefficients or software enter this fixture.
-    import hybrid_ao_psf._ho_covariance as covariance
+    from hybrid_ao_psf.ho_psf_driven import covariance
 
     monkeypatch.setattr(covariance, "_COMA_GRID_SIDE", 128)
     monkeypatch.setattr(covariance, "_COMA_GRID_WIDTH", 32.0)
@@ -124,10 +126,44 @@ def physical_model(tmp_path, monkeypatch):
         output=tmp_path / "output.h5",
         source=tmp_path / "test.ini",
         base_config="",
-        lo_model="ho-psf-driven",
+        lo_model=LowOrderModel.HO_PSF_DRIVEN,
         ngs_magnitude_zeropoint=1e10 * u.photon / (u.m**2 * u.s),
     )
     return config, provider
+
+
+def test_bound_zeropoint_is_independent_of_caller_quantities(physical_model):
+    config, provider = physical_model
+    supplied = config.ngs_magnitude_zeropoint.copy()
+    model = HoPsfDrivenModel(replace(config, ngs_magnitude_zeropoint=supplied), science_psfs=provider)
+
+    def predicted_photons():
+        result = simulate(config.request, lo_model=model)
+        return result.diagnostics.ho_psf_driven.diagnostics.ngs.photons_per_frame
+
+    baseline = predicted_photons()
+    supplied *= 2
+    exposed = model.fixed_ngs_magnitude_zeropoint
+    exposed *= 3
+    assert model.fixed_ngs_magnitude_zeropoint == config.ngs_magnitude_zeropoint
+    np.testing.assert_array_equal(predicted_photons(), baseline)
+
+
+def test_physical_model_rejects_conflicting_request_zeropoint(physical_model):
+    config, provider = physical_model
+    model = HoPsfDrivenModel(config, science_psfs=provider)
+    assert model.fixed_ngs_magnitude_zeropoint == config.ngs_magnitude_zeropoint
+    request = replace(config.request, ngs_magnitude_zeropoint=2 * config.ngs_magnitude_zeropoint)
+    with pytest.raises(ValueError, match="configured NGS magnitude zeropoint"):
+        simulate(request, lo_model=model)
+
+
+def test_physical_model_rejects_observation_atmosphere(physical_model):
+    config, provider = physical_model
+    model = HoPsfDrivenModel(config, science_psfs=provider)
+    request = replace(config.request, atmosphere=config.atmosphere)
+    with pytest.raises(ValueError, match="does not accept a per-observation atmosphere"):
+        simulate(request, lo_model=model)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -142,8 +178,8 @@ def test_prediction_is_physical_cached_and_self_contained(
         ngs_magnitude=config.request.ngs_magnitude[indices],
         dtype=dtype,
     )
-    model = HoPsfDrivenModel(config, dtype=dtype)
-    result = simulate(request, provider, lo_model=model)
+    model = HoPsfDrivenModel(config, dtype=dtype, science_psfs=provider)
+    result = simulate(request, lo_model=model)
     prediction = result.diagnostics.ho_psf_driven
     diagnostic = prediction.diagnostics
     assert result.psfs.dtype == dtype
@@ -179,7 +215,7 @@ def test_prediction_is_physical_cached_and_self_contained(
 def test_physical_calculation_and_cached_state_retain_reference_precision(
     physical_model, monkeypatch
 ):
-    import hybrid_ao_psf._ho_covariance as covariance
+    from hybrid_ao_psf.ho_psf_driven import covariance
 
     config, _ = physical_model
     solve = covariance.factor_modal_covariance
@@ -317,13 +353,10 @@ def test_physical_geometry_and_ho_timing_come_from_configuration(physical_model)
     )
 
 
-@pytest.mark.parametrize("noise_mode", ["gaussian", "numerical"])
-def test_ini_runs_with_standard_physical_sections_and_no_calibration_files(
-    physical_model, tmp_path, monkeypatch, noise_mode
-):
+@pytest.fixture
+def physical_ini(physical_model, tmp_path):
+    """Complete standalone INI using the independent synthetic physical inputs."""
     from astropy.io import fits
-
-    from hybrid_ao_psf import load_configuration, run_configuration
 
     config, _ = physical_model
     fits.writeto(tmp_path / "pupil.fits", config.pupil.amplitude)
@@ -374,7 +407,6 @@ LoopGain_HO = .4
 SensorFrameRate_HO = 1000
 LoopDelaySteps_HO = 1
 [hybrid]
-LOModel = ho-psf-driven
 ScienceHOPSFPath = ngs.pkl
 NGSHOPSFPath = ngs.pkl
 OutputPath = result.h5
@@ -383,30 +415,59 @@ NGSMagZeropoint = 1e10
 Precision = float32
 DiagnosticsLevel = debug
 """)
-    if noise_mode == "numerical":
-        import hybrid_ao_psf._ho_noise as noise
-
-        monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 4096)
-        ini.write_text(ini.read_text() + "NoiseModel = numerical\n")
     ini.write_text(
         ini.read_text().replace(
             "PixelScale = 60",
             f"PixelScale = {config.low_order_detector.pixel_scale.to_value(u.mas / u.pix):.17g}",
         )
     )
-    parsed = load_configuration(ini)
+    return ini
+
+
+def test_prediction_inputs_checksum_tracks_the_pupil_at_the_same_path(physical_ini, tmp_path):
+    from astropy.io import fits
+
+    from hybrid_ao_psf import load_model_configuration
+
+    def checksum():
+        return load_model_configuration("ho-psf-driven", physical_ini).prediction_inputs_checksum()
+
+    original = checksum()
+    pupil_path = tmp_path / "pupil.fits"
+    pupil_path.touch()
+    assert checksum() == original
+    with fits.open(pupil_path, mode="update") as hdus:
+        amplitude = hdus[0].data
+        assert amplitude[5, 10] == amplitude[-6, -11] == 1
+        amplitude[5, 10] = amplitude[-6, -11] = 0
+    assert checksum() != original
+
+
+@pytest.mark.parametrize("noise_mode", ["gaussian", "numerical"])
+def test_ini_runs_with_standard_physical_sections_and_no_calibration_files(
+    physical_ini, tmp_path, monkeypatch, noise_mode
+):
+    from hybrid_ao_psf import load_configuration, run_configuration
+
+    ini = physical_ini
+    if noise_mode == "numerical":
+        from hybrid_ao_psf.ho_psf_driven import noise
+
+        monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 4096)
+        ini.write_text(ini.read_text() + "NoiseModel = numerical\n")
+    parsed = load_configuration("ho-psf-driven", ini)
     assert parsed.noise_model == noise_mode
     assert parsed.reconstructor_noise_variance_multiplier == 1
     ini_text = ini.read_text()
     for invalid in ("0", "-1", "nan", "inf"):
         ini.write_text(ini_text + f"ReconstructorNoiseVarianceMultiplier = {invalid}\n")
         with pytest.raises(ValueError, match="positive and finite|finite"):
-            load_configuration(ini)
+            load_configuration("ho-psf-driven", ini)
     ini.write_text(ini_text + "ReconstructorNoiseVarianceMultiplier = 1.25\n")
-    parsed = load_configuration(ini)
+    parsed = load_configuration("ho-psf-driven", ini)
     assert parsed.reconstructor_noise_variance_multiplier == 1.25
     assert parsed.one_ngs_displacements == (0, 10, 30, 50, 70)
-    result = run_configuration(ini)
+    result = run_configuration("ho-psf-driven", ini)
     loaded = load_result(tmp_path / "result.h5")
     np.testing.assert_array_equal(result.psfs, loaded.psfs)
     assert (
@@ -421,7 +482,7 @@ DiagnosticsLevel = debug
 def test_asymmetric_lgs_directions_and_offsets_reach_physical_geometry_unchanged(
     physical_model, monkeypatch
 ):
-    import hybrid_ao_psf._ho_covariance as covariance
+    from hybrid_ao_psf.ho_psf_driven import covariance
 
     config, _ = physical_model
     original = covariance.lgs_footprint_phase
@@ -537,33 +598,36 @@ def test_debug_covariances_are_immutable_in_generated_and_loaded_records(
                 values.setflags(write=True)
 
 
-def test_debug_declarations_require_the_matching_prediction_contract(physical_model):
-    from hybrid_ao_psf import diagnostic_fields
+@pytest.mark.parametrize("mode", ["gaussian", "numerical"])
+@pytest.mark.parametrize("stars", [1, 3])
+def test_debug_fields_before_prediction(physical_model, monkeypatch, mode, stars):
+    from hybrid_ao_psf import diagnostic_values
+    from hybrid_ao_psf.ho_psf_driven import noise
 
+    monkeypatch.setattr(noise, "_ONE_NGS_NOISE_FRAMES", 8192)
+    monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 4096)
     config, provider = physical_model
-    result = simulate(config.request, provider, lo_model=HoPsfDrivenModel(config))
-    prediction = result.diagnostics.ho_psf_driven
-    kwargs = {"dtype": result.psfs.dtype, "psf_shape": result.psfs.shape[-2:]}
-    with pytest.raises(ValueError, match="require.*prediction"):
-        diagnostic_fields("ho-psf-driven", "debug", **kwargs)
-    with pytest.raises(TypeError, match="HoPsfDrivenPrediction"):
-        diagnostic_fields("ho-psf-driven", "debug", prediction=object(), **kwargs)
-    with pytest.raises(ValueError, match="output dtype"):
-        diagnostic_fields(
-            "ho-psf-driven",
-            "debug",
-            prediction=prediction,
-            psf_shape=result.psfs.shape[-2:],
-            dtype=np.float32,
-        )
-    with pytest.raises(ValueError, match="num_ngs"):
-        diagnostic_fields(
-            "ho-psf-driven", "debug", prediction=prediction, num_ngs=1, **kwargs
-        )
-    specs = diagnostic_fields(
-        "ho-psf-driven", "debug", prediction=prediction, num_ngs=2, **kwargs
+    config = replace(config, noise_model=mode)
+    fields = config.diagnostic_fields("debug")
+    assert fields["ho_psf_driven/ngs/psfs"]["shape"] == ("num_ngs", 41, 41)
+    request = replace(
+        config.request, ngs_positions=[[-10, 0], [10, 0], [0, 15]][:stars] * u.arcsec,
+        ngs_magnitude=[12, 13, 14][:stars] * u.mag,
     )
-    assert specs["ho_psf_driven/ngs/psfs"]["shape"] == (2, 41, 41)
+    result = simulate(request, provider, lo_model=HoPsfDrivenModel(config))
+    values = diagnostic_values(result.diagnostics, fields=fields)
+    assert values.keys() == fields.keys()
+    for path, value in values.items():
+        if isinstance(value, u.Quantity):
+            assert value.unit == u.Unit(fields[path]["unit"])
+            assert value.dtype.name == fields[path]["dtype"]
+    if mode == "numerical":
+        path = "ho_psf_driven/displacement_distribution/noise_displacements"
+        retained = diagnostic_values(result.diagnostics)[path]
+        assert len(retained) == (8192 if stars == 1 else 4096)
+        assert values[path].shape == (8192, 2)
+        np.testing.assert_array_equal(values[path][:len(retained)], retained)
+        assert np.isnan(values[path][len(retained):]).all()
 
 
 @pytest.mark.parametrize(
@@ -584,7 +648,7 @@ def test_invalid_prior_multiplier_fails_before_loading(physical_model, multiplie
 def test_prior_multiplier_scales_only_calculated_prior(
     physical_model, monkeypatch, tmp_path, noise_mode, num_ngs
 ):
-    import hybrid_ao_psf._ho_noise as noise
+    from hybrid_ao_psf.ho_psf_driven import noise
 
     monkeypatch.setattr(noise, "_ONE_NGS_NOISE_FRAMES", 4096)
     monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 4096)
@@ -683,3 +747,139 @@ def test_missing_required_optical_diagnostic_is_rejected_clearly(
         save_result(path, result)
     with pytest.raises(ValueError, match="require.*multiplier; regenerate"):
         load_result(path)
+
+
+@pytest.mark.parametrize("noise_mode", ["gaussian", "numerical"])
+def test_model_only_loader_matches_standalone_without_observation_inputs(
+    physical_ini, monkeypatch, noise_mode
+):
+    from ao_core.io.ini import parse_ini
+
+    from hybrid_ao_psf import load_configuration, simulate_configuration
+    from hybrid_ao_psf.ho_psf_driven import noise
+
+    monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 4096)
+    physical_ini.write_text(physical_ini.read_text() + f"NoiseModel = {noise_mode}\n")
+    complete = load_configuration("ho-psf-driven", physical_ini)
+    standalone = HoPsfDrivenModel(complete)
+    parser = parse_ini(physical_ini.read_text())
+    parser.remove_section("sources_science")
+    parser.remove_option("telescope", "ZenithAngle")
+    for key in ("Zenith", "Azimuth"):
+        parser.remove_option("sources_LO", key)
+    for key in (
+        "ScienceHOPSFPath",
+        "OutputPath",
+        "NGSMagnitude",
+        "DiagnosticsLevel",
+    ):
+        parser.remove_option("hybrid", key)
+    with physical_ini.open("w") as stream:
+        parser.write(stream)
+    loaded = load_ho_psf_driven_model(physical_ini)
+    assert loaded.configuration.request is None
+    assert loaded.configuration.science_psf_file is None
+    assert loaded.configuration.output is None
+    assert loaded.dtype == complete.request.dtype
+    assert not loaded._zenith_states
+    request = complete.request
+    args = {
+        "ngs_positions": request.ngs_positions,
+        "ngs_magnitude": request.ngs_magnitude,
+        "science_positions": request.science_positions,
+        "zenith_angle": request.zenith_angle,
+        "diagnostics_level": "debug",
+    }
+    expected = standalone.predict(**args)
+    actual = loaded.predict(**args)
+    np.testing.assert_array_equal(
+        actual.displacement_distribution.covariance,
+        expected.displacement_distribution.covariance,
+    )
+    for field in (
+        "sensing_gains",
+        "wfs_noise_variances",
+        "coma_response_coefficients",
+        "reconstructor_noise_covariance",
+    ):
+        np.testing.assert_array_equal(
+            getattr(actual.diagnostics.ngs, field),
+            getattr(expected.diagnostics.ngs, field),
+        )
+    np.testing.assert_array_equal(
+        actual.diagnostics.control.reconstructor,
+        expected.diagnostics.control.reconstructor,
+    )
+    if noise_mode == "numerical":
+        np.testing.assert_array_equal(
+            actual.displacement_distribution.noise_displacements,
+            expected.displacement_distribution.noise_displacements,
+        )
+    state = loaded._at_zenith(request.zenith_angle)
+    assert loaded._at_zenith(request.zenith_angle) is state
+    with pytest.raises(ValueError, match="observation request and science PSF path"):
+        simulate_configuration(loaded.configuration)
+
+
+@pytest.mark.parametrize(
+    "configured,override,expected",
+    [
+        (None, None, np.float32),
+        ("float64", None, np.float64),
+        ("float64", np.float32, np.float32),
+        ("float32", np.float64, np.float64),
+    ],
+)
+def test_model_only_loader_precision_and_unused_paths(
+    physical_ini, configured, override, expected
+):
+    from ao_core.io.ini import parse_ini
+
+    parser = parse_ini(physical_ini.read_text())
+    parser.remove_option("hybrid", "Precision")
+    if configured is not None:
+        parser["hybrid"]["Precision"] = configured
+    parser["hybrid"]["ScienceHOPSFPath"] = "missing-science.pkl"
+    parser["hybrid"]["OutputPath"] = "unused/result.h5"
+    with physical_ini.open("w") as stream:
+        parser.write(stream)
+    model = load_ho_psf_driven_model(physical_ini, dtype=override)
+    assert model.dtype == np.dtype(expected)
+    assert model.configuration.dtype == model.dtype
+    assert model._ngs_psfs.dtype == np.dtype(np.float64)
+    assert HoPsfDrivenModel(model.configuration).dtype == model.dtype
+    assert not (physical_ini.parent / "unused").exists()
+
+
+@pytest.mark.parametrize(
+    "field,value,match",
+    [
+        ("Precision", "float16", "float32 or float64"),
+        ("NoiseModel", "invalid", "gaussian or numerical"),
+        ("Unexpected", "1", "Unsupported"),
+    ],
+)
+def test_model_only_loader_rejects_invalid_model_settings(
+    physical_ini, field, value, match
+):
+    from ao_core.io.ini import parse_ini
+
+    parser = parse_ini(physical_ini.read_text())
+    parser["hybrid"][field] = value
+    with physical_ini.open("w") as stream:
+        parser.write(stream)
+    with pytest.raises(ValueError, match=match):
+        load_ho_psf_driven_model(physical_ini)
+
+
+def test_model_only_loader_requires_native_independent_input_files(physical_ini):
+    from ao_core.io.ini import parse_ini
+
+    parser = parse_ini(physical_ini.read_text())
+    parser["hybrid"]["NGSHOPSFPath"] = "missing-ngs.pkl"
+    with physical_ini.open("w") as stream:
+        parser.write(stream)
+    with pytest.raises(FileNotFoundError, match="NGSHOPSFPath"):
+        load_ho_psf_driven_model(physical_ini)
+    with pytest.raises(FileNotFoundError):
+        load_ho_psf_driven_model(physical_ini.parent / "absent.ini")

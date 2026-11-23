@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from copy import copy
 from dataclasses import dataclass
+from pathlib import Path
 from types import MappingProxyType
 
 import numpy as np
@@ -21,11 +22,26 @@ from ao_core.photometry import WFSPhotometryConfig, magnitudes_to_photons_per_fr
 from astropy import units as u
 from numpy.typing import DTypeLike
 
-from ._calibration_contracts import _angle, _quantity
-from ._ho_covariance import _AtmosphericCovariances, _tilt_pupil_response
-from ._ho_noise import _sample_noise_displacements
-from ._ho_optics import _prepare_optical_calibration, _prepare_pupil_modes
-from ._ho_prediction import (
+from .._base_model import BaseModel
+from .._lo_model import (
+    _check_prediction_covariances,
+    _LowOrderCovariances,
+)
+from .._units import _angle, _quantity
+from .._validation import validate_psf_dtype
+from ..config import HybridConfiguration, _load_ho_model_configuration
+from ..contracts import (
+    DiagnosticsLevel,
+    LowOrderDistribution,
+    LowOrderModel,
+    PsfPrediction,
+    PsfProvider,
+)
+from ..interpolation import load_psf_interpolator
+from .covariance import _AtmosphericCovariances, _tilt_pupil_response
+from .noise import _sample_noise_displacements
+from .optics import _prepare_optical_calibration, _prepare_pupil_modes
+from .prediction import (
     HoPsfDrivenDiagnostics,
     HoPsfDrivenPrediction,
     NumericalLowOrderDistribution,
@@ -33,15 +49,7 @@ from ._ho_prediction import (
     _HoNgsDiagnostics,
     _HoOpticalDiagnostics,
 )
-from ._ho_sensing import _calculate_noise_prior, _SensingCalculator, _spot_metrics
-from ._lo_model import (
-    _check_prediction_covariances,
-    _LowOrderCovariances,
-)
-from ._validation import validate_psf_dtype
-from .config import HybridConfiguration
-from .contracts import DiagnosticsLevel, LowOrderDistribution, PsfPrediction
-from .interpolation import load_psf_interpolator
+from .sensing import _calculate_noise_prior, _SensingCalculator, _spot_metrics
 
 
 @dataclass(frozen=True)
@@ -162,17 +170,19 @@ def _validate_configuration(configuration):
 
 
 @dataclass(frozen=True, init=False, eq=False)
-class HoPsfDrivenModel:
+class HoPsfDrivenModel(BaseModel):
     """Prepared calculated low-order model using NGS high-order PSF images.
 
     Args:
         configuration: Hybrid extension of AO Core physical configuration.
             It supplies a centred binary pupil, nominal zenith atmosphere,
             LGS/fitting geometry, separate HO/LO loop timing, LO detector,
-            NGS sensing wavelength and photometry, and NGSHOPSFPath. Paths
+            NGS sensing wavelength and photometry, and NGSHOPSFPath. Standalone
+            observation, science PSF and output fields may be absent. Paths
             identify trusted PSF interpolation files. The default noise mode
             is Gaussian. This version requires square NGS/science images,
             positive read noise and a full-aperture centroid for each NGS.
+        science_psfs: Optional science HO image source for simulation.
         dtype: Optional float32/float64 output precision override. None uses
             configuration precision. The physical calculation remains float64.
 
@@ -189,18 +199,20 @@ class HoPsfDrivenModel:
     simulation. Invalid inputs fail explicitly; no model fallback is used.
     """
 
+    kind = LowOrderModel.HO_PSF_DRIVEN
+
     configuration: HybridConfiguration
     dtype: np.dtype
 
     def __init__(
-        self, configuration: HybridConfiguration, *, dtype: DTypeLike | None = None
+        self, configuration: HybridConfiguration, *, dtype: DTypeLike | None = None,
+        science_psfs: PsfProvider | None = None,
     ):
+        super().__init__(science_psfs=science_psfs)
         if not isinstance(configuration, HybridConfiguration):
             raise TypeError("configuration must be a HybridConfiguration")
         _validate_configuration(configuration)
-        dtype = validate_psf_dtype(
-            configuration.request.dtype if dtype is None else dtype
-        )
+        dtype = validate_psf_dtype(configuration.dtype if dtype is None else dtype)
         object.__setattr__(self, "configuration", configuration)
         object.__setattr__(self, "dtype", dtype)
         phase_wavelength = configuration.atmosphere.reference_wavelength
@@ -224,7 +236,7 @@ class HoPsfDrivenModel:
             telescope_diameter=configuration.telescope.diameter,
             n_channels=1.0,
             frame_rate=loop.frame_rate,
-            zeropoint=configuration.ngs_magnitude_zeropoint,
+            zeropoint=configuration.ngs_magnitude_zeropoint.copy(),
         )
         object.__setattr__(self, "_pupil", pupil)
         object.__setattr__(self, "_optical", optical)
@@ -252,6 +264,16 @@ class HoPsfDrivenModel:
             "_input_files",
             MappingProxyType({"ngs_psfs": str(configuration.ngs_psf_file)}),
         )
+
+    @classmethod
+    def from_configuration(cls, configuration: HybridConfiguration, *, dtype: DTypeLike) -> HoPsfDrivenModel:
+        """Prepare the optical model and bind the optional science PSF library."""
+        return cls(configuration, dtype=dtype, science_psfs=cls._configured_science_psfs(configuration, dtype))
+
+    @property
+    def fixed_ngs_magnitude_zeropoint(self) -> u.Quantity:
+        """Return a copy of the configured pre-aperture flux used for NGS photon counts."""
+        return self._photometry.zeropoint.copy()
 
     def prepare(self, *, dtype: DTypeLike) -> HoPsfDrivenModel:
         """Return prepared state at the requested precision, preserving this model.
@@ -532,3 +554,39 @@ class HoPsfDrivenModel:
                 noise_command=q(residual.command_noise, u.mas**2),
             ),
         )
+
+
+def load_ho_psf_driven_model(
+    path: str | Path,
+    *,
+    dtype: DTypeLike | None = None,
+    science_psfs: PsfProvider | None = None,
+) -> HoPsfDrivenModel:
+    """Load and prepare HO PSF-Driven state independently of an observation.
+
+    Read the shared AO system sections and [hybrid] model settings. Resolve
+    relative paths against the INI directory, load the sampled pupil and NGS
+    image interpolator, and prepare fixed optical state once. Atmosphere/HO
+    state is prepared on first prediction at each zenith angle and reused.
+    No native simulation, calibration or prediction is performed by loading.
+
+    Args:
+        science_psfs: Optional science image provider to bind for simulation.
+        path: INI with the physical system, NGSHOPSFPath and NGSMagZeropoint.
+            Observation coordinates, magnitudes, science wavelength, science
+            PSF file and output destination are not required or loaded.
+        dtype: Optional float32 or float64 output precision override. Otherwise
+            use [hybrid] Precision, defaulting to float32. Physical calculation
+            and cached state remain float64/complex128.
+
+    Returns:
+        A reusable model, ready for predict() or simulate() with supplied
+        observation inputs. Its configuration has no standalone request,
+        science PSF path or output path.
+
+    Raises:
+        FileNotFoundError: If the INI, pupil or NGS interpolation file is missing.
+        ValueError: If model selection, settings or physical inputs are invalid.
+    """
+    configuration = _load_ho_model_configuration(path, dtype=dtype)
+    return HoPsfDrivenModel(configuration, science_psfs=science_psfs)

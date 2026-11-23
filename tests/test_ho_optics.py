@@ -5,7 +5,7 @@ import pytest
 from ao_core.models.config import Pupil
 from astropy import units as u
 
-from hybrid_ao_psf._ho_optics import (
+from hybrid_ao_psf.ho_psf_driven.optics import (
     _prepare_optical_calibration,
     _prepare_pupil_modes,
 )

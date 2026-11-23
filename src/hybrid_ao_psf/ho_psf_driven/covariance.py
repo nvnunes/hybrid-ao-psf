@@ -28,7 +28,7 @@ from ao_core.models.sensing import lgs_footprint_phase, modal_lgs_response
 from astropy import units as u
 from scipy.fft import rfft2
 
-from ._ho_optics import _PupilModes
+from .optics import _PupilModes
 
 _LGS_MAX_RADIAL_ORDER = 9
 _COMA_GRID_SIDE = 1024

@@ -22,6 +22,11 @@ final PSF statistics. On the MASTSEL path, callers may supply WFS-effective
 photon rates directly or provide magnitudes with an explicit caller-owned
 zeropoint. Hybrid converts magnitudes using MASTSEL geometry and AO Core.
 
+The three low-order models inherit from `BaseModel`. Their implementations
+live in `mastsel/model.py`, `e2e_calibrated/model.py` and
+`ho_psf_driven/model.py` under `src/hybrid_ao_psf/`.
+`e2e_calibrated/calibration/` owns the measurement and fitting workflows.
+
 ## Dependencies
 
 The package uses `ao_core.models` for shared AO configuration, reconstruction,
@@ -48,9 +53,10 @@ finite-field blur comparisons; other numerical helpers remain private.
 Physical values use Astropy quantities. Public requests and results are
 immutable typed objects. Observation requests retain supplied physical units
 and floating precision; conversion belongs to model preparation, before which
-no output-precision rounding is applied. A simulation call accepts an observation request,
-a science PSF provider and a low-order model. Orchestration and provider reuse
-belong to the caller.
+no output-precision rounding is applied. A simulation call accepts an observation request
+and a low-order model. The model holds the science PSF provider across observations
+and evaluates it once at the requested field positions. A single-observation caller
+can also supply the science source directly to an unbound model in `simulate()`.
 
 The science provider owns its PSF pixel scale and metadata. The engine uses
 that scale for blur and preserves it in the result; it does not relabel or
@@ -72,9 +78,10 @@ are validated, ready to evaluate and reusable. Coordinate checks run inside
 evaluation; validation helpers are private. Public comparison operations measure
 interpolation errors against reference samples. The engine converts built-in
 providers internally when the request requires another precision. The combined
-configuration boundary is `HybridConfiguration` plus `load_configuration()`.
-The loader uses AO Core's shared physical fields and adds Hybrid's request,
-model settings, and provider paths. Standalone runs write results through
+configuration uses AO Core's shared physical fields. Batch callers use
+`load_model_configuration(lo_model, ini)` for model settings and provider paths.
+Standalone `load_configuration(lo_model, ini)` uses the same selection and adds the
+observation request and output path. Standalone runs write results through
 `run_configuration()`.
 
 `HybridCtotCorrection` pairs a callable with optional input file paths.
@@ -87,9 +94,13 @@ callback before conditioning and its single Gaussian blur. See the [API guide](a
 
 `simulate()` borrows its immutable providers, dispatches the supplied
 `MastselModel`, `E2ECalibratedModel` or `HoPsfDrivenModel` and returns a new result.
-`simulate_configuration()` constructs the model selected by the INI and runs
-it in memory. The CLI uses `run_configuration()`, which saves the result and
+Standalone and batch callers use `load_model()` to construct the selected
+model from a resolved `HybridConfiguration`. Each model opens its own inputs.
+`simulate_configuration()` runs the standalone observation in memory. The CLI uses `run_configuration()`, which saves the result and
 records the observation inputs and file paths.
+For each observation, `MastselModel` copies its parsed base INI, applies the
+supplied atmospheric fields and writes the requested source geometry. A row
+can change the atmospheric profile without changing the model used by later rows.
 The MASTSEL path reads the scalar LO frame rate from `RTC.SensorFrameRate_LO` in the
 effective configuration and expands it to one value per NGS for the native call.
 For magnitude requests it also reads `telescope.TelescopeDiameter` and the
@@ -196,6 +207,11 @@ See [Result files](results.md) for the layout and validation contract.
 and per-zenith common-HO state. AO Core supplies profile projection, spectral
 primitives, reconstruction, control and residual assembly. This path loads
 NGS image interpolation files and uses no fitted E2E products or MASTSEL.
+`load_ho_psf_driven_model()` reads model settings independently of observation
+inputs and science/output paths, following the calibrated model's loading
+boundary. Its model-only configuration leaves the standalone fields absent.
+Standalone loading adds the request and science/output paths using the same
+model-settings decoder; one `HybridConfiguration` covers both workflows.
 Physical calculation and cached state retain float64/complex128; completed
 prediction arrays convert to requested output precision. Existing calibrated/MASTSEL ownership is unchanged.
 See [HO PSF-Driven prediction](ho-psf-driven.md).

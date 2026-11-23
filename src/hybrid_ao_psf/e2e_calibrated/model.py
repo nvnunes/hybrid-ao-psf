@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 from ao_core.io.ini import read_ini
+from ao_core.models.config import AtmosphereConfig
 from ao_core.models.control import TipTiltControl
 from ao_core.models.residual import (
     TiltCommandCovariances,
@@ -22,18 +23,8 @@ from ao_core.models.residual import (
 from astropy import units as u
 from numpy.typing import DTypeLike, NDArray
 
-from ._calibration_config import _read_e2e_calibration_configuration
-from ._calibration_contracts import _angle, _quantity
-from ._calibration_io import CalibrationFile, read_calibration_model_files
-from ._coma_calibration import ComaResponseModel, load_coma_calibration
-from ._covariance_calibration import CovarianceFunctions, load_covariance_calibration
-from ._e2e_prediction import (
-    E2ELowOrderDiagnostics,
-    E2ELowOrderPrediction,
-    _check_noise_scales,
-    _NgsDiagnostics,
-)
-from ._lo_model import (
+from .._base_model import BaseModel
+from .._lo_model import (
     _check_prediction_covariances,
     _check_psd_covariance,
     _ControlSolution,
@@ -41,20 +32,38 @@ from ._lo_model import (
     _ReconstructorCovariances,
     _solve_control,
 )
-from ._reconstructor_calibration import (
+from .._units import _angle, _quantity, quantity_from_value
+from .._validation import validate_psf_dtype
+from ..config import HybridConfiguration
+from ..contracts import (
+    DiagnosticsLevel,
+    LowOrderDistribution,
+    LowOrderModel,
+    PsfProvider,
+    _freeze_input_files,
+)
+from ..interpolation import PsfMetricInterpolator, load_psf_metric_interpolator
+from .calibration._atmosphere import _check_atmosphere
+from .calibration.coma import ComaResponseModel, load_coma_calibration
+from .calibration.config import _read_e2e_calibration_configuration
+from .calibration.covariance import CovarianceFunctions, load_covariance_calibration
+from .calibration.io import CalibrationFile, read_calibration_model_files
+from .calibration.reconstructor import (
     ReconstructorNoiseModel,
     _evaluate_reconstructor_covariances,
     load_reconstructor_calibration,
 )
-from ._sensing_calibration import SensingModel, load_sensing_calibration
-from ._units import quantity_from_value
-from ._validation import validate_psf_dtype
-from .contracts import DiagnosticsLevel, LowOrderDistribution, _freeze_input_files
-from .interpolation import PsfMetricInterpolator, load_psf_metric_interpolator
+from .calibration.sensing import SensingModel, load_sensing_calibration
+from .prediction import (
+    E2ELowOrderDiagnostics,
+    E2ELowOrderPrediction,
+    _check_noise_scales,
+    _NgsDiagnostics,
+)
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class E2ECalibratedModel:
+class E2ECalibratedModel(BaseModel):
     """Prepared fitted products for standalone LO displacement prediction.
 
     Construct from loaded shared products, or use load_e2e_calibrated_model for
@@ -72,6 +81,8 @@ class E2ECalibratedModel:
         dtype: Runtime arithmetic, default float32 or explicit float64.
     """
 
+    kind = LowOrderModel.E2E_CALIBRATED
+
     covariance: CovarianceFunctions
     coma: ComaResponseModel
     sensing: SensingModel
@@ -80,7 +91,20 @@ class E2ECalibratedModel:
     dtype: DTypeLike = np.float32
     _input_files: Mapping[str, str] = field(default_factory=dict, repr=False)
 
+    @classmethod
+    def from_configuration(cls, configuration: HybridConfiguration, *, dtype: DTypeLike) -> E2ECalibratedModel:
+        """Open the four fitted products and their NGS metrics at the requested precision."""
+        if configuration.calibrated_inputs is None:
+            raise ValueError("E2E-Calibrated requires fitted model inputs.")
+        return _load_calibrated_products(
+            configuration.calibrated_inputs,
+            dtype,
+            cls._configured_science_psfs(configuration, dtype),
+            configuration.atmosphere,
+        )
+
     def __post_init__(self):
+        super().__post_init__()
         dtype = validate_psf_dtype(self.dtype)
         object.__setattr__(self, "dtype", dtype)
         for name, cls in (
@@ -117,6 +141,11 @@ class E2ECalibratedModel:
         ):
             raise ValueError("coma and sensing photometry conventions differ")
         object.__setattr__(self, "_input_files", _freeze_input_files(self._input_files))
+
+    @property
+    def nominal_atmosphere(self) -> AtmosphereConfig | None:
+        """Return the zenith atmosphere recorded with the covariance calibration."""
+        return self.covariance.atmosphere
 
     def prepare(self, *, dtype: DTypeLike) -> E2ECalibratedModel:
         """Return immutable runtime state at dtype without altering saved products.
@@ -393,7 +422,7 @@ def _compute_calibrated_command_covariances(
 
 
 def load_e2e_calibrated_model(
-    path: str | Path, *, dtype: DTypeLike | None = None
+    path: str | Path, *, dtype: DTypeLike | None = None, science_psfs: PsfProvider | None = None
 ) -> E2ECalibratedModel:
     """Load and prepare complete calibrated LO state from a shared E2E INI.
 
@@ -405,6 +434,7 @@ def load_e2e_calibrated_model(
     Missing/incompatible products raise; no native calibration is started.
 
     Args:
+        science_psfs: Optional science HO image source for simulation.
         path: Shared INI locating the four products and the NGS metric provider.
         dtype: Optional float32 or float64 override of the configured precision.
 
@@ -417,6 +447,13 @@ def load_e2e_calibrated_model(
     """
     source, parser = read_ini(path)
     config = _read_e2e_calibration_configuration(parser, source, prediction=True)
+    return _load_calibrated_products(
+        config, config.dtype if dtype is None else dtype, science_psfs, AtmosphereConfig.from_ini(parser)
+    )
+
+
+def _load_calibrated_products(config, dtype, science_psfs, atmosphere) -> E2ECalibratedModel:
+    """Construct the calibrated model from resolved paths and verify its fitted files."""
     ngs_metrics_path = config.ngs_metrics
     if ngs_metrics_path is None:
         raise ValueError("[inputs] requires NGSMetricsPath for calibrated prediction.")
@@ -430,13 +467,18 @@ def load_e2e_calibrated_model(
     model_files["ngs_metrics"] = CalibrationFile(
         ngs_metrics_path, hashlib.sha256(ngs_metrics_path.read_bytes()).hexdigest()
     )
+    covariance = load_covariance_calibration(paths["covariance"])
+    calibrated_atmosphere = covariance.atmosphere
+    if atmosphere is not None and calibrated_atmosphere is not None:
+        _check_atmosphere(atmosphere, calibrated_atmosphere)
     model = E2ECalibratedModel(
-        covariance=load_covariance_calibration(paths["covariance"]),
+        science_psfs=science_psfs,
+        covariance=covariance,
         coma=load_coma_calibration(paths["coma"]),
         sensing=load_sensing_calibration(paths["sensing"]),
         reconstructor=load_reconstructor_calibration(paths["reconstructor"]),
         ngs_metrics=load_psf_metric_interpolator(ngs_metrics_path),
-        dtype=config.dtype if dtype is None else dtype,
+        dtype=dtype,
         _input_files={
             **{f"{name}_model": str(path) for name, path in paths.items()},
             "ngs_metrics": str(ngs_metrics_path),

@@ -1,0 +1,85 @@
+"""Science HO PSF sources shared by the Hybrid models."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, ClassVar
+
+from astropy import units as u
+from numpy.typing import DTypeLike
+
+from .contracts import HybridRequest, LowOrderModel, PsfPrediction, PsfProvider
+from .interpolation import PsfInterpolator, load_psf_interpolator
+from .psf_files import PsfFileProvider
+
+if TYPE_CHECKING:
+    from ao_core.models.config import AtmosphereConfig
+
+    from .config import HybridConfiguration
+
+
+@dataclass(frozen=True, kw_only=True, eq=False)
+class BaseModel:
+    """Persistent Hybrid model with an optional science HO PSF source.
+
+    Attributes:
+        science_psfs: Image provider shared across observations. Low-order
+            prediction alone requires no science PSFs.
+    """
+
+    kind: ClassVar[LowOrderModel]
+    accepts_observation_atmosphere: ClassVar[bool] = False
+    science_psfs: PsfProvider | None = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self.science_psfs is not None and not isinstance(self.science_psfs, PsfProvider):
+            raise TypeError("science_psfs must implement PsfProvider.")
+
+    @property
+    def nominal_atmosphere(self) -> AtmosphereConfig | None:
+        """Return the model's authoritative zenith atmosphere, if supplied by its inputs."""
+        return None
+
+    @property
+    def fixed_ngs_magnitude_zeropoint(self) -> u.Quantity | None:
+        """Return the fixed flux per area and second used for NGS magnitudes, if prescribed."""
+        return None
+
+    @classmethod
+    def _configured_science_psfs(
+        cls, configuration: HybridConfiguration, dtype: DTypeLike
+    ) -> PsfProvider | None:
+        """Bind a science library when the configuration supplies one."""
+        if configuration.science_psf_file is None:
+            return None
+        return cls.load_science_psfs(configuration.science_psf_file, dtype)
+
+    @staticmethod
+    def load_science_psfs(path: Path, dtype: DTypeLike) -> PsfInterpolator:
+        """Open the current science PSF file at the specified precision."""
+        return load_psf_interpolator(path, dtype=dtype)
+
+    def _evaluate_science_psfs(
+        self, request: HybridRequest, provider: PsfProvider | None = None
+    ) -> PsfPrediction:
+        """Evaluate science images once in observation order and precision."""
+        if provider is None:
+            provider = self.science_psfs
+        elif self.science_psfs is not None:
+            raise ValueError("Supply science_psfs on the model or in simulate(), only once.")
+        if provider is None:
+            raise ValueError("Science PSFs are required for simulation.")
+        if not isinstance(provider, PsfProvider):
+            raise TypeError("science_psfs must implement PsfProvider.")
+        if isinstance(provider, (PsfInterpolator, PsfFileProvider)) and provider.dtype != request.dtype:
+            provider = provider._with_dtype(request.dtype)
+        science = provider.evaluate(
+            zenith_angle=request.zenith_angle,
+            wavelength=request.wavelength,
+            x=request.science_positions[:, 0],
+            y=request.science_positions[:, 1],
+        )
+        if science.psfs.shape[0] != len(request.science_positions):
+            raise ValueError("Science provider output length does not match the request.")
+        return science

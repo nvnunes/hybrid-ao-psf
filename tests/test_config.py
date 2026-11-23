@@ -1,19 +1,22 @@
+import ast
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from ao_core.io.ini import IniSource, parse_ini
+from ao_core.models.config import AtmosphereConfig
 from astropy import units as u
 
 from hybrid_ao_psf import (
     DiagnosticsLevel,
     MastselModel,
     NonPsdPolicy,
-    _mastsel,
-    engine,
     load_configuration,
+    load_model_configuration,
 )
+from hybrid_ao_psf.mastsel import model as mastsel_model
 
 
 def _write_config(
@@ -58,6 +61,18 @@ diagnostics_level = debug
     )
 
 
+@pytest.mark.parametrize("retain_text", [False, True])
+def test_model_configuration_uses_resolved_native_settings(retain_text):
+    text = "[telescope]\nTelescopeDiameter=8\n"
+    parser = parse_ini(text)
+    parser["telescope"]["TelescopeDiameter"] = "9"
+    source = IniSource(parser=parser, text=text if retain_text else None)
+    configuration = load_model_configuration("mastsel", source)
+    assert parse_ini(configuration.mastsel_ini).getfloat("telescope", "TelescopeDiameter") == 9
+    if retain_text:
+        assert configuration.base_config == text
+
+
 def test_load_configuration_resolves_paths_and_cartesian_coordinates(
     tmp_path: Path,
 ) -> None:
@@ -65,7 +80,7 @@ def test_load_configuration_resolves_paths_and_cartesian_coordinates(
     path.parent.mkdir()
     _write_config(path)
 
-    configuration = load_configuration(path)
+    configuration = load_configuration("mastsel", path)
 
     assert configuration.source == path.resolve()
     assert configuration.science_psf_file == (path.parent / "science.pkl").resolve()
@@ -90,6 +105,21 @@ def test_load_configuration_resolves_paths_and_cartesian_coordinates(
     assert not hasattr(configuration.request, "lo_frame_rate")
 
 
+def test_library_paths_use_the_embedded_ini_directory(tmp_path):
+    ini = tmp_path / "hybrid.ini"
+    _write_config(ini)
+    science = tmp_path / "science.pkl"
+    source = IniSource(parser=parse_ini(ini.read_text()), path=ini)
+    ini.unlink()
+
+    config = load_model_configuration("mastsel", source)
+    assert config.science_psf_file == science
+    assert config.ngs_metric_file == tmp_path / "ngs.pkl"
+    config.ngs_metric_file.unlink()
+    with pytest.raises(FileNotFoundError, match="ngs_metric_file"):
+        load_model_configuration("mastsel", source)
+
+
 def test_load_mastsel_magnitudes_with_supplied_zeropoint(tmp_path):
     path = tmp_path / "simulation.ini"
     _write_config(path)
@@ -98,11 +128,36 @@ def test_load_mastsel_magnitudes_with_supplied_zeropoint(tmp_path):
         "ngs_magnitude = [12, 15]\nngs_magnitude_zeropoint = 2e10\nngs_mag_standard = R",
     )
     path.write_text(text)
-    configuration = load_configuration(path)
+    configuration = load_configuration("mastsel", path)
+    batch = load_model_configuration("mastsel", path)
+    assert batch.mastsel_ini == configuration.mastsel_ini
+    assert batch.ngs_magnitude_zeropoint == configuration.ngs_magnitude_zeropoint
     assert configuration.base_config == text
     assert configuration.ngs_mag_standard == "R"
     assert configuration.ngs_magnitude_zeropoint == 2e10 * u.photon / (u.m**2 * u.s)
     np.testing.assert_array_equal(configuration.request.ngs_magnitude.value, [12.0, 15.0])
+
+
+def test_checksum_follows_native_wind_psd_path(tmp_path, monkeypatch):
+    from mastsel import mavisLO
+
+    _write_config(tmp_path / "simulation.ini")
+    monkeypatch.setattr(mavisLO, "PATH_P3", str(tmp_path))
+    path = tmp_path / "aoSystem" / "wind.fits"
+    path.parent.mkdir()
+    path.write_bytes(b"first")
+    ini = tmp_path / "simulation.ini"
+    ini.write_text(ini.read_text().replace("[telescope]", "[telescope]\nwindPsdFile = 'aoSystem/wind.fits'"))
+    config = load_model_configuration("mastsel", ini)
+    standalone = load_configuration("mastsel", ini)
+    assert standalone.mastsel_ini == config.mastsel_ini
+    assert ast.literal_eval(parse_ini(config.mastsel_ini)["telescope"]["windPsdFile"]) == str(path)
+    original = config.prediction_inputs_checksum()
+    path.write_bytes(b"other")
+    assert config.prediction_inputs_checksum() != original
+    path.unlink()
+    with pytest.raises(FileNotFoundError):
+        config.prediction_inputs_checksum()
 
 
 def test_load_configuration_rejects_ngs_flux_shape(tmp_path: Path) -> None:
@@ -110,7 +165,7 @@ def test_load_configuration_rejects_ngs_flux_shape(tmp_path: Path) -> None:
     _write_config(path, flux="[1000]")
 
     with pytest.raises(ValueError, match="must match sources_LO"):
-        load_configuration(path)
+        load_configuration("mastsel", path)
 
 
 def test_load_configuration_rejects_independent_pixel_scale(tmp_path: Path) -> None:
@@ -118,7 +173,7 @@ def test_load_configuration_rejects_independent_pixel_scale(tmp_path: Path) -> N
     _write_config(path, hybrid_extra="pixel_scale_mas = 4.0")
 
     with pytest.raises(ValueError, match="science PSF file owns the pixel scale"):
-        load_configuration(path)
+        load_configuration("mastsel", path)
 
 
 def test_previous_interpolator_path_keys_still_load(tmp_path: Path) -> None:
@@ -126,7 +181,7 @@ def test_previous_interpolator_path_keys_still_load(tmp_path: Path) -> None:
     _write_config(path)
     text = path.read_text().replace("science_psf_file", "science_psf_artifact")
     path.write_text(text.replace("ngs_metric_file", "ngs_metric_artifact"))
-    configuration = load_configuration(path)
+    configuration = load_configuration("mastsel", path)
     assert configuration.science_psf_file == (tmp_path / "science.pkl").resolve()
     assert configuration.ngs_metric_file == (tmp_path / "ngs.pkl").resolve()
 
@@ -135,39 +190,44 @@ def test_conflicting_previous_interpolator_path_is_rejected(tmp_path: Path) -> N
     path = tmp_path / "simulation.ini"
     _write_config(path, hybrid_extra="science_psf_artifact = other.pkl")
     with pytest.raises(ValueError, match="Conflicting hybrid.science_psf_file"):
-        load_configuration(path)
+        load_configuration("mastsel", path)
 
 
 def test_mastsel_model_parses_once_and_isolates_each_run(tmp_path, monkeypatch):
     path = tmp_path / "simulation.ini"
     _write_config(path)
-    configuration = load_configuration(path)
-    parse = _mastsel.parse_ini
+    configuration = load_configuration("mastsel", path)
+    parse = mastsel_model.parse_ini
     parsed = []
 
     def record_parse(text):
         parsed.append(text)
         return parse(text)
 
-    monkeypatch.setattr(_mastsel, "parse_ini", record_parse)
+    monkeypatch.setattr(mastsel_model, "parse_ini", record_parse)
     model = MastselModel(
-        mastsel_ini=configuration.mastsel_ini,
+        mastsel_ini=configuration.mastsel_ini + "\n[atmosphere]\nSeeing = 0.6\n",
         ngs_magnitude_zeropoint=configuration.ngs_magnitude_zeropoint,
         ngs_metrics=SimpleNamespace(evaluate=lambda **kwargs: None),
     )
-    first, _, _, _ = engine._resolve_effective_mastsel(configuration.request, model)
+    request = configuration.request
+    atmosphere = AtmosphereConfig(fried_parameter=17.3456789 * u.cm, wind_speeds=[7, 13] * u.m / u.s)
+    first = model._observation_ini(replace(request, atmosphere=atmosphere))
+    assert first["atmosphere"]["r0_Value"] == "0.173457"
+    assert first["atmosphere"]["WindSpeed"] == "[7,13]"
+    assert "Seeing" not in first["atmosphere"]
     first["RTC"]["SensorFrameRate_LO"] = "100"
-    second, rates, _, _ = engine._resolve_effective_mastsel(
-        configuration.request, model
-    )
+    second = model._observation_ini(request)
+    rate, _, _ = model._observation_photometry(request, second)
+    assert dict(second["atmosphere"]) == {"Seeing": "0.6"}
     assert parsed == [model.mastsel_ini]
     assert second["RTC"]["SensorFrameRate_LO"] == "500.0"
-    np.testing.assert_array_equal(rates.to_value(u.Hz), [500, 500])
+    assert rate == 500 * u.Hz
 
     override = configuration.mastsel_ini.replace(
         "SensorFrameRate_LO = 500.0", "SensorFrameRate_LO = 200"
     )
     edited = replace(model, mastsel_ini=override)
-    _, rates, _, _ = engine._resolve_effective_mastsel(configuration.request, edited)
-    np.testing.assert_array_equal(rates.to_value(u.Hz), [200, 200])
+    rate, _, _ = edited._observation_photometry(request, edited._observation_ini(request))
+    assert rate == 200 * u.Hz
     assert parsed == [model.mastsel_ini, edited.mastsel_ini]

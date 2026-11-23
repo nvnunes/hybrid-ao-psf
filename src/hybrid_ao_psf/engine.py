@@ -13,29 +13,10 @@ from io import StringIO
 
 import numpy as np
 from ao_core.models.optics import covariance_matched_displacement_otfs
-from ao_core.photometry import (
-    magnitudes_to_effective_photons_per_second,
-)
 from astropy import units as u
 from numpy.typing import DTypeLike
 from scipy.fft import fft2, ifft2
 
-from ._coordinates import _cartesian_to_polar
-from ._e2e_model import E2ECalibratedModel
-from ._ho_model import HoPsfDrivenModel
-from ._ho_prediction import NumericalLowOrderDistribution
-from ._mastsel import (
-    MastselModel,
-    _capture_mastsel,
-    _collect_mastsel_statistics,
-    _compute_mastsel_ctot,
-    _mastsel_angle_to_wavefront_scale,
-    _mastsel_frame_rate,
-    _mastsel_loop_settings,
-    _mastsel_photometry,
-    _MastselPrediction,
-    _open_mastsel,
-)
 from ._units import quantity_value
 from ._validation import validate_psf_dtype
 from .contracts import (
@@ -58,45 +39,50 @@ from .contracts import (
     _positive_scalar,
     _psd_valid_mask,
 )
-from .interpolation import PsfInterpolator, PsfMetricInterpolator
-from .psf_files import PsfFileProvider
+from .e2e_calibrated.model import E2ECalibratedModel
+from .ho_psf_driven.model import HoPsfDrivenModel
+from .ho_psf_driven.prediction import NumericalLowOrderDistribution
+from .mastsel.model import (
+    MastselModel,
+    _capture_mastsel,
+    _collect_mastsel_statistics,
+    _compute_mastsel_ctot,
+    _mastsel_angle_to_wavefront_scale,
+    _mastsel_loop_settings,
+    _MastselPrediction,
+    _open_mastsel,
+)
 
 # Shared simulation setup
 
 
 def _validate_simulation_inputs(
     request: HybridRequest,
-    science_psfs: PsfProvider,
     lo_model: MastselModel | E2ECalibratedModel | HoPsfDrivenModel,
 ) -> None:
     """Check the observation against the selected model before evaluation."""
     if not isinstance(request, HybridRequest):
         raise TypeError("request must be a HybridRequest.")
-    if not isinstance(science_psfs, PsfProvider):
-        raise TypeError("science_psfs must implement PsfProvider.")
-    if isinstance(lo_model, MastselModel):
-        if (
-            request.ngs_magnitude is not None
-            and lo_model.ngs_magnitude_zeropoint is None
-        ):
-            raise ValueError("MASTSEL magnitudes require ngs_magnitude_zeropoint.")
-    elif isinstance(lo_model, (E2ECalibratedModel, HoPsfDrivenModel)):
-        if request.ngs_magnitude is None:
-            raise ValueError("E2E-calibrated prediction requires ngs_magnitude.")
-    else:
+    if not isinstance(lo_model, (MastselModel, E2ECalibratedModel, HoPsfDrivenModel)):
         raise TypeError(
             "lo_model must be a MastselModel, E2ECalibratedModel or HoPsfDrivenModel."
         )
+    if request.atmosphere is not None and not lo_model.accepts_observation_atmosphere:
+        raise ValueError(f"{type(lo_model).__name__} does not accept a per-observation atmosphere.")
+    if isinstance(lo_model, MastselModel):
+        if (
+            request.ngs_magnitude is not None
+            and request.ngs_magnitude_zeropoint is None
+            and lo_model.ngs_magnitude_zeropoint is None
+        ):
+            raise ValueError("MASTSEL magnitudes require ngs_magnitude_zeropoint.")
+    elif request.ngs_magnitude is None:
+        raise ValueError(f"{lo_model.kind.value} prediction requires ngs_magnitude.")
+    elif request.ngs_magnitude_zeropoint is not None:
+        fixed = lo_model.fixed_ngs_magnitude_zeropoint
+        if fixed is not None and not u.isclose(request.ngs_magnitude_zeropoint, fixed, rtol=1e-7):
+            raise ValueError(f"{lo_model.kind.value} requires its configured NGS magnitude zeropoint.")
 
-
-def _provider_at_precision[Provider](provider: Provider, dtype: np.dtype) -> Provider:
-    """Convert built-in PSF sources internally at the request's precision."""
-    if (
-        isinstance(provider, (PsfInterpolator, PsfMetricInterpolator, PsfFileProvider))
-        and provider.dtype != dtype
-    ):
-        return provider._with_dtype(dtype)
-    return provider
 
 
 def _prepare_observation(request, model):
@@ -118,20 +104,6 @@ def _prepare_observation(request, model):
         value = getattr(request, name)
         values[name] = None if value is None else value.astype(dtype).to(unit)
     return replace(request, **values)
-
-
-def _evaluate_science_psfs(
-    request: HybridRequest, science_psfs: PsfProvider
-) -> PsfPrediction:
-    science = science_psfs.evaluate(
-        zenith_angle=request.zenith_angle,
-        wavelength=request.wavelength,
-        x=request.science_positions[:, 0],
-        y=request.science_positions[:, 1],
-    )
-    if science.psfs.shape[0] != len(request.science_positions):
-        raise ValueError("Science provider output length does not match the request.")
-    return science
 
 
 # MASTSEL simulation
@@ -182,19 +154,9 @@ def _simulate_mastsel(
 
 def _predict_mastsel(request: HybridRequest, model: MastselModel) -> _MastselPrediction:
     """Evaluate and condition MASTSEL covariance at the requested precision."""
-    ngs_metrics = _provider_at_precision(model.ngs_metrics, request.dtype)
-    metrics = ngs_metrics.evaluate(
-        zenith_angle=request.zenith_angle,
-        x=request.ngs_positions[:, 0],
-        y=request.ngs_positions[:, 1],
-    )
-    if metrics.ee.size != len(request.ngs_positions):
-        raise ValueError("NGS provider output length does not match the request.")
-
-    metrics = replace(metrics, dtype=request.dtype)
-    parser, lo_frame_rate, ngs_flux, zeropoint = _resolve_effective_mastsel(
-        request, model
-    )
+    metrics = model._evaluate_ngs_metrics(request)
+    parser = model._observation_ini(request)
+    lo_frame_rate, ngs_flux, zeropoint = model._observation_photometry(request, parser)
     stream = StringIO()
     parser.write(stream)
     effective_ini = stream.getvalue()
@@ -453,77 +415,6 @@ def condition_ctot(
             eigenvectors[clipped],
         )
     return symmetric * u.nm**2, clipped
-
-
-# MASTSEL configuration and photometry
-
-
-def _resolve_effective_mastsel(
-    request: HybridRequest,
-    model: MastselModel,
-) -> tuple[ConfigParser, u.Quantity, u.Quantity, u.Quantity | None]:
-    """Resolve MASTSEL options, frame rate, effective flux and its zeropoint."""
-    parser = model._copy_ini()
-    for section in ("telescope", "sources_LO"):
-        if not parser.has_section(section):
-            raise ValueError(f"MASTSEL configuration requires [{section}].")
-    lo_frame_rate = _mastsel_frame_rate(parser)
-    if not parser.has_section("sources_science"):
-        parser.add_section("sources_science")
-    parser["telescope"]["ZenithAngle"] = _format_scalar(
-        request.zenith_angle.to_value(u.deg)
-    )
-    science_r, science_theta = _cartesian_to_polar(request.science_positions)
-    ngs_r, ngs_theta = _cartesian_to_polar(request.ngs_positions)
-    parser["sources_science"]["Wavelength"] = _format_array(
-        np.asarray([request.wavelength.to_value(u.m)])
-    )
-    parser["sources_science"]["Zenith"] = _format_array(science_r.to_value(u.arcsec))
-    parser["sources_science"]["Azimuth"] = _format_array(science_theta.to_value(u.deg))
-    parser["sources_LO"]["Zenith"] = _format_array(ngs_r.to_value(u.arcsec))
-    parser["sources_LO"]["Azimuth"] = _format_array(ngs_theta.to_value(u.deg))
-    if parser.has_section("sensor_LO") and "NumberLenslets" in parser["sensor_LO"]:
-        lenslets = _parse_numeric_array(parser["sensor_LO"]["NumberLenslets"])
-        if lenslets.size == 0:
-            raise ValueError("sensor_LO.NumberLenslets must not be empty.")
-        parser["sensor_LO"]["NumberLenslets"] = _format_array(
-            np.full(len(request.ngs_positions), lenslets[0], dtype=float)
-        )
-    zeropoint = None
-    if request.ngs_flux is not None:
-        ngs_flux = request.ngs_flux
-    else:
-        zeropoint = _positive_scalar(
-            model.ngs_magnitude_zeropoint,
-            u.photon / (u.m**2 * u.s),
-            "ngs_magnitude_zeropoint",
-            dtype=request.dtype,
-        )
-        photometry = _mastsel_photometry(parser, lo_frame_rate, zeropoint)
-        ngs_flux = magnitudes_to_effective_photons_per_second(
-            request.ngs_magnitude, photometry
-        )
-        if np.any(ngs_flux.to_value(u.photon / u.s) <= 0.0):
-            raise ValueError("ngs_magnitude resolves to non-positive ngs_flux.")
-    return parser, lo_frame_rate, ngs_flux, zeropoint
-
-
-def _format_scalar(value: float) -> str:
-    return f"{float(value):.16g}"
-
-
-def _format_array(values: np.ndarray) -> str:
-    return "[" + ", ".join(_format_scalar(value) for value in values) + "]"
-
-
-def _parse_numeric_array(value: str) -> np.ndarray:
-    stripped = str(value).strip().strip("[]")
-    if not stripped:
-        return np.array([], dtype=float)
-    try:
-        return np.asarray([float(item) for item in stripped.split(",")], dtype=float)
-    except ValueError as exc:
-        raise ValueError("MASTSEL numeric array contains a non-numeric value.") from exc
 
 
 # Finite-field convolution
@@ -817,7 +708,7 @@ def blur_psfs_with_ctot(
 
 def simulate(
     request: HybridRequest,
-    science_psfs: PsfProvider,
+    science_psfs: PsfProvider | None = None,
     *,
     lo_model: MastselModel | E2ECalibratedModel | HoPsfDrivenModel,
 ) -> HybridResult:
@@ -833,8 +724,8 @@ def simulate(
         request: Science field and asterism for one observation. Supply
             effective photon rates or magnitudes for MASTSEL, and magnitudes
             in the calibrated convention for E2E-Calibrated.
-        science_psfs: Image provider evaluated at the science coordinates,
-            zenith angle and wavelength of the request.
+        science_psfs: Supply a provider here for a single observation when the
+            model has no bound science source.
         lo_model: Configured MASTSEL, E2E-Calibrated or HO PSF-Driven model, including its NGS
             provider and photometry settings.
 
@@ -846,10 +737,9 @@ def simulate(
         ValueError: If inputs conflict with the selected model, are outside
             provider support or produce invalid scientific results.
     """
-    _validate_simulation_inputs(request, science_psfs, lo_model)
+    _validate_simulation_inputs(request, lo_model)
     request = _prepare_observation(request, lo_model)
-    science_psfs = _provider_at_precision(science_psfs, request.dtype)
-    science = _evaluate_science_psfs(request, science_psfs)
+    science = lo_model._evaluate_science_psfs(request, science_psfs)
     if isinstance(lo_model, MastselModel):
         return _simulate_mastsel(request, science, lo_model)
     if isinstance(lo_model, HoPsfDrivenModel):

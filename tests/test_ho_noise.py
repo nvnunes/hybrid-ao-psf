@@ -27,7 +27,7 @@ physical_model = _physical_model
 
 @pytest.fixture
 def short_noise(monkeypatch):
-    import hybrid_ao_psf._ho_noise as noise
+    from hybrid_ao_psf.ho_psf_driven import noise
 
     monkeypatch.setattr(noise, "_ONE_NGS_NOISE_FRAMES", 32768)
     monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 32768)

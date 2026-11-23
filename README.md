@@ -39,13 +39,13 @@ result:
 ```python
 from hybrid_ao_psf import run_configuration
 
-result = run_configuration("path/to/simulation.ini")
+result = run_configuration("mastsel", "path/to/simulation.ini")
 print(result.psfs.shape)
 ```
 
 The configured HDF5 result is written at the same time. For callers that
 already manage loaded interpolation providers, `simulate()` is the lower-level
-stateless operation. MASTSEL is the default; see
+stateless operation. See
 [Calibrated prediction](docs/e2e-model.md) for the calibrated model and
 [HO PSF-Driven prediction](docs/ho-psf-driven.md) for the calculated model, and
 [Configuration](docs/configuration.md) for their INI formats.

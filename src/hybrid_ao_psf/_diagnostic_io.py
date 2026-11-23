@@ -11,23 +11,10 @@ from ao_core.models.residual import TiltCommandCovariances
 from astropy import units as u
 from numpy.typing import DTypeLike
 
-from ._e2e_prediction import (
-    E2ELowOrderDiagnostics,
-    E2ELowOrderPrediction,
-    _check_saved_prediction,
-    _NgsDiagnostics,
-)
-from ._ho_diagnostic_io import (
-    _ho_prediction_fields,
-    _ho_prediction_values,
-    _read_ho_prediction,
-)
-from ._ho_prediction import HoPsfDrivenPrediction
 from ._lo_model import (
     _ControlSolution,
     _LowOrderCovariances,
 )
-from ._sensing_response import SensingPrediction
 from ._units import quantity_from_value
 from ._validation import validate_psf_dtype
 from .contracts import (
@@ -38,6 +25,17 @@ from .contracts import (
     LowOrderModel,
     MastselDiagnostics,
     PsfMetricPrediction,
+)
+from .e2e_calibrated.calibration.sensing_response import SensingPrediction
+from .e2e_calibrated.prediction import (
+    E2ELowOrderDiagnostics,
+    E2ELowOrderPrediction,
+    _check_saved_prediction,
+    _NgsDiagnostics,
+)
+from .ho_psf_driven.diagnostic_io import (
+    _ho_prediction_values,
+    _read_ho_prediction,
 )
 
 _FEEDBACK_FIELDS = {
@@ -125,6 +123,63 @@ def _calibrated_fields(dtype: str, num_ngs: int | None) -> dict[str, dict[str, A
             dtype, ("num_sci", 2, 2, 2), "mas2"
         ),
     }
+
+
+def _ho_prediction_fields(dtype, num_ngs, ngs_psf_shape, noise_frames):
+    """Declare physical diagnostics and the applied Gaussian or sampled blur."""
+    if ngs_psf_shape is None or len(ngs_psf_shape) != 2 or min(ngs_psf_shape) <= 0:
+        raise ValueError("HO debug diagnostics require a positive NGS PSF shape.")
+    if num_ngs is not None and num_ngs <= 0:
+        raise ValueError("HO debug diagnostics require a positive NGS count.")
+    star = "num_ngs" if num_ngs is None else num_ngs
+    tilt = ("num_ngs", 2) if num_ngs is None else (2 * num_ngs,)
+    science = ("num_sci", 2, 2)
+    physical = "float64"
+    fields = {
+        "optical/centroid_scale": _field(physical, (), "mas / pix"),
+        "optical/reconstructor_noise_variance_multiplier": _field(physical, (), "1"),
+        "ngs/pixel_scale": _field(physical, (star,), "mas"),
+        "ngs/photons_per_frame": _field(physical, (star,), "ph"),
+        "ngs/sensing_gains": _field(physical, (star,), "1"),
+        "ngs/wfs_noise_variances": _field(physical, (star,), "mas2"),
+        "ngs/coma_response_coefficients": _field(physical, (star, 3), "mas / nm"),
+        "ngs/reconstructor_noise_covariance": _field(physical, tilt + tilt, "mas2"),
+        "ngs/fwhm": _field(physical, (star,), "mas"),
+        "ngs/ee": _field(physical, (star,), "1"),
+        "ngs/psfs": _field(physical, (star, *ngs_psf_shape), "1"),
+        "control/reconstructor": _field(physical, (2, *tilt), "1"),
+        "control/feedback": _field(physical, (2, 2), "1"),
+        "control/gain": _field(physical, (), "1"),
+        "control/actuation_gain": _field(physical, (), "1"),
+        "control/effective_gain": _field(physical, (), "1"),
+        "control/frame_rate": _field(physical, (), "Hz"),
+        "control/delay": _field("int64"),
+        "control/scalar_feedback/effective_feedback": _field(physical, (2, 2), "1"),
+        "control/scalar_feedback/strengths": _field(physical, (2,), "1"),
+        "control/scalar_feedback/projectors": _field(physical, (2, 2, 2), "1"),
+        "control/scalar_feedback/symmetric_fallback": _field("bool"),
+        "control/scalar_feedback/approximation_relative_error": _field(physical, (), "1"),
+        "control/scalar_feedback/eigenbasis_condition": _field(physical, (), "1"),
+        **{
+            f"covariances/terms/{name}": _field(physical, shape, "mas2")
+            for name, (_, shape) in _COMMAND_COVARIANCE_FIELDS.items()
+        },
+        "covariances/atmospheric_residual": _field(physical, science, "mas2"),
+        "covariances/ho_correction": _field(physical, science, "mas2"),
+        "covariances/noiseless": _field(physical, science, "mas2"),
+        "covariances/noise_command": _field(physical, (2, 2), "mas2"),
+        "displacement_distribution/model": _field("str"),
+    }
+    if noise_frames is None:
+        fields["displacement_distribution/weights"] = _field(dtype, (1,), "1")
+        fields["displacement_distribution/covariances"] = _field(dtype, ("num_sci", 1, 2, 2), "mas2")
+    else:
+        if noise_frames <= 0:
+            raise ValueError("The numerical noise history must contain at least one frame.")
+        fields["displacement_distribution/noiseless_covariance"] = _field(physical, science, "mas2")
+        fields["displacement_distribution/noise_covariance"] = _field(physical, (2, 2), "mas2")
+        fields["displacement_distribution/noise_displacements"] = _field(physical, (noise_frames, 2), "mas")
+    return fields
 
 
 def _metric_values(metrics: PsfMetricPrediction) -> dict[str, u.Quantity]:
@@ -297,7 +352,8 @@ def diagnostic_fields(
     dtype: DTypeLike = np.float32,
     psf_shape: tuple[int, int] | None = None,
     num_ngs: int | None = None,
-    prediction: HoPsfDrivenPrediction | None = None,
+    ngs_psf_shape: tuple[int, int] | None = None,
+    noise_frames: int | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Declare the diagnostics a Hybrid simulation saves for a model and level.
 
@@ -309,22 +365,16 @@ def diagnostic_fields(
         num_ngs: Active NGS count. Omit it for batches that use the AO Core
             ``num_ngs`` slot axis. E2E matrix fields then express each
             combined NGS-tilt axis as ``(num_ngs, 2)``.
-        prediction: Required for HO PSF-Driven debug declarations. Supply the
-            executed debug ``result.diagnostics.ho_psf_driven`` prediction at
-            dtype. It supplies NGS image dimensions, distribution type and
-            noise-sample count. Other models/levels do not use this argument.
+        ngs_psf_shape: NGS image dimensions for HO PSF-Driven debug output.
+        noise_frames: Retained numerical displacement frames for HO debug.
+            Omit for Gaussian blur. A mixed batch uses its maximum history length.
 
     Returns:
-        AO Core field declarations, keyed by paths relative to ``/diagnostics``.
-        The shapes describe one observation. Callers saving batches align
-        values on the NGS slot axis. HO debug image/sample dimensions are
-        fixed by prediction; batch callers must group compatible shapes.
-        This operation does not pad those dimensions.
+        AO Core field declarations keyed by paths relative to /diagnostics.
+        Each shape describes one observation.
 
     Raises:
-        ValueError: If the model or level is invalid, a required dimension or
-            HO debug prediction is missing, or its output dtype disagrees.
-        TypeError: If a supplied HO debug prediction has the wrong type.
+        ValueError: If the selected model, level or dimensions are invalid.
     """
     model = LowOrderModel(lo_model)
     level = DiagnosticsLevel(level)
@@ -347,22 +397,10 @@ def diagnostic_fields(
             }
         )
     elif model is LowOrderModel.HO_PSF_DRIVEN and debug:
-        if prediction is None:
-            raise ValueError("HO PSF-Driven debug declarations require its prediction")
-        if not isinstance(prediction, HoPsfDrivenPrediction):
-            raise TypeError("prediction must be a HoPsfDrivenPrediction")
-        if prediction.displacement_distribution.dtype.name != precision:
-            raise ValueError("HO debug prediction must match declared output dtype")
-        if (
-            num_ngs is not None
-            and prediction.diagnostics is not None
-            and num_ngs != len(prediction.diagnostics.ngs.sensing_gains)
-        ):
-            raise ValueError("num_ngs must match the HO debug prediction")
         specs.update(
             {
                 f"ho_psf_driven/{name}": spec
-                for name, spec in _ho_prediction_fields(prediction, num_ngs).items()
+                for name, spec in _ho_prediction_fields(precision, num_ngs, ngs_psf_shape, noise_frames).items()
             }
         )
     elif debug:
@@ -385,11 +423,15 @@ def diagnostic_fields(
     return specs
 
 
-def diagnostic_values(diagnostics: HybridDiagnostics | None) -> dict[str, Any]:
+def diagnostic_values(
+    diagnostics: HybridDiagnostics | None, *, fields: Mapping[str, Mapping[str, Any]] | None = None
+) -> dict[str, Any]:
     """Map a result's retained diagnostics to the declared AO Core paths.
 
     Args:
         diagnostics: Diagnostics from a Hybrid result, or None for level none.
+        fields: Batch declarations, when saving rows. Shorter numerical
+            displacement histories receive trailing NaNs up to the declared length.
 
     Returns:
         Values in one observation's science and active NGS order. Floating
@@ -431,4 +473,14 @@ def diagnostic_values(diagnostics: HybridDiagnostics | None) -> dict[str, Any]:
                 ).items()
             }
         )
+        history = "ho_psf_driven/displacement_distribution/noise_displacements"
+        if fields is not None and history in values:
+            samples = values[history]
+            frames = fields[history]["shape"][0]
+            if frames < len(samples):
+                raise ValueError("The numerical noise history exceeds its declared length.")
+            if frames > len(samples):
+                padded = np.full((frames, 2), np.nan, dtype=samples.dtype)
+                padded[:len(samples)] = samples.value
+                values[history] = u.Quantity(padded, samples.unit, copy=False)
     return values

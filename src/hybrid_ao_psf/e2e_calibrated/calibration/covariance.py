@@ -9,31 +9,30 @@ from pathlib import Path
 from types import MappingProxyType
 
 import numpy as np
+from ao_core.models.config import AtmosphereConfig
 from ao_core.models.control import FixedGainIntegrator, settling_cut
 from astropy import units as u
 from numpy.typing import ArrayLike, DTypeLike, NDArray
 from scipy.interpolate import RegularGridInterpolator
 
-from ._calibration_config import CovarianceCalibrationSettings
-from ._calibration_contracts import (
+from ..._io import atomic_output_path
+from ..._units import _angle, _quantity
+from ..._validation import coarsest_precision, validate_psf_dtype
+from ._atmosphere import (
+    _atmosphere_from_header,
+    _atmosphere_header,
+    _nominal_atmosphere,
+)
+from .config import CovarianceCalibrationSettings
+from .contracts import (
     CovarianceTelemetry,
-    _angle,
     _controller_at_precision,
     _count,
     _PhysicalRecord,
-    _quantity,
 )
-from ._calibration_contracts import FixedGainIntegrator as _HybridFixedGainIntegrator
-from ._calibration_io import validate_calibration_data_precision
-from ._calibration_products import (
-    controller_header,
-    immutable_metadata,
-    json_metadata,
-    load_product,
-    save_product,
-)
-from ._covariance_grid import rectangular_tables
-from ._covariance_statistics import (
+from .contracts import FixedGainIntegrator as _HybridFixedGainIntegrator
+from .covariance_grid import rectangular_tables
+from .covariance_statistics import (
     FUNCTIONS,
     NORMALIZATION,
     FilterSettings,
@@ -41,7 +40,7 @@ from ._covariance_statistics import (
     PooledCovariances,
     features,
 )
-from ._covariance_validation import (
+from .covariance_validation import (
     BOOTSTRAP_DRAWS,
     BOOTSTRAP_SEED,
     InterpolationDiagnostics,
@@ -49,8 +48,14 @@ from ._covariance_validation import (
     pilot_diagnostics,
     precision_report,
 )
-from ._io import atomic_output_path
-from ._validation import coarsest_precision, validate_psf_dtype
+from .io import validate_calibration_data_precision
+from .products import (
+    controller_header,
+    immutable_metadata,
+    json_metadata,
+    load_product,
+    save_product,
+)
 
 _KIND = "hybrid-ao-psf-covariance-functions"
 _MEASUREMENTS = "hybrid-ao-psf-covariance-measurements"
@@ -435,6 +440,7 @@ class CovarianceFunctions:
     _discard: int
     _producer_dtype: np.dtype | None
     _grid_precision: np.dtype
+    _atmosphere: AtmosphereConfig | None
 
     def __init__(self):
         raise TypeError(
@@ -449,6 +455,8 @@ class CovarianceFunctions:
         discard: int,
         producer_dtype: DTypeLike | None = None,
         grid_precision: DTypeLike | None = None,
+        *,
+        atmosphere: AtmosphereConfig | None = None,
     ) -> CovarianceFunctions:
         """Validate and own a rectangular interpolator for build, load, and preparation.
 
@@ -467,6 +475,7 @@ class CovarianceFunctions:
             grid_precision: Coarsest precision already retained for grid
                 comparisons. The interpolator uses the coarsest of this, producer
                 precision, and the current table dtype.
+            atmosphere: Complete nominal zenith profile, if recorded.
 
         Returns:
             A provider with read-only array copies and interpolators at the
@@ -560,7 +569,13 @@ class CovarianceFunctions:
             "_producer_dtype",
             None if producer_dtype is None else validate_psf_dtype(producer_dtype),
         )
+        object.__setattr__(result, "_atmosphere", atmosphere)
         return result
+
+    @property
+    def atmosphere(self) -> AtmosphereConfig | None:
+        """Return the nominal zenith atmosphere of the calibration, when recorded."""
+        return None if self._atmosphere is None else replace(self._atmosphere)
 
     @property
     def dtype(self) -> np.dtype:
@@ -647,6 +662,7 @@ class CovarianceFunctions:
             self.discard,
             self.producer_dtype,
             self.grid_precision,
+            atmosphere=self.atmosphere,
         )
 
     def _evaluate(self, name, coordinates, zenith_angle):
@@ -886,6 +902,7 @@ def build_covariance_calibration(
     planes: Iterable[CovarianceCalibrationMeasurements],
     *,
     dtype: DTypeLike = np.float32,
+    atmosphere: AtmosphereConfig | None = None,
 ) -> CovarianceCalibrationResult:
     """Combine compatible measured planes into rectangular covariance interpolators.
 
@@ -897,6 +914,8 @@ def build_covariance_calibration(
     Args:
         planes: Measurements with distinct zenith angles and compatible grids.
         dtype: Float32 or float64 for fitted state and queries.
+        atmosphere: Complete nominal zenith atmosphere shared by the measured
+            planes. Omit for measurements without a physical profile.
 
     Returns:
         A read-only six-function interpolator and numerical validation diagnostics.
@@ -905,6 +924,8 @@ def build_covariance_calibration(
         ValueError: If measurements conflict, precision is unsupported or
             interpolation fails to reproduce values at grid points.
     """
+    if atmosphere is not None:
+        atmosphere = _nominal_atmosphere(atmosphere)
     planes = sorted(planes, key=lambda plane: plane.zenith_angle.value)
     if not planes or any(
         not isinstance(plane, CovarianceCalibrationMeasurements) for plane in planes
@@ -962,7 +983,8 @@ def build_covariance_calibration(
     angles = np.array([plane.zenith_angle.value for plane in planes], dtype=first.dtype)
     arrays.update(zenith_deg=angles, airmass=1 / np.cos(np.deg2rad(angles)))
     model = CovarianceFunctions._from_arrays(
-        arrays, first.controller, first.discard, first.dtype, coordinate_precision
+        arrays, first.controller, first.discard, first.dtype, coordinate_precision,
+        atmosphere=atmosphere,
     )
     errors = {}
     for plane in planes:
@@ -1028,23 +1050,18 @@ def save_covariance_calibration(
         model = model.model
     if not isinstance(model, CovarianceFunctions):
         raise TypeError("model must be CovarianceFunctions")
-    save_product(
-        path,
-        _KIND,
-        {
-            "units": _UNITS,
-            "precision": model.dtype.name,
-            "grid_precision": model.grid_precision.name,
-            "producer_precision": None
-            if model.producer_dtype is None
-            else model.producer_dtype.name,
-            "normalization": NORMALIZATION,
-            "controller": controller_header(model.controller),
-            "discard": model.discard,
-        },
-        model._interpolator.arrays,
-        diagnostics=diagnostics,
-    )
+    metadata = {
+        "units": _UNITS,
+        "precision": model.dtype.name,
+        "grid_precision": model.grid_precision.name,
+        "producer_precision": None if model.producer_dtype is None else model.producer_dtype.name,
+        "normalization": NORMALIZATION,
+        "controller": controller_header(model.controller),
+        "discard": model.discard,
+    }
+    if model.atmosphere is not None:
+        metadata["atmosphere"] = _atmosphere_header(model.atmosphere)
+    save_product(path, _KIND, metadata, model._interpolator.arrays, diagnostics=diagnostics)
 
 
 def load_covariance_calibration(path: str | Path) -> CovarianceFunctions:
@@ -1062,7 +1079,7 @@ def load_covariance_calibration(path: str | Path) -> CovarianceFunctions:
     """
     header, arrays = load_product(path, _KIND)
     if (
-        (set(header) - {"precision", "producer_precision", "grid_precision"})
+        (set(header) - {"precision", "producer_precision", "grid_precision", "atmosphere"})
         != {
             "schema",
             "version",
@@ -1094,6 +1111,7 @@ def load_covariance_calibration(path: str | Path) -> CovarianceFunctions:
         header["discard"],
         header.get("producer_precision"),
         header.get("grid_precision"),
+        atmosphere=_atmosphere_from_header(header["atmosphere"]) if "atmosphere" in header else None,
     )
 
 

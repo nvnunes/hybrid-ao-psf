@@ -19,7 +19,6 @@ from hybrid_ao_psf import (
     PsfMetricPrediction,
     PsfMetricSamples,
     PsfSamples,
-    _mastsel,
     build_psf_interpolator,
     build_psf_metric_interpolator,
     cli,
@@ -32,6 +31,7 @@ from hybrid_ao_psf import (
     save_psf_metric_interpolator,
     simulate,
 )
+from hybrid_ao_psf.mastsel import model as mastsel_model
 
 DATA = Path(__file__).parent / "data"
 SCIENCE_X_ARCSEC = np.array([0.0, 36.0, 60.0])
@@ -83,12 +83,13 @@ def test_real_mastsel_engine_matches_retained_hybrid_golden(tmp_path: Path) -> N
     )
     configuration_path = tmp_path / "hybrid.ini"
     configuration_path.write_text(_reference_ini(), encoding="utf-8")
-    result = run_configuration(configuration_path, dtype=np.float64)
+    result = run_configuration("mastsel", configuration_path, dtype=np.float64)
     persisted = load_result(tmp_path / "results" / "hybrid.h5")
     cli_output = tmp_path / "results" / "cli.h5"
     assert (
         cli.main(
             [
+                "mastsel",
                 str(configuration_path),
                 "--output",
                 str(cli_output),
@@ -144,7 +145,7 @@ def test_real_mastsel_engine_matches_retained_hybrid_golden(tmp_path: Path) -> N
     )
 
     # Compare the compatibility conversion against a direct effective rate.
-    configuration = load_configuration(configuration_path, dtype=np.float64)
+    configuration = load_configuration("mastsel", configuration_path, dtype=np.float64)
     science = load_psf_interpolator(science_path)
     model = MastselModel(
         mastsel_ini=configuration.mastsel_ini,
@@ -204,8 +205,8 @@ def test_capture_noise_matches_native_fixed_gain_expression(count, frame_rate):
         np.full(count, 0.24) * u.one,
     )
     ini = _reference_ini()
-    with _mastsel._open_mastsel(parse_ini(ini), ini) as model:
-        scale = _mastsel._mastsel_angle_to_wavefront_scale(model)
+    with mastsel_model._open_mastsel(parse_ini(ini), ini) as model:
+        scale = mastsel_model._mastsel_angle_to_wavefront_scale(model)
         lo_frame_rate = frame_rate * u.Hz
         native = model.computeNoiseResidual
         expected = []
@@ -225,15 +226,15 @@ def test_capture_noise_matches_native_fixed_gain_expression(count, frame_rate):
             return result
 
         model.computeNoiseResidual = record_native
-        baseline = _mastsel._compute_mastsel_ctot(
+        baseline = mastsel_model._compute_mastsel_ctot(
             model, request, metrics, lo_frame_rate, flux
         )
         expected.clear()
-        with _mastsel._capture_mastsel(model) as captured:
-            repeated = _mastsel._compute_mastsel_ctot(
+        with mastsel_model._capture_mastsel(model) as captured:
+            repeated = mastsel_model._compute_mastsel_ctot(
                 model, request, metrics, lo_frame_rate, flux
             )
-        statistics = _mastsel._collect_mastsel_statistics(
+        statistics = mastsel_model._collect_mastsel_statistics(
             model, captured, request, lo_frame_rate, scale
         )
         np.testing.assert_array_equal(repeated, baseline)

@@ -14,21 +14,35 @@ floating precision. `dtype` selects calculation/output precision. MASTSEL and
 E2E-Calibrated prepare physical inputs at that precision; HO PSF-Driven uses
 float64 physical inputs/calculation independently of output precision.
 
+`DEFAULT_LO_MODEL` is the model name for callers that make model selection optional.
+Its value is `"mastsel"`.
+
 Pass a `MastselModel`, `E2ECalibratedModel` or `HoPsfDrivenModel` as `lo_model`
 to `simulate()`.
 `MastselModel` holds the INI text, NGS metric provider, non-PSD policy and
-optional covariance correction. For magnitudes, set the model's positive scalar
-`ngs_magnitude_zeropoint` in `photon / (m2 s)`. The engine uses
+optional covariance correction. For magnitudes, supply the positive scalar
+`ngs_magnitude_zeropoint` in `photon / (m2 s)` on the request. When omitted,
+MASTSEL uses the model's configured zeropoint. The engine uses
 `telescope.TelescopeDiameter`, the first `sensor_LO.NumberLenslets` value,
 and `RTC.SensorFrameRate_LO` with `ao_core.photometry` to calculate
 WFS-effective photon rates once before calling MASTSEL.
+
+For a MASTSEL observation, pass an optional `ao_core.models.config.AtmosphereConfig`
+as `HybridRequest.atmosphere`. The model applies the supplied fields and observation
+geometry to a fresh copy of its parsed INI. Omitted fields use the base values.
+A supplied Fried parameter takes precedence over seeing.
 
 E2E-Calibrated takes magnitudes and supplies its own NGS metrics and photometry.
 Coordinates, Ctot axes, and PSF image orientation follow the
 [coordinate contract](architecture.md#coordinate-and-image-orientation).
 
-`simulate()` accepts `science_psfs` implementing `PsfProvider`. A `MastselModel`
-accepts `ngs_metrics` implementing `PsfMetricProvider`. These contracts
+To reuse a science HO library, supply `science_psfs` implementing `PsfProvider`
+when constructing the model and call `simulate(request, lo_model=model)` for
+each observation. For a single observation, `simulate()` can take the provider
+directly when the model has no bound science source. A `MastselModel`
+accepts `ngs_metrics` implementing `PsfMetricProvider`. Use
+`MastselModel.from_metric_file()` to have the model load a saved interpolator
+and evaluate it at each observation’s active NGS positions. These contracts
 define the requested coordinates and the returned images or metrics.
 The source of the data belongs to the implementation. Both contracts expose
 `evaluate()` for requested coordinates. Build or load an interpolator, then
@@ -62,8 +76,10 @@ solution and intermediate covariance terms. See [Calibrated LO prediction](e2e-m
 
 ## HO PSF-Driven Model
 
-`HoPsfDrivenModel(configuration, dtype=...)` prepares physical calculations
-and loads NGS HO images. Its `predict()` returns a `HoPsfDrivenPrediction`
+`load_ho_psf_driven_model(path, dtype=...)` loads the physical model settings
+and NGS HO images without requiring an observation or science/output paths.
+`HoPsfDrivenModel(configuration, dtype=...)` constructs the same model from an
+existing `HybridConfiguration`. Its `predict()` returns a `HoPsfDrivenPrediction`
 with `displacement_distribution`: a Gaussian `LowOrderDistribution` by default,
 or a `NumericalLowOrderDistribution` with retained angular noise samples and
 analytical covariance. `simulate()` renders that distribution on the science
@@ -80,23 +96,24 @@ read-only and retain the simulation precision.
 
 Optional `diagnostics` provide validation and debug information
 from the low-order calculation. See [Engine diagnostics](engine.md#diagnostics)
-for the data provided at each level. Use `diagnostic_fields()` and
-`diagnostic_values()` to save the same diagnostic fields through AO Core from
-a batch workflow. For HO debug, first execute the prediction and supply it:
+for the data provided at each level. A batch workflow can declare its fields before running the first observation:
 
 ```python
-from hybrid_ao_psf import diagnostic_fields
+from hybrid_ao_psf import diagnostic_values, load_model_configuration
 
-fields = diagnostic_fields(
-    "ho-psf-driven", "debug", dtype=result.psfs.dtype,
-    psf_shape=result.psfs.shape[-2:],
-    num_ngs=len(result.diagnostics.ho_psf_driven.diagnostics.ngs.sensing_gains),
-    prediction=result.diagnostics.ho_psf_driven,
-)
+configuration = load_model_configuration("ho-psf-driven", "hybrid.ini")
+fields = configuration.diagnostic_fields("debug")
+# After simulating a row:
+values = diagnostic_values(result.diagnostics, fields=fields)
 ```
 
-These declarations describe one observation; HO image/sample dimensions come
-from its prediction. Batch writers must group compatible fixed dimensions.
+The values use active guide stars in observation order. A fixed-slot writer
+reshapes each combined tilt axis of length `2 * active_ngs` into
+`(active_ngs, 2)` wherever the field declares `("num_ngs", 2)`. It scatters
+each `num_ngs` dimension into the row's active slots and fills unused
+floating-point slots with NaN. This applies to both axes of an NGS covariance
+matrix. Passing `fields` to `diagnostic_values()` pads shorter numerical
+displacement histories with trailing NaNs to the declared batch length. A standalone result saves its retained samples.
 
 Use `run_configuration()` to run and save an INI observation with its inputs.
 Use `save_result()` to save the science output and diagnostics of a
@@ -104,7 +121,8 @@ Use `save_result()` to save the science output and diagnostics of a
 
 ## Simulation
 
-`simulate(request, science_psfs, lo_model=model)` runs one observation.
+Call `simulate(request, lo_model=model)` with a bound science provider. A
+model constructed without one takes `science_psfs=provider` in `simulate()`.
 The engine evaluates the selected LO prediction, applies
 the corresponding Gaussian, full mixture or sampled-noise blur, derives jitter and returns
 `HybridResult`. Providers are borrowed and
@@ -137,21 +155,22 @@ from hybrid_ao_psf import (
     HybridCtotCorrection,
     MastselModel,
     load_configuration,
-    load_psf_metric_interpolator,
     load_psf_interpolator,
     simulate,
 )
 
-configuration = load_configuration("examples/mastsel/hybrid.ini")
+configuration = load_configuration("mastsel", "examples/mastsel/hybrid.ini")
 correction = HybridCtotCorrection(apply=lambda ctot, context: 2 * ctot)
-model = MastselModel(
+model = MastselModel.from_metric_file(
     mastsel_ini=configuration.mastsel_ini,
-    ngs_metrics=load_psf_metric_interpolator(configuration.ngs_metric_file),
+    ngs_metric_file=configuration.ngs_metric_file,
+    science_psfs=load_psf_interpolator(configuration.science_psf_file),
+    dtype=configuration.request.dtype,
+    ngs_magnitude_zeropoint=configuration.ngs_magnitude_zeropoint,
     non_psd_policy=configuration.non_psd_policy,
     ctot_correction=correction,
 )
-science = load_psf_interpolator(configuration.science_psf_file)
-result = simulate(configuration.request, science, lo_model=model)
+result = simulate(configuration.request, lo_model=model)
 ```
 
 A correction can keep its input paths in the `HybridCtotCorrection.input_files`
@@ -173,11 +192,39 @@ application crops and clips numerical negatives without renormalizing flux.
 
 ## Configuration
 
-`load_configuration()` reads one model-specific INI and returns
+`load_configuration(lo_model, ini)` reads one model-specific INI and returns
 `HybridConfiguration`. It resolves paths relative to the INI. MASTSEL uses
-familiar polar source fields; E2E uses Cartesian `[hybrid]` inputs and the shared
-`[e2e]` product/provider paths. See
+polar source fields. E2E uses Cartesian `[hybrid]` positions,
+`[inputs]` fitted-product and interpolator paths, and `[outputs] OutputPath`. See
 [Configuration](configuration.md) for the field contract.
+
+`load_model(configuration, dtype=...)` requires a science PSF library and the
+NGS inputs for the selected model. It loads them once for successive calls to
+`simulate(request, lo_model=model)`. The default precision is `configuration.dtype`.
+For low-order predictions alone, `load_e2e_calibrated_model()` and
+`load_ho_psf_driven_model()` can load their models without a science PSF library.
+
+For batch prediction, call `load_model_configuration(lo_model, ini)`, then
+`model = load_model(configuration)`. Supply each observation to
+`simulate(request, lo_model=model)`. MASTSEL magnitude requests require a
+zeropoint in the request or `[hybrid] ngs_magnitude_zeropoint` in the INI.
+HO PSF-Driven uses the INI's `NGSMagZeropoint`, available on the bound model
+as `fixed_ngs_magnitude_zeropoint`. The source can be an INI path or an
+AO Core `IniSource` containing the stored text, its parser and the original
+path for relative references. Set the library paths in the INI. Relative paths
+for Hybrid libraries resolve against its directory. The optional MASTSEL wind
+PSD follows the native resolver. Pass `dtype` to select a different precision.
+`configuration.validate_prediction_inputs()` opens the science and NGS
+interpolators and checks their formats. `load_model(configuration)` also
+prepares model state, including the four fitted E2E products where applicable.
+Providers check observation coverage during evaluation.
+
+For resumable runs, save `configuration.prediction_inputs_checksum()` with the
+INI. Compare it against a freshly loaded configuration before binding a new
+model on resume. The checksum covers the science and NGS files, plus the
+selected model's wind PSD, sampled pupil, or fitted calibration products.
+Keep these inputs stable during the run.
+For all three models, `configuration.diagnostic_fields(level)` supplies the pre-run field declarations.
 
 `simulate_configuration()` loads the selected model and providers and
 returns the in-memory result. `run_configuration()` also writes the HDF5
@@ -188,11 +235,11 @@ file and is the operation used by the CLI.
 Run one INI directly:
 
 ```bash
-hybrid-ao-psf path/to/simulation.ini
+hybrid-ao-psf mastsel path/to/simulation.ini
 ```
 
-`--output` overrides the path in `[hybrid]`. An explicit relative path is
-relative to the working directory. Paths in the INI are relative to the INI.
+A relative result path in the INI resolves against the INI directory.
+`--output` overrides that path and resolves relative to the working directory.
 Pass `--overwrite` to replace an existing result.
 The command calls `run_configuration()`, which captures the extra file
 fields during the same calculation that produces the in-memory result.

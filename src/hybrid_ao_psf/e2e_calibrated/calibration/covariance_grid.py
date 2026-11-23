@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from ._covariance_statistics import FUNCTIONS
+from .covariance_statistics import FUNCTIONS
 
 
 def rectangular_mapping(

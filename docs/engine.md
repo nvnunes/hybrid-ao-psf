@@ -1,12 +1,10 @@
 # Engine
 
-`simulate()` accepts one `HybridRequest`, `science_psfs` implementing
-`PsfProvider`, and an explicit `lo_model`. Pass a `MastselModel` with its
-NGS metric provider, a loaded `E2ECalibratedModel`, or a prepared
-`HoPsfDrivenModel`. It returns one
-immutable `HybridResult` and retains no mutable run state. Loading and provider
-reuse remain the caller's responsibility, so fitted products can be reused
-efficiently across repeated simulations.
+`simulate(request, lo_model=model)` uses the science provider bound to a
+`MastselModel`, `E2ECalibratedModel` or `HoPsfDrivenModel`. When constructing
+a model without a science provider, pass `science_psfs=provider` in the call.
+Each observation returns an immutable `HybridResult`. Reuse the bound model
+to evaluate successive observations with the same providers.
 
 ## Scientific Path
 

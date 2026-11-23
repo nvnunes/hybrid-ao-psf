@@ -16,8 +16,8 @@ from uuid import uuid4
 
 import numpy as np
 
-from ._calibration_io import _digest
-from ._io import atomic_output_path
+from ..._io import atomic_output_path
+from .io import _digest
 
 _PRODUCT_VERSIONS = {"hybrid-ao-psf-sensing-calibration": 3}
 
@@ -195,7 +195,7 @@ def save_manifest(path, header, *, diagnostics=None):
 
 def load_product(path, kind):
     """Read the exact envelope and verify array file checksums before numeric loading."""
-    from ._calibration_io import read_calibration_model_files
+    from .io import read_calibration_model_files
 
     path = Path(path).expanduser().resolve()
     model_files = read_calibration_model_files(path)
@@ -252,7 +252,7 @@ def read_controller_header(header, *, dtype=np.float64):
     """Validate the exact common numerical controller declaration."""
     from astropy import units as u
 
-    from ._calibration_contracts import FixedGainIntegrator
+    from .contracts import FixedGainIntegrator
 
     if set(header) != {"gain", "delay", "frame_rate_hz"}:
         raise ValueError("invalid numerical controller fields")
@@ -278,7 +278,7 @@ def read_photometry_header(header, *, dtype=np.float64):
     """Validate the exact common photometric conversion declaration."""
     from astropy import units as u
 
-    from ._calibration_contracts import CalibrationPhotometry
+    from .contracts import CalibrationPhotometry
 
     if set(header) != {"magnitude_band", "photons_per_frame_zeropoint"}:
         raise ValueError("invalid photometry fields")

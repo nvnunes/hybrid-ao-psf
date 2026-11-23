@@ -6,115 +6,13 @@ For E2E-Calibrated, the four calibration products feed E2ECalibratedModel,
 which can also predict low-order motion on its own.
 """
 
-from ._calibration import (
-    E2ECalibration,
-)
-from ._calibration_config import (
-    ComaCalibrationSettings,
-    CovarianceCalibrationSettings,
-    E2ECalibrationConfiguration,
-    ReconstructorCalibrationSettings,
-    SensingCalibrationSettings,
-    load_e2e_calibration_configuration,
-)
-from ._calibration_contracts import (
-    CalibrationPhotometry,
-    ComaResponseMeasurements,
-    ComaWavefronts,
-    ComaWfsMeasurements,
-    ComaWfsSampling,
-    CovarianceTelemetry,
-    FixedGainIntegrator,
-    ReconstructorNoiseInputs,
-    ReconstructorNoiseMeasurements,
-    SensingSpot,
-    SensingWfsMeasurements,
-    SensingWfsSampling,
-)
-from ._calibration_io import (
-    CalibrationFile,
-    CalibrationModelFiles,
-    load_calibration_data,
-    read_calibration_model_files,
-    save_calibration_data,
-)
-from ._coma_calibration import (
-    ComaCalibrationMeasurements,
-    ComaCalibrationResult,
-    ComaResponseModel,
-    build_coma_calibration,
-    load_coma_calibration,
-    load_coma_measurements,
-    save_coma_calibration,
-    save_coma_measurements,
-)
-from ._covariance_calibration import (
-    CovarianceCalibrationMeasurements,
-    CovarianceCalibrationResult,
-    CovarianceFunctions,
-    build_covariance_calibration,
-    load_covariance_calibration,
-    load_covariance_measurements,
-    measure_covariance_calibration,
-    save_covariance_calibration,
-    save_covariance_measurements,
-)
+from ._base_model import BaseModel
 from ._diagnostic_io import diagnostic_fields, diagnostic_values
-from ._e2e_model import E2ECalibratedModel, load_e2e_calibrated_model
-from ._e2e_prediction import E2ELowOrderDiagnostics, E2ELowOrderPrediction
-from ._ho_model import HoPsfDrivenModel
-from ._ho_prediction import (
-    HoPsfDrivenDiagnostics,
-    HoPsfDrivenPrediction,
-    NumericalLowOrderDistribution,
-)
-from ._mastsel import MastselModel
 from ._noise_blur import NoiseBlurModel
-from ._reconstructor_calibration import (
-    ReconstructorCalibrationMeasurements,
-    ReconstructorCalibrationResult,
-    ReconstructorNoiseModel,
-    build_lo_reconstructor,
-    build_reconstructor_calibration,
-    load_reconstructor_calibration,
-    load_reconstructor_measurements,
-    save_reconstructor_calibration,
-    save_reconstructor_measurements,
-    solve_lo_reconstructor,
-)
-from ._sensing_calibration import (
-    SensingCalibrationResult,
-    SensingModel,
-    build_sensing_calibration,
-    load_sensing_calibration,
-    save_sensing_calibration,
-)
-from ._sensing_measurements import (
-    SensingCalibrationMeasurements,
-    load_sensing_measurements,
-    save_sensing_measurements,
-)
-from ._sensing_noise import (
-    SensingNoiseMeasurements,
-    SensingNoiseRequest,
-    load_sensing_noise,
-    save_sensing_noise,
-    simulate_sensing_noise,
-)
-from ._sensing_response import (
-    SensingPrediction,
-    SensingResponseModel,
-    SensingResponseResult,
-    build_sensing_response,
-)
-from ._telemetry_calibration import (
-    TelemetryCalibration,
-    ZenithTelemetry,
-    load_telemetry_calibration,
-)
 from ._version import __version__
-from .config import HybridConfiguration, load_configuration
+from .config import HybridConfiguration, load_configuration, load_model_configuration
 from .contracts import (
+    DEFAULT_LO_MODEL,
     CovarianceDiagnostics,
     DiagnosticsLevel,
     HybridCtotContext,
@@ -132,11 +30,114 @@ from .contracts import (
     PsfPrediction,
     PsfProvider,
 )
+from .e2e_calibrated.calibration.coma import (
+    ComaCalibrationMeasurements,
+    ComaCalibrationResult,
+    ComaResponseModel,
+    build_coma_calibration,
+    load_coma_calibration,
+    load_coma_measurements,
+    save_coma_calibration,
+    save_coma_measurements,
+)
+from .e2e_calibrated.calibration.config import (
+    ComaCalibrationSettings,
+    CovarianceCalibrationSettings,
+    E2ECalibrationConfiguration,
+    ReconstructorCalibrationSettings,
+    SensingCalibrationSettings,
+    load_e2e_calibration_configuration,
+)
+from .e2e_calibrated.calibration.contracts import (
+    CalibrationPhotometry,
+    ComaResponseMeasurements,
+    ComaWavefronts,
+    ComaWfsMeasurements,
+    ComaWfsSampling,
+    CovarianceTelemetry,
+    FixedGainIntegrator,
+    ReconstructorNoiseInputs,
+    ReconstructorNoiseMeasurements,
+    SensingSpot,
+    SensingWfsMeasurements,
+    SensingWfsSampling,
+)
+from .e2e_calibrated.calibration.covariance import (
+    CovarianceCalibrationMeasurements,
+    CovarianceCalibrationResult,
+    CovarianceFunctions,
+    build_covariance_calibration,
+    load_covariance_calibration,
+    load_covariance_measurements,
+    measure_covariance_calibration,
+    save_covariance_calibration,
+    save_covariance_measurements,
+)
+from .e2e_calibrated.calibration.io import (
+    CalibrationFile,
+    CalibrationModelFiles,
+    load_calibration_data,
+    read_calibration_model_files,
+    save_calibration_data,
+)
+from .e2e_calibrated.calibration.reconstructor import (
+    ReconstructorCalibrationMeasurements,
+    ReconstructorCalibrationResult,
+    ReconstructorNoiseModel,
+    build_lo_reconstructor,
+    build_reconstructor_calibration,
+    load_reconstructor_calibration,
+    load_reconstructor_measurements,
+    save_reconstructor_calibration,
+    save_reconstructor_measurements,
+    solve_lo_reconstructor,
+)
+from .e2e_calibrated.calibration.sensing import (
+    SensingCalibrationResult,
+    SensingModel,
+    build_sensing_calibration,
+    load_sensing_calibration,
+    save_sensing_calibration,
+)
+from .e2e_calibrated.calibration.sensing_measurements import (
+    SensingCalibrationMeasurements,
+    load_sensing_measurements,
+    save_sensing_measurements,
+)
+from .e2e_calibrated.calibration.sensing_noise import (
+    SensingNoiseMeasurements,
+    SensingNoiseRequest,
+    load_sensing_noise,
+    save_sensing_noise,
+    simulate_sensing_noise,
+)
+from .e2e_calibrated.calibration.sensing_response import (
+    SensingPrediction,
+    SensingResponseModel,
+    SensingResponseResult,
+    build_sensing_response,
+)
+from .e2e_calibrated.calibration.telemetry import (
+    TelemetryCalibration,
+    ZenithTelemetry,
+    load_telemetry_calibration,
+)
+from .e2e_calibrated.calibration.workflow import (
+    E2ECalibration,
+)
+from .e2e_calibrated.model import E2ECalibratedModel, load_e2e_calibrated_model
+from .e2e_calibrated.prediction import E2ELowOrderDiagnostics, E2ELowOrderPrediction
 from .engine import (
     apply_finite_fov_otfs,
     blur_psfs_with_ctot,
     image_plane_gaussian_otf,
     simulate,
+)
+from .ho_psf_driven.model import HoPsfDrivenModel, load_ho_psf_driven_model
+from .ho_psf_driven.prediction import (
+    HoPsfDrivenDiagnostics,
+    HoPsfDrivenPrediction,
+    NumericalLowOrderDistribution,
 )
 from .interpolation import (
     PsfComparisonSummary,
@@ -157,6 +158,8 @@ from .interpolation import (
     save_psf_metric_interpolator,
     zenith_angle_to_airmass,
 )
+from .mastsel.model import MastselModel
+from .model import load_model
 from .psf_files import PsfFileProvider
 from .result_io import load_result, save_result
 from .standalone import run_configuration, simulate_configuration
@@ -166,11 +169,15 @@ __all__ = [  # noqa: RUF022
     # Simulation requests, execution and results
     "HybridRequest",
     "LowOrderModel",
+    "DEFAULT_LO_MODEL",
+    "BaseModel",
     "MastselModel",
     "NonPsdPolicy",
     "DiagnosticsLevel",
     "HybridConfiguration",
     "load_configuration",
+    "load_model_configuration",
+    "load_model",
     "PsfProvider",
     "PsfFileProvider",
     "PsfMetricProvider",
@@ -216,6 +223,7 @@ __all__ = [  # noqa: RUF022
     "NumericalLowOrderDistribution",
     "HoPsfDrivenDiagnostics",
     "load_e2e_calibrated_model",
+    "load_ho_psf_driven_model",
     "E2ELowOrderDiagnostics",
     "E2ELowOrderPrediction",
     # Calibration configuration and reusable measurements

@@ -1,7 +1,11 @@
 """Independent pooled moments and physical six-function interpolation checks."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
+from ao_core.models.atmosphere import project_atmosphere
+from ao_core.models.config import AtmosphereConfig
 from ao_core.models.control import FixedGainIntegrator as SharedFixedGainIntegrator
 from astropy import units as u
 
@@ -103,7 +107,7 @@ def measured():
 
 
 def test_shared_controller_is_accepted_without_changing_hybrid_defaults(measured):
-    from hybrid_ao_psf._calibration_products import (
+    from hybrid_ao_psf.e2e_calibrated.calibration.products import (
         controller_header,
         read_controller_header,
     )
@@ -148,11 +152,32 @@ def test_measurement_and_model_roundtrip_unequal_realizations(measured, tmp_path
     save_covariance_measurements(first, path)
     loaded = load_covariance_measurements(path)
     np.testing.assert_array_equal(loaded.tables["C_t_Tc"], first.tables["C_t_Tc"])
-    built = build_covariance_calibration([other, loaded], dtype=np.float64)
+    atmosphere = AtmosphereConfig(
+        reference_wavelength=500 * u.nm,
+        fried_parameter=0.186 * u.m,
+        outer_scale=30 * u.m,
+        layer_heights=[0, 7000] * u.m,
+        layer_weights=[0.6, 0.4] * u.one,
+        wind_speeds=[5, 12] * u.m / u.s,
+        wind_directions=[0, 90] * u.deg,
+    )
+    seeing = 0.541 * u.arcsec
+    atmosphere = replace(atmosphere, fried_parameter=None, seeing=seeing)
+    atmosphere, _ = project_atmosphere(atmosphere, None)
+    built = build_covariance_calibration(
+        [other, loaded], dtype=np.float64, atmosphere=atmosphere
+    )
+    with pytest.raises(ValueError, match="seeing implies.*supplied Fried parameter"):
+        build_covariance_calibration(
+            [other, loaded], atmosphere=replace(atmosphere, seeing=1 * u.arcsec)
+        )
     model_path = tmp_path / "model.json"
     save_covariance_calibration(built.model, model_path)
     model = load_covariance_calibration(model_path)
     np.testing.assert_array_equal(model.zenith_angles.value, [20, 40])
+    assert model.atmosphere.reference_wavelength == atmosphere.reference_wavelength
+    assert model.prepare(dtype=np.float32).atmosphere.fried_parameter == atmosphere.fried_parameter
+    np.testing.assert_array_equal(model.atmosphere.wind_directions, atmosphere.wind_directions)
     args = [
         record.positions[0, 0],
         record.positions[0, 1],
@@ -204,7 +229,9 @@ def test_cadence_and_insufficient_settled_window_rejected():
 
 
 def test_rectangular_corner_fill_uses_angular_distance():
-    from hybrid_ao_psf._covariance_grid import rectangular_mapping
+    from hybrid_ao_psf.e2e_calibrated.calibration.covariance_grid import (
+        rectangular_mapping,
+    )
 
     positions = np.asarray([(0, 0), (10, 2), (100, 1)])
     x, y, nearest, measured = rectangular_mapping(positions)

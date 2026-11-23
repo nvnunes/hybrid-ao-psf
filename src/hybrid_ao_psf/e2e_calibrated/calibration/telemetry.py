@@ -14,14 +14,15 @@ from ao_core.models.control import FixedGainIntegrator
 from astropy import units as u
 from numpy.typing import DTypeLike
 
-from ._calibration import _CalibrationWorkflow
-from ._calibration_config import (
+from ..._units import _angle, _quantity
+from .coma import ComaCalibrationMeasurements, _reduce_coma_measurements
+from .config import (
     _SENSING_ASTERISM_COUNT_KEYS,
     E2ECalibrationConfiguration,
     SensingCalibrationSettings,
     _read_e2e_calibration_configuration,
 )
-from ._calibration_contracts import (
+from .contracts import (
     CalibrationPhotometry,
     ComaWavefronts,
     ComaWfsMeasurements,
@@ -30,24 +31,22 @@ from ._calibration_contracts import (
     ReconstructorNoiseInputs,
     SensingWfsMeasurements,
     SensingWfsSampling,
-    _angle,
     _count,
-    _quantity,
 )
-from ._coma_calibration import ComaCalibrationMeasurements, _reduce_coma_measurements
-from ._covariance_calibration import (
+from .covariance import (
     CovarianceCalibrationMeasurements,
     measure_covariance_calibration,
 )
-from ._reconstructor_calibration import (
+from .reconstructor import (
     ReconstructorCalibrationMeasurements,
 )
-from ._sensing_measurements import SensingCalibrationMeasurements
-from ._sensing_noise import SensingNoiseRequest
-from ._sensing_response import (
+from .sensing_measurements import SensingCalibrationMeasurements
+from .sensing_noise import SensingNoiseRequest
+from .sensing_response import (
     SensingResponseResult,
     build_sensing_response,
 )
+from .workflow import _CalibrationWorkflow
 
 _SIGNED_AXES = np.array([[1, 0], [-1, 0], [0, 1], [0, -1]])
 

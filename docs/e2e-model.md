@@ -78,6 +78,13 @@ uses mas per nm OPD. `simulate()` reports angular covariance at
 `result.diagnostics.covariance.ctot` at Validation and Debug levels. Debug
 also exposes the prediction at `result.diagnostics.e2e_calibrated`.
 
+The covariance model can record the nominal zenith atmosphere of the
+telemetry. Hybrid uses that profile and checks any atmospheric fields in the
+prediction INI against it when loading the model. Fried parameters are compared
+at the same reference wavelength. Zenith coverage is checked for each
+observation. For a model without a recorded profile, use the calibration run's
+settings to verify applicability.
+
 Queries must lie within all applicable spatial, magnitude, zenith and feedback
 ranges. No extrapolation, native acquisition, MASTSEL fallback or
 PSF construction occurs in `model.predict()`. See the [Python reference](reference/api.md)
@@ -90,7 +97,7 @@ Pass the loaded model to the same engine used for MASTSEL:
 ```python
 from hybrid_ao_psf import load_configuration, load_psf_interpolator, simulate
 
-configuration = load_configuration("examples/e2e-calibrated/hybrid.ini")
+configuration = load_configuration("e2e-calibrated", "examples/e2e-calibrated/hybrid.ini")
 science = load_psf_interpolator(configuration.science_psf_file)
 result = simulate(configuration.request, science, lo_model=model)
 ```
