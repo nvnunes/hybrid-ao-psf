@@ -10,7 +10,6 @@ from ao_core.models.config import AtmosphereConfig
 from astropy import units as u
 
 from hybrid_ao_psf import (
-    DiagnosticsLevel,
     MastselModel,
     NonPsdPolicy,
     load_configuration,
@@ -51,10 +50,8 @@ SensorFrameRate_LO = 500.0
 [hybrid]
 science_psf_file = science.pkl
 ngs_metric_file = ngs.pkl
-output = results/result.h5
 ngs_flux_photon_per_s = {flux}
 non_psd_policy = clip
-diagnostics_level = debug
 {hybrid_extra}
 """,
         encoding="utf-8",
@@ -85,7 +82,6 @@ def test_load_configuration_resolves_paths_and_cartesian_coordinates(
     assert configuration.source == path.resolve()
     assert configuration.science_psf_file == (path.parent / "science.pkl").resolve()
     assert configuration.ngs_metric_file == (path.parent / "ngs.pkl").resolve()
-    assert configuration.output == (path.parent / "results/result.h5").resolve()
     np.testing.assert_allclose(
         configuration.request.science_positions.to_value(u.arcsec),
         [[0.0, 0.0], [0.0, 2.0]],
@@ -98,7 +94,6 @@ def test_load_configuration_resolves_paths_and_cartesian_coordinates(
     )
     assert configuration.request.wavelength.to_value(u.um) == pytest.approx(1.65)
     assert configuration.non_psd_policy is NonPsdPolicy.CLIP
-    assert configuration.request.diagnostics_level is DiagnosticsLevel.DEBUG
     assert "[hybrid]" not in configuration.mastsel_ini.lower()
     assert "[telescope]" in configuration.mastsel_ini
     assert "SensorFrameRate_LO = 500.0" in configuration.mastsel_ini
@@ -125,7 +120,10 @@ def test_load_mastsel_magnitudes_with_supplied_zeropoint(tmp_path):
     _write_config(path)
     text = path.read_text().replace(
         "ngs_flux_photon_per_s = [1000, 2000]",
-        "ngs_magnitude = [12, 15]\nngs_magnitude_zeropoint = 2e10\nngs_mag_standard = R",
+        "",
+    ).replace(
+        "[sensor_LO]",
+        "Magnitude = [12, 15]\nMagnitudeZeropoint = 2e10\n\n[sensor_LO]",
     )
     path.write_text(text)
     configuration = load_configuration("mastsel", path)
@@ -133,7 +131,6 @@ def test_load_mastsel_magnitudes_with_supplied_zeropoint(tmp_path):
     assert batch.mastsel_ini == configuration.mastsel_ini
     assert batch.ngs_magnitude_zeropoint == configuration.ngs_magnitude_zeropoint
     assert configuration.base_config == text
-    assert configuration.ngs_mag_standard == "R"
     assert configuration.ngs_magnitude_zeropoint == 2e10 * u.photon / (u.m**2 * u.s)
     np.testing.assert_array_equal(configuration.request.ngs_magnitude.value, [12.0, 15.0])
 

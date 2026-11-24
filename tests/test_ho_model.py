@@ -116,7 +116,6 @@ def physical_model(tmp_path, monkeypatch):
         ngs_magnitude=[12, 13] * u.mag,
         wavelength=710 * u.nm,
         zenith_angle=20 * u.deg,
-        diagnostics_level="debug",
     )
     config = HybridConfiguration.from_config(
         physical,
@@ -125,7 +124,6 @@ def physical_model(tmp_path, monkeypatch):
         science_psf_file=path,
         ngs_psf_file=path,
         ngs_metric_file=None,
-        output=tmp_path / "output.h5",
         source=tmp_path / "test.ini",
         base_config="",
         lo_model=LowOrderModel.HO_PSF_DRIVEN,
@@ -140,7 +138,7 @@ def test_bound_zeropoint_is_independent_of_caller_quantities(physical_model):
     model = HoPsfDrivenModel(replace(config, ngs_magnitude_zeropoint=supplied), science_psfs=provider)
 
     def predicted_photons():
-        result = simulate(config.request, lo_model=model)
+        result = simulate(config.request, lo_model=model, diagnostics="debug")
         return result.diagnostics.ho_psf_driven.diagnostics.ngs.photons_per_frame
 
     baseline = predicted_photons()
@@ -156,11 +154,10 @@ def test_physical_model_rejects_observation_atmosphere(physical_model):
     model = HoPsfDrivenModel(config, science_psfs=provider)
     request = replace(config.request, atmosphere=config.atmosphere)
     with pytest.raises(ValueError, match="does not accept a per-observation atmosphere"):
-        simulate(request, lo_model=model)
+        simulate(request, lo_model=model, diagnostics="debug")
 
 
 def _prepare_requests(model, *rows):
-    request = rows[0]
     return model.prepare_requests(
         science_positions=[row.science_positions for row in rows],
         ngs_positions=[row.ngs_positions for row in rows],
@@ -168,7 +165,6 @@ def _prepare_requests(model, *rows):
         wavelength=[row.wavelength for row in rows],
         zenith_angle=[row.zenith_angle for row in rows],
         atmosphere=[row.atmosphere for row in rows],
-        diagnostics_level=request.diagnostics_level,
     )
 
 
@@ -184,7 +180,7 @@ def test_prediction_is_physical_and_self_contained(
         ngs_magnitude=config.request.ngs_magnitude[indices],
     )
     model = HoPsfDrivenModel(config, dtype=dtype, science_psfs=provider)
-    result = simulate(request, lo_model=model)
+    result = simulate(request, lo_model=model, diagnostics="debug")
     prediction = result.diagnostics.ho_psf_driven
     diagnostic = prediction.diagnostics
     assert result.psfs.dtype == dtype
@@ -302,7 +298,7 @@ def test_prediction_reuses_prepared_zenith_and_centroid_tables(physical_model, n
     config = replace(config, noise_model=noise_mode)
     request = replace(config.request, ngs_magnitude=[14, 15] * u.mag)
     lazy_model = HoPsfDrivenModel(config, science_psfs=provider)
-    expected = simulate(request, lo_model=lazy_model)
+    expected = simulate(request, lo_model=lazy_model, diagnostics="debug")
 
     model = HoPsfDrivenModel(config, science_psfs=provider)
     _prepare_requests(model, request)
@@ -317,7 +313,7 @@ def test_prediction_reuses_prepared_zenith_and_centroid_tables(physical_model, n
 
     monkeypatch.setattr(HoPsfDrivenModel, "_build_zenith_state", lambda _, key: unexpected_build(key))
     monkeypatch.setattr(model._sensing, "_build_centroid_table", unexpected_build)
-    actual = simulate(prepared, lo_model=model)
+    actual = simulate(prepared, lo_model=model, diagnostics="debug")
 
     np.testing.assert_array_equal(actual.psfs, expected.psfs)
     np.testing.assert_array_equal(actual.jitter, expected.jitter)
@@ -510,6 +506,8 @@ GridOffsets = [[.1,.2],[-.2,.3]]
 Zenith = [10, 10]
 Azimuth = [180, 0]
 Wavelength = [7.1e-7]
+Magnitude = [12, 13]
+MagnitudeZeropoint = 1e10
 [sources_science]
 Zenith = [0, 11.180339887]
 Azimuth = [0, 63.434948823]
@@ -534,11 +532,7 @@ LoopDelaySteps_HO = 1
 [hybrid]
 ScienceHOPSFPath = ngs.pkl
 NGSHOPSFPath = ngs.pkl
-OutputPath = result.h5
-NGSMagnitude = [12, 13]
-NGSMagZeropoint = 1e10
 Precision = float32
-DiagnosticsLevel = debug
 """)
     ini.write_text(
         ini.read_text().replace(
@@ -592,14 +586,15 @@ def test_ini_runs_with_standard_physical_sections_and_no_calibration_files(
     parsed = load_configuration("ho-psf-driven", ini)
     assert parsed.reconstructor_noise_variance_multiplier == 1.25
     assert parsed.one_ngs_displacements == (0, 10, 30, 50, 70)
-    result = run_configuration("ho-psf-driven", ini)
-    loaded = load_result(tmp_path / "result.h5")
+    result_path = tmp_path / "result.h5"
+    result = run_configuration("ho-psf-driven", ini, output=result_path, diagnostics="debug")
+    loaded = load_result(result_path)
     np.testing.assert_array_equal(result.psfs, loaded.psfs)
     assert (
         loaded.diagnostics.ho_psf_driven.diagnostics.optical.reconstructor_noise_variance_multiplier
         == 1.25
     )
-    with h5py.File(tmp_path / "result.h5") as saved:
+    with h5py.File(result_path) as saved:
         assert saved["simulation/name"].asstr()[()] == "ho-psf-driven"
         assert saved["simulation/precision"].asstr()[()] == "float32"
 
@@ -649,7 +644,12 @@ def test_output_precision_does_not_round_physical_ho_observations(physical_model
     predictions = []
     for dtype in (np.float32, np.float64):
         request = replace(config.request, **source)
-        result = simulate(request, provider, lo_model=model.prepare(dtype=dtype))
+        result = simulate(
+            request,
+            provider,
+            lo_model=model.prepare(dtype=dtype),
+            diagnostics="debug",
+        )
         predictions.append(result.diagnostics.ho_psf_driven)
         assert result.psfs.dtype == dtype
     a, b = predictions
@@ -704,7 +704,7 @@ def test_debug_covariances_are_immutable_in_generated_and_loaded_records(
 ):
     config, provider = physical_model
     model = HoPsfDrivenModel(config)
-    result = simulate(config.request, provider, lo_model=model)
+    result = simulate(config.request, provider, lo_model=model, diagnostics="debug")
     path = save_result(tmp_path / "immutable.h5", result)
     for saved in (result, load_result(path)):
         cov = saved.diagnostics.ho_psf_driven.diagnostics.covariances
@@ -738,7 +738,7 @@ def test_debug_fields_before_prediction(physical_model, monkeypatch, mode, stars
         config.request, ngs_positions=[[-10, 0], [10, 0], [0, 15]][:stars] * u.arcsec,
         ngs_magnitude=[12, 13, 14][:stars] * u.mag,
     )
-    result = simulate(request, provider, lo_model=HoPsfDrivenModel(config))
+    result = simulate(request, provider, lo_model=HoPsfDrivenModel(config), diagnostics="debug")
     values = diagnostic_values(result.diagnostics, fields=fields)
     assert values.keys() == fields.keys()
     for path, value in values.items():
@@ -838,7 +838,7 @@ def test_prior_multiplier_scales_only_calculated_prior(
                 scaled.displacement_distribution.noise_displacements,
             )
     assert scaled.diagnostics.optical.reconstructor_noise_variance_multiplier == 1.25
-    result = simulate(request, provider, lo_model=adjusted)
+    result = simulate(request, provider, lo_model=adjusted, diagnostics="debug")
     loaded = load_result(save_result(tmp_path / "scaled-prior.h5", result))
     assert (
         loaded.diagnostics.ho_psf_driven.diagnostics.optical.reconstructor_noise_variance_multiplier
@@ -853,7 +853,12 @@ def test_missing_required_optical_diagnostic_is_rejected_clearly(
     from hybrid_ao_psf import result_io
 
     config, provider = physical_model
-    result = simulate(config.request, provider, lo_model=HoPsfDrivenModel(config))
+    result = simulate(
+        config.request,
+        provider,
+        lo_model=HoPsfDrivenModel(config),
+        diagnostics="debug",
+    )
     field = "ho_psf_driven/optical/reconstructor_noise_variance_multiplier"
     path = tmp_path / "missing-prior-multiplier.h5"
     # Omit both the value and its declaration, so AO Core can read the file
@@ -889,13 +894,10 @@ def test_model_only_loader_matches_standalone_without_observation_inputs(
     parser = parse_ini(physical_ini.read_text())
     parser.remove_section("sources_science")
     parser.remove_option("telescope", "ZenithAngle")
-    for key in ("Zenith", "Azimuth"):
+    for key in ("Zenith", "Azimuth", "Magnitude"):
         parser.remove_option("sources_LO", key)
     for key in (
         "ScienceHOPSFPath",
-        "OutputPath",
-        "NGSMagnitude",
-        "DiagnosticsLevel",
     ):
         parser.remove_option("hybrid", key)
     with physical_ini.open("w") as stream:
@@ -903,7 +905,6 @@ def test_model_only_loader_matches_standalone_without_observation_inputs(
     loaded = load_ho_psf_driven_model(physical_ini)
     assert loaded.configuration.request is None
     assert loaded.configuration.science_psf_file is None
-    assert loaded.configuration.output is None
     assert loaded.dtype == complete.dtype
     request = complete.request
     args = {
@@ -962,7 +963,6 @@ def test_model_only_loader_precision_and_unused_paths(
     if configured is not None:
         parser["hybrid"]["Precision"] = configured
     parser["hybrid"]["ScienceHOPSFPath"] = "missing-science.pkl"
-    parser["hybrid"]["OutputPath"] = "unused/result.h5"
     with physical_ini.open("w") as stream:
         parser.write(stream)
     model = load_ho_psf_driven_model(physical_ini, dtype=override)
@@ -970,7 +970,6 @@ def test_model_only_loader_precision_and_unused_paths(
     assert model.configuration.dtype == model.dtype
     assert model._ngs_psfs.dtype == np.dtype(np.float64)
     assert HoPsfDrivenModel(model.configuration).dtype == model.dtype
-    assert not (physical_ini.parent / "unused").exists()
 
 
 @pytest.mark.parametrize(

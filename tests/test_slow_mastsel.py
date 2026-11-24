@@ -83,8 +83,11 @@ def test_real_mastsel_engine_matches_retained_hybrid_golden(tmp_path: Path) -> N
     )
     configuration_path = tmp_path / "hybrid.ini"
     configuration_path.write_text(_reference_ini(), encoding="utf-8")
-    result = run_configuration("mastsel", configuration_path, dtype=np.float64)
-    persisted = load_result(tmp_path / "results" / "hybrid.h5")
+    result_path = tmp_path / "results" / "hybrid.h5"
+    result = run_configuration(
+        "mastsel", configuration_path, output=result_path, dtype=np.float64, diagnostics="debug"
+    )
+    persisted = load_result(result_path)
     cli_output = tmp_path / "results" / "cli.h5"
     assert (
         cli.main(
@@ -95,6 +98,8 @@ def test_real_mastsel_engine_matches_retained_hybrid_golden(tmp_path: Path) -> N
                 str(cli_output),
                 "--precision",
                 "float64",
+                "--diagnostics",
+                "debug",
             ]
         )
         == 0
@@ -108,7 +113,7 @@ def test_real_mastsel_engine_matches_retained_hybrid_golden(tmp_path: Path) -> N
     assert result.psfs.dtype == np.float64
     assert result.diagnostics is not None
     assert not np.any(result.diagnostics.covariance.psd_clipped)
-    with h5py.File(tmp_path / "results" / "hybrid.h5") as saved:
+    with h5py.File(result_path) as saved:
         settings = saved["simulation"]
         assert settings["name"].asstr()[()] == "mastsel"
         assert settings["base_config"].asstr()[()] == configuration_path.read_text()
@@ -162,6 +167,7 @@ def test_real_mastsel_engine_matches_retained_hybrid_golden(tmp_path: Path) -> N
         ),
         science,
         lo_model=model,
+        diagnostics="debug",
     )
     np.testing.assert_allclose(
         direct_flux_result.diagnostics.mastsel.ngs_flux.value, result.diagnostics.mastsel.ngs_flux.value, rtol=1e-14
@@ -180,6 +186,7 @@ def test_real_mastsel_engine_matches_retained_hybrid_golden(tmp_path: Path) -> N
         configuration.request,
         science,
         lo_model=replace(model, ctot_correction=HybridCtotCorrection(noop)),
+        diagnostics="debug",
     )
     np.testing.assert_array_equal(no_op.diagnostics.covariance.ctot, result.diagnostics.covariance.ctot)
     np.testing.assert_array_equal(no_op.psfs, result.psfs)
@@ -265,10 +272,8 @@ def _reference_ini() -> str:
     config["hybrid"] = {
         "science_psf_file": "products/science.pkl",
         "ngs_metric_file": "products/ngs-metrics.pkl",
-        "output": "results/hybrid.h5",
         "ngs_flux_photon_per_s": "[7.744945e7, 7.744945e7, 7.744945e7]",
         "non_psd_policy": "error",
-        "diagnostics_level": "debug",
     }
     stream = StringIO()
     config.write(stream)

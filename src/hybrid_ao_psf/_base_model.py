@@ -13,7 +13,6 @@ from numpy.typing import DTypeLike
 
 from ._validation import validate_psf_dtype
 from .contracts import (
-    DiagnosticsLevel,
     HybridRequest,
     LowOrderModel,
     PsfPrediction,
@@ -81,7 +80,6 @@ class BaseModel:
         wavelength: Sequence[u.Quantity],
         zenith_angle: Sequence[u.Quantity],
         atmosphere: Sequence[AtmosphereConfig | None],
-        diagnostics_level: DiagnosticsLevel | str = DiagnosticsLevel.NONE,
     ) -> list[HybridRequest]:
         """Build one Hybrid request per observation, in input order.
 
@@ -92,7 +90,6 @@ class BaseModel:
             wavelength: Science wavelength for each observation.
             zenith_angle: Zenith angle for each observation.
             atmosphere: Optional atmosphere override for each observation.
-            diagnostics_level: Diagnostics level shared by all observations.
 
         Returns:
             Validated requests in the same order as the supplied sequences.
@@ -126,7 +123,6 @@ class BaseModel:
                     wavelength=row_wavelength,
                     zenith_angle=row_zenith_angle,
                     atmosphere=row_atmosphere,
-                    diagnostics_level=diagnostics_level,
                 )
             )
         return requests

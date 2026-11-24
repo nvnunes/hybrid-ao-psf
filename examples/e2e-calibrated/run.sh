@@ -14,4 +14,4 @@ bin=../../.conda/bin
   --ngs-metrics products/ngs-metrics.pkl --output-dir products/telemetry
 "$bin/python" calibrate.py calibrate.ini
 
-"$bin/hybrid-ao-psf" e2e-calibrated hybrid.ini --precision float64 --overwrite
+"$bin/hybrid-ao-psf" e2e-calibrated hybrid.ini --precision float64 --output results/hybrid.h5 --diagnostics debug --overwrite

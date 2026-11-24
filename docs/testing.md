@@ -112,8 +112,8 @@ read-noise rejection, fixed float64 calculation/cached state, output precision,
 prior/noise separation, actuation-gain equivalence, configured asymmetric LGS
 geometry and independent HO timing. It uses synthetic PSF files and shared
 physical INI sections, with no native runtime or fitted products. Model-only
-loader checks omit observation fields entirely, ignore unused science/output
-paths, exercise precision precedence and required-file/settings rejection, and
+loader checks omit observation fields entirely, ignore the unused science PSF
+path, exercise precision precedence and required-file/settings rejection, and
 compare both noise modes exactly with standalone-configured prediction.
 `test_ho_noise.py` checks deterministic sampling, Lyapunov consistency,
 self-contained saved numerical distributions, odd/even image rendering and

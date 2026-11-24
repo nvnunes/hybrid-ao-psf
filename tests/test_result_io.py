@@ -18,9 +18,9 @@ from hybrid_ao_psf import (
 from .test_contracts import make_result
 
 
-def save_simulation(path, request, science, *, lo_model):
+def save_simulation(path, request, science, *, lo_model, diagnostics):
     """Write the result from a publicly configured in-memory simulation."""
-    result = simulate(request, science, lo_model=lo_model)
+    result = simulate(request, science, lo_model=lo_model, diagnostics=diagnostics)
     save_result(path, result)
     return result
 

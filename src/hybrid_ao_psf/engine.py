@@ -105,6 +105,7 @@ def _simulate_mastsel(
     request: HybridRequest,
     science: PsfPrediction,
     model: MastselModel,
+    diagnostics_level: DiagnosticsLevel,
 ) -> HybridResult:
     """Evaluate the MASTSEL covariance and apply its conditioned Gaussian blur."""
     prediction = _predict_mastsel(request, model)
@@ -116,8 +117,8 @@ def _simulate_mastsel(
         angle_to_wavefront_scale=prediction.angle_to_wavefront_scale,
     )
     diagnostics = None
-    if request.diagnostics_level is not DiagnosticsLevel.NONE:
-        debug = request.diagnostics_level is DiagnosticsLevel.DEBUG
+    if diagnostics_level is not DiagnosticsLevel.NONE:
+        debug = diagnostics_level is DiagnosticsLevel.DEBUG
         diagnostics = HybridDiagnostics(
             covariance=CovarianceDiagnostics(
                 ctot=prediction.ctot,
@@ -244,6 +245,7 @@ def _simulate_calibrated(
     request: HybridRequest,
     science: PsfPrediction,
     model: E2ECalibratedModel,
+    diagnostics_level: DiagnosticsLevel,
 ) -> HybridResult:
     """Apply the validated calibrated distribution without extra conditioning."""
     prediction = model.predict(
@@ -251,15 +253,15 @@ def _simulate_calibrated(
         ngs_magnitude=request.ngs_magnitude,
         science_positions=request.science_positions,
         zenith_angle=request.zenith_angle,
-        diagnostics_level=request.diagnostics_level,
+        diagnostics_level=diagnostics_level,
     )
     distribution = prediction.displacement_distribution
     psfs = np.array(science.psfs, dtype=model.dtype, copy=True)
     _apply_displacement_mixture(psfs, distribution, science.pixel_scale, model.dtype)
     total_covariance = distribution.covariance
     diagnostics = None
-    if request.diagnostics_level is not DiagnosticsLevel.NONE:
-        debug = request.diagnostics_level is DiagnosticsLevel.DEBUG
+    if diagnostics_level is not DiagnosticsLevel.NONE:
+        debug = diagnostics_level is DiagnosticsLevel.DEBUG
         diagnostics = HybridDiagnostics(
             covariance=CovarianceDiagnostics(
                 ctot=total_covariance,
@@ -277,7 +279,7 @@ def _simulate_calibrated(
     )
 
 
-def _simulate_ho_psf_driven(request, science, model):
+def _simulate_ho_psf_driven(request, science, model, diagnostics_level):
     """Apply the calculated distribution on the supplied square science grid."""
     if science.psfs.shape[-2] != science.psfs.shape[-1]:
         raise ValueError("HO PSF-Driven requires square science PSFs")
@@ -294,7 +296,7 @@ def _simulate_ho_psf_driven(request, science, model):
         ngs_magnitude=request.ngs_magnitude,
         science_positions=request.science_positions,
         zenith_angle=request.zenith_angle,
-        diagnostics_level=request.diagnostics_level,
+        diagnostics_level=diagnostics_level,
     )
     distribution = prediction.displacement_distribution
     psfs = np.array(science.psfs, dtype=model.dtype, copy=True)
@@ -306,8 +308,8 @@ def _simulate_ho_psf_driven(request, science, model):
         )
     covariance = distribution.covariance
     diagnostics = None
-    if request.diagnostics_level is not DiagnosticsLevel.NONE:
-        debug = request.diagnostics_level is DiagnosticsLevel.DEBUG
+    if diagnostics_level is not DiagnosticsLevel.NONE:
+        debug = diagnostics_level is DiagnosticsLevel.DEBUG
         diagnostics = HybridDiagnostics(
             covariance=CovarianceDiagnostics(
                 ctot=covariance, psd_valid_mask=_displacement_psd_mask(covariance)
@@ -705,6 +707,7 @@ def simulate(
     science_psfs: PsfProvider | None = None,
     *,
     lo_model: MastselModel | E2ECalibratedModel | HoPsfDrivenModel,
+    diagnostics: DiagnosticsLevel | str = DiagnosticsLevel.NONE,
 ) -> HybridResult:
     """Run the selected low-order model and blur one field of science PSFs.
 
@@ -722,6 +725,7 @@ def simulate(
             model has no bound science source.
         lo_model: Configured MASTSEL, E2E-Calibrated or HO PSF-Driven model, including its NGS
             provider and photometry settings.
+        diagnostics: Optional data to retain. Use "none", "validation" or "debug".
 
     Returns:
         Field positions, final science PSFs, jitter and requested diagnostics.
@@ -731,14 +735,15 @@ def simulate(
         ValueError: If inputs conflict with the selected model, are outside
             provider support or produce invalid scientific results.
     """
+    diagnostics_level = DiagnosticsLevel(diagnostics)
     _validate_simulation_inputs(request, lo_model)
     request = _prepare_observation(request, lo_model)
     science = lo_model._evaluate_science_psfs(request, science_psfs)
     if isinstance(lo_model, MastselModel):
-        return _simulate_mastsel(request, science, lo_model)
+        return _simulate_mastsel(request, science, lo_model, diagnostics_level)
     if isinstance(lo_model, HoPsfDrivenModel):
-        return _simulate_ho_psf_driven(request, science, lo_model)
-    return _simulate_calibrated(request, science, lo_model)
+        return _simulate_ho_psf_driven(request, science, lo_model, diagnostics_level)
+    return _simulate_calibrated(request, science, lo_model, diagnostics_level)
 
 
 __all__ = [

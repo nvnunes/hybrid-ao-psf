@@ -456,7 +456,7 @@ def _load_calibrated_products(config, dtype, science_psfs, atmosphere) -> E2ECal
     """Construct the calibrated model from resolved paths and verify its fitted files."""
     ngs_metrics_path = config.ngs_metrics
     if ngs_metrics_path is None:
-        raise ValueError("[inputs] requires NGSMetricsPath for calibrated prediction.")
+        raise ValueError("Calibrated prediction requires NGSMetricsPath.")
     paths = {
         name: getattr(config, name + "_model")
         for name in ("covariance", "coma", "sensing", "reconstructor")

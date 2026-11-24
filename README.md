@@ -39,11 +39,11 @@ result:
 ```python
 from hybrid_ao_psf import run_configuration
 
-result = run_configuration("mastsel", "path/to/simulation.ini")
+result = run_configuration("mastsel", "path/to/simulation.ini", output="results/hybrid.h5")
 print(result.psfs.shape)
 ```
 
-The configured HDF5 result is written at the same time. For callers that
+The call also writes the result to HDF5. For callers that
 already manage loaded interpolation providers, `simulate()` is the lower-level
 stateless operation. See
 [Calibrated prediction](docs/e2e-model.md) for the calibrated model and
@@ -65,19 +65,29 @@ strict mode, and builds the package.
 ## Standalone Examples
 
 Generate synthetic J-, H-, and K-band science PSFs and single-wavelength
-NGS PSFs, then run the E2E-Calibrated example from the repository root.
+NGS PSFs from the repository root. The HO PSF-Driven and E2E-Calibrated
+examples use the same PSFs and three-NGS K-band observation.
 
 ```bash
 ./.conda/bin/python examples/interpolation/generate_synthetic_ho_psfs.py \
   --output-dir examples/interpolation/samples
+./examples/ho-psf-driven/run.sh
 ./examples/e2e-calibrated/run.sh
 ```
 
-The runner builds the PSF interpolators, generates synthetic telemetry, and
+The HO PSF-Driven runner builds the science and NGS image interpolators and
+predicts with Gaussian noise blur. Set `NoiseModel = numerical` in
+`examples/ho-psf-driven/hybrid.ini` to use numerical noise blur. See
+[HO PSF-Driven configuration](docs/configuration.md#ho-psf-driven-configuration)
+for the physical inputs.
+
+The E2E-Calibrated runner builds the PSF interpolators, generates synthetic telemetry, and
 fits all four calibration models before predicting the Hybrid PSFs. See the
 [calibrated example](docs/configuration.md#executable-e2e-calibrated-example)
 for the individual steps and [E2E Calibration](docs/calibration.md) for the
 inputs supplied by a physical system.
+
+Each runner writes `results/hybrid.h5` in its example directory.
 
 See [Configuration](docs/configuration.md#executable-sample) for the MASTSEL example
 and [Calibrated Low-Order Prediction](docs/e2e-model.md) for the Python entry

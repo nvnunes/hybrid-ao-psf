@@ -6,7 +6,7 @@ import argparse
 from collections.abc import Sequence
 from pathlib import Path
 
-from .contracts import LowOrderModel
+from .contracts import DiagnosticsLevel, LowOrderModel
 from .standalone import run_configuration
 
 
@@ -25,7 +25,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--output",
         type=Path,
-        help="override the configured result path (relative paths use the working directory)",
+        required=True,
+        help="HDF5 result path (relative to the working directory)",
     )
     parser.add_argument(
         "--overwrite",
@@ -37,6 +38,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         choices=("float32", "float64"),
         help="prediction precision (default: float32)",
     )
+    parser.add_argument(
+        "--diagnostics",
+        choices=[level.value for level in DiagnosticsLevel],
+        default=DiagnosticsLevel.NONE.value,
+        help="optional diagnostics to save (default: none)",
+    )
     arguments = parser.parse_args(argv)
     try:
         run_configuration(
@@ -45,6 +52,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             output=arguments.output,
             overwrite=arguments.overwrite,
             dtype=arguments.precision,
+            diagnostics=arguments.diagnostics,
         )
     except (OSError, TypeError, ValueError, RuntimeError) as exc:
         parser.exit(1, f"hybrid-ao-psf: {type(exc).__name__}: {exc}\n")

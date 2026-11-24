@@ -42,7 +42,9 @@ def test_complete_blur_statistics_and_result_keep_selected_values(
         )
     )
     path = tmp_path / "result.h5"
-    result = save_simulation(path, request, science, lo_model=_model(ngs, dtype=dtype))
+    result = save_simulation(
+        path, request, science, lo_model=_model(ngs, dtype=dtype), diagnostics="debug"
+    )
     # Independent NumPy double FFT reference, with explicitly rounded inputs
     # in float32 mode; no engine OTF or padding helpers are used here.
     cov = (

@@ -66,14 +66,13 @@ class Science:
         )
 
 
-def request(record, indices, diagnostics="debug"):
+def request(record, indices):
     return HybridRequest(
         science_positions=record.positions[[4, 5]],
         ngs_positions=record.positions[indices],
         ngs_magnitude=np.full(len(indices), 9) * u.mag,
         wavelength=1.65 * u.um,
         zenith_angle=20 * u.deg,
-        diagnostics_level=diagnostics,
     )
 
 
@@ -124,7 +123,13 @@ def test_calibrated_engine_matches_independent_mixture_and_roundtrip(
 
     monkeypatch.setattr("hybrid_ao_psf.engine._open_mastsel", forbidden)
     path = tmp_path / "result.h5"
-    result = save_simulation(path, request(record, indices), source, lo_model=model.prepare(dtype=dtype))
+    result = save_simulation(
+        path,
+        request(record, indices),
+        source,
+        lo_model=model.prepare(dtype=dtype),
+        diagnostics="debug",
+    )
     prediction = result.diagnostics.e2e_calibrated
     np.testing.assert_array_equal(
         prediction.displacement_distribution.covariance,
@@ -185,8 +190,9 @@ def test_e2e_validation_reports_covariance_and_psd_without_debug(synthetic, tmp_
     model, record = synthetic
     path = tmp_path / "validation.h5"
     save_simulation(
-        path, request(record, [0], diagnostics="validation"),
+        path, request(record, [0]),
         Science(np.float64), lo_model=model,
+        diagnostics="validation",
     )
     with h5py.File(path) as root:
         assert set(root["diagnostics"]) == {"covariance"}
@@ -225,7 +231,13 @@ def test_model_selection_is_explicit(synthetic):
 def test_result_rejects_corrupted_calibrated_state(synthetic, tmp_path, corrupt):
     model, record = synthetic
     path = tmp_path / "result.h5"
-    save_simulation(path, request(record, [0]), Science(np.float64), lo_model=model)
+    save_simulation(
+        path,
+        request(record, [0]),
+        Science(np.float64),
+        lo_model=model,
+        diagnostics="debug",
+    )
     with h5py.File(path, "r+") as root:
         state = root["diagnostics/e2e_calibrated"]
         if corrupt == "weights":
@@ -275,7 +287,13 @@ def test_result_rejects_inconsistent_scientific_diagnostics(
 ):
     model, record = synthetic
     path = tmp_path / "diagnostics.h5"
-    save_simulation(path, request(record, [0, 8]), Science(dtype), lo_model=model.prepare(dtype=dtype))
+    save_simulation(
+        path,
+        request(record, [0, 8]),
+        Science(dtype),
+        lo_model=model.prepare(dtype=dtype),
+        diagnostics="debug",
+    )
     with h5py.File(path, "r+") as root:
         state = root["diagnostics/e2e_calibrated"]
         if corrupt in ("feedback_matrix", "interpolation_feedback_projectors"):
@@ -297,7 +315,13 @@ def test_result_rejects_inconsistent_scientific_diagnostics(
 def test_result_rejects_saved_calibrated_clipping(synthetic, tmp_path):
     path = tmp_path / "result.h5"
     model, record = synthetic
-    save_simulation(path, request(record, [0]), Science(np.float64), lo_model=model)
+    save_simulation(
+        path,
+        request(record, [0]),
+        Science(np.float64),
+        lo_model=model,
+        diagnostics="debug",
+    )
     with h5py.File(path, "r+") as root:
         root["diagnostics/covariance"].create_dataset("psd_clipped", data=[True, True])
         specs = root["simulation/diagnostic_fields/covariance"].create_group("psd_clipped")
@@ -312,7 +336,13 @@ def test_result_rejects_saved_calibrated_clipping(synthetic, tmp_path):
 def test_result_rejects_nonprojectors_at_repeated_strengths(synthetic, tmp_path, dtype):
     model, record = synthetic
     path = tmp_path / "nonprojectors.h5"
-    result = save_simulation(path, request(record, [0]), Science(dtype), lo_model=model.prepare(dtype=dtype))
+    result = save_simulation(
+        path,
+        request(record, [0]),
+        Science(dtype),
+        lo_model=model.prepare(dtype=dtype),
+        diagnostics="debug",
+    )
     eigenvalues = result.diagnostics.e2e_calibrated.diagnostics.control.scalar_feedback.strengths
     np.testing.assert_array_equal(eigenvalues, np.repeat(eigenvalues[0], 2))
     with h5py.File(path, "r+") as root:
@@ -360,14 +390,42 @@ def configured(synthetic, tmp_path):
         "SensingModelPath = sensing/model.json\n"
         "ReconstructorModelPath = reconstructor/model.json\n"
         "SciencePSFPath = science.pkl\nNGSMetricsPath = metrics.pkl\n"
-        "[outputs]\nOutputPath = result.h5\n"
         "[native]\nsource = unavailable\n"
         "[telescope]\nZenithAngle = 20\n"
-        "[sources_science]\nWavelength = [1.65e-6]\n"
-        "[hybrid]\nScienceX = [0,0]\nScienceY = [0,1]\n"
-        "NGSX = [-1,1]\nNGSY = [-1,1]\nNGSMagnitude = [9,9]\n"
+        "[sources_science]\nWavelength = [1.65e-6]\nZenith = [0,1]\nAzimuth = [0,90]\n"
+        "[sources_LO]\nZenith = [1.4142135623730951,1.4142135623730951]\nAzimuth = [225,45]\n"
+        "Magnitude = [9,9]\n[hybrid]\n"
     )
     return ini
+
+
+def test_e2e_prediction_uses_shared_science_library(configured):
+    original = load_configuration("e2e-calibrated", configured)
+    settings, paths_and_observation = configured.read_text().split("[inputs]\n")
+    paths, observation = paths_and_observation.split("[native]\n")
+    observation = "[native]\n" + observation
+    shared_paths = paths.replace("SciencePSFPath", "ScienceHOPSFPath")
+    observation = observation.replace("[sources_LO]\n", "[sources_LO]\nMagnitudeZeropoint = 1e10\n")
+    configured.write_text(settings + observation.replace(
+        "[hybrid]\n",
+        "[hybrid]\n" + shared_paths + "NGSHOPSFPath = ngs.pkl\nLOActuationGain = 1.2\n",
+    ))
+
+    batch = load_model_configuration("e2e-calibrated", configured)
+    standalone = load_configuration("e2e-calibrated", configured)
+    assert batch.science_psf_file == standalone.science_psf_file == original.science_psf_file
+    assert batch.calibrated_inputs.science_psf == batch.science_psf_file
+    actual = simulate_configuration(standalone)
+    expected = simulate_configuration(original)
+    np.testing.assert_array_equal(actual.psfs, expected.psfs)
+    np.testing.assert_array_equal(actual.jitter, expected.jitter)
+
+
+def test_e2e_prediction_rejects_mixed_path_sections(configured):
+    with configured.open("a") as stream:
+        stream.write("ScienceHOPSFPath = different.pkl\n")
+    with pytest.raises(ValueError, match="one section for E2E prediction paths"):
+        load_model_configuration("e2e-calibrated", configured)
 
 
 def test_e2e_configuration_rejects_divergent_metric_paths(configured):
@@ -418,7 +476,7 @@ def test_saved_configuration_builds_calibrated_model_after_original_ini_is_remov
     source = read_ini_source(configured)
     configured.unlink()
     batch = load_model_configuration("e2e-calibrated", source)
-    assert batch.request is None and batch.output is None
+    assert batch.request is None
     actual = simulate(standalone.request, lo_model=load_model(batch))
     np.testing.assert_array_equal(actual.psfs, expected.psfs)
     np.testing.assert_array_equal(actual.jitter, expected.jitter)
@@ -464,18 +522,21 @@ def test_standalone_and_cli_are_native_free_and_analysis_is_self_contained(
 ):
     config = load_configuration("e2e-calibrated", configured)
     assert config.dtype == np.float32 and config.mastsel_ini is None
-    np.testing.assert_array_equal(
-        config.request.science_positions.to_value(u.arcsec), [[0, 0], [0, 1]]
+    np.testing.assert_allclose(
+        config.request.science_positions.to_value(u.arcsec), [[0, 0], [0, 1]], atol=1e-14
     )
-    np.testing.assert_array_equal(
-        config.request.ngs_positions.to_value(u.arcsec), [[-1, -1], [1, 1]]
+    np.testing.assert_allclose(
+        config.request.ngs_positions.to_value(u.arcsec), [[-1, -1], [1, 1]], atol=1e-14
     )
     assert load_configuration("e2e-calibrated", configured, dtype=np.float64).dtype == np.float64
-    memory_result = simulate_configuration(config)
-    assert not config.output.exists()
-    direct = run_configuration("e2e-calibrated", configured)
+    memory_result = simulate_configuration(config, diagnostics="validation")
+    result_path = tmp_path / "standalone.h5"
+    assert not result_path.exists()
+    direct = run_configuration("e2e-calibrated", configured, output=result_path)
     np.testing.assert_array_equal(memory_result.psfs, direct.psfs)
-    saved = load_result(config.output)
+    assert memory_result.diagnostics is not None
+    assert memory_result.diagnostics.psfs_ho is None
+    saved = load_result(result_path)
     np.testing.assert_array_equal(direct.jitter, saved.jitter)
     expected_files = {
         "science_ho_psf_interpolator_path": str(tmp_path / "science.pkl"),
@@ -485,9 +546,10 @@ def test_standalone_and_cli_are_native_free_and_analysis_is_self_contained(
             for family in ("covariance", "coma", "sensing", "reconstructor")
         },
     }
-    with h5py.File(config.output) as output:
+    with h5py.File(result_path) as output:
         assert output["simulation/name"].asstr()[()] == "e2e-calibrated"
         assert output["simulation/base_config"].asstr()[()] == configured.read_text()
+        assert output["simulation/diagnostics_level"].asstr()[()] == "none"
         assert "diagnostics" not in output
         assert {
             key: output["simulation"][key].asstr()[()] for key in expected_files
@@ -506,24 +568,40 @@ def guarded(name, globals=None, locals=None, fromlist=(), level=0):
     return original(name, globals, locals, fromlist, level)
 builtins.__import__=guarded
 from hybrid_ao_psf.cli import main
-main(['e2e-calibrated',sys.argv[1],'--output',sys.argv[2]])
+main(['e2e-calibrated',sys.argv[1],'--output',sys.argv[2],'--diagnostics','debug'])
 """
+    run_directory = tmp_path / "run"
+    run_directory.mkdir()
+    cli_result_path = run_directory / "cli.h5"
     subprocess.run(
-        [sys.executable, "-c", code, str(configured), str(tmp_path / "cli.h5")],
+        [sys.executable, "-c", code, str(configured), cli_result_path.name],
+        cwd=run_directory,
         check=True,
         capture_output=True,
         text=True,
     )
-    loaded = load_result(tmp_path / "cli.h5")
+    loaded = load_result(cli_result_path)
+    assert loaded.diagnostics.psfs_ho is not None
+    with h5py.File(cli_result_path) as output:
+        assert output["simulation/diagnostics_level"].asstr()[()] == "debug"
     np.testing.assert_array_equal(direct.psfs, loaded.psfs)
     for path in tmp_path.rglob("model.json"):
         path.unlink()
     (tmp_path / "science.pkl").unlink()
     (tmp_path / "metrics.pkl").unlink()
     np.testing.assert_array_equal(
-        load_result(tmp_path / "cli.h5").psfs,
+        load_result(cli_result_path).psfs,
         loaded.psfs,
     )
+
+
+def test_cli_requires_explicit_output(configured, capsys):
+    from hybrid_ao_psf.cli import main
+
+    with pytest.raises(SystemExit) as raised:
+        main(["e2e-calibrated", str(configured)])
+    assert raised.value.code == 2
+    assert "--output" in capsys.readouterr().err
 
 
 def test_distribution_owns_values_and_units():
@@ -561,7 +639,12 @@ def test_e2e_prediction_requires_its_input_paths(configured, key):
 
 def test_engine_result_owned_backing_and_unit_metadata(synthetic):
     model, record = synthetic
-    result = simulate(request(record, [0]), Science(np.float64), lo_model=model)
+    result = simulate(
+        request(record, [0]),
+        Science(np.float64),
+        lo_model=model,
+        diagnostics="debug",
+    )
     for owner, name in (
         (result, "psfs"),
         (result.diagnostics.covariance, "ctot"),

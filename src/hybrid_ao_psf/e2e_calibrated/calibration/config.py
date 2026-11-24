@@ -293,6 +293,13 @@ def _ini_key(name: str) -> str:
     )
 
 
+_MODEL_PATHS = {f"{_ini_key(name)}Path": name for name in _MODEL_KEYS}
+_PREDICTION_PATHS = _MODEL_PATHS | {
+    "ScienceHOPSFPath": "science_psf",
+    "NGSMetricsPath": "ngs_metrics",
+}
+
+
 def _read_path_section(
     parser: ConfigParser,
     source: Path,
@@ -301,12 +308,13 @@ def _read_path_section(
     *,
     required: tuple[str, ...] = (),
     additional: tuple[str, ...] = (),
+    check_unknown: bool = True,
 ) -> dict[str, Path]:
     """Validate one path section and resolve its shared configuration fields."""
     paths = parser[section] if parser.has_section(section) else {}
     if missing := set(required) - paths.keys():
         raise ValueError(f"[{section}] requires paths: {', '.join(sorted(missing))}")
-    if unknown := paths.keys() - fields.keys() - set(additional):
+    if check_unknown and (unknown := paths.keys() - fields.keys() - set(additional)):
         raise ValueError(f"Unknown keys in [{section}]: {sorted(unknown)}")
     return {
         name: resolve_ini_path(
@@ -315,6 +323,22 @@ def _read_path_section(
         for key, name in fields.items()
         if key in paths
     }
+
+
+def _read_prediction_paths(parser: ConfigParser, source: Path) -> dict[str, Path]:
+    """Read shared prediction keys or the historical standalone input section."""
+    if parser.has_section("inputs"):
+        if parser.has_section("hybrid") and parser["hybrid"].keys() & _PREDICTION_PATHS.keys():
+            raise ValueError("Use one section for E2E prediction paths: [hybrid] or [inputs].")
+        return _read_path_section(
+            parser, source, "inputs",
+            _MODEL_PATHS | {"SciencePSFPath": "science_psf", "NGSMetricsPath": "ngs_metrics"},
+            required=tuple(_MODEL_PATHS),
+        )
+    return _read_path_section(
+        parser, source, "hybrid", _PREDICTION_PATHS,
+        required=tuple(_MODEL_PATHS), check_unknown=False,
+    )
 
 
 def load_e2e_calibration_configuration(path: str | Path) -> E2ECalibrationConfiguration:
@@ -378,22 +402,11 @@ def _read_e2e_calibration_configuration(
         if not prediction:
             values["dtype"] = validate_psf_dtype(parser["e2e"].get("precision", "float32"))
     else:
-        model_paths = {f"{_ini_key(name)}Path": name for name in _MODEL_KEYS}
         if prediction:
-            values = _read_path_section(
-                parser,
-                source,
-                "inputs",
-                model_paths
-                | {"SciencePSFPath": "science_psf", "NGSMetricsPath": "ngs_metrics"},
-                required=tuple(model_paths),
-            )
-            _read_path_section(
-                parser, source, "outputs", {}, additional=("OutputPath",)
-            )
+            values = _read_prediction_paths(parser, source)
         else:
             values = _read_path_section(
-                parser, source, "outputs", model_paths, required=tuple(model_paths)
+                parser, source, "outputs", _MODEL_PATHS, required=tuple(_MODEL_PATHS)
             )
             inputs = _read_path_section(
                 parser,

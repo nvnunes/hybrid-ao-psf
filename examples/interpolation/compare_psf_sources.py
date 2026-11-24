@@ -10,7 +10,6 @@ import numpy as np
 from psf_fits import read_psf_samples
 
 from hybrid_ao_psf import (
-    DiagnosticsLevel,
     MastselModel,
     PsfFileProvider,
     load_configuration,
@@ -36,7 +35,6 @@ def main(
         configuration.request,
         science_positions=np.column_stack((samples.x[indices], samples.y[indices])),
         wavelength=samples.wavelength,
-        diagnostics_level=DiagnosticsLevel.DEBUG,
         zenith_angle=samples.zenith_angle,
     )
     saved_psfs = PsfFileProvider(files=files, reader=read_psf_samples)
@@ -63,9 +61,9 @@ def main(
         saved.metadata.tel_pupil, interpolated.metadata.tel_pupil
     )
 
-    file_result = simulate(request, science_psfs=saved_psfs, lo_model=model)
+    file_result = simulate(request, science_psfs=saved_psfs, lo_model=model, diagnostics="debug")
     interpolated_result = simulate(
-        request, science_psfs=interpolated_psfs, lo_model=model
+        request, science_psfs=interpolated_psfs, lo_model=model, diagnostics="debug"
     )
     np.testing.assert_array_equal(file_result.psfs, interpolated_result.psfs)
     np.testing.assert_array_equal(

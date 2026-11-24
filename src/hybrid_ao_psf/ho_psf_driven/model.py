@@ -151,7 +151,7 @@ def _validate_configuration(configuration):
     if configuration.ngs_psf_file is None:
         raise ValueError("HO PSF-Driven requires NGSHOPSFPath")
     if configuration.ngs_magnitude_zeropoint is None:
-        raise ValueError("HO PSF-Driven requires NGSMagZeropoint")
+        raise ValueError("HO PSF-Driven requires a magnitude zeropoint")
     if configuration.noise_model not in ("gaussian", "numerical"):
         raise ValueError("noise_model must be gaussian or numerical")
     if (
@@ -315,7 +315,6 @@ class HoPsfDrivenModel(BaseModel):
         wavelength: Sequence[u.Quantity],
         zenith_angle: Sequence[u.Quantity],
         atmosphere: Sequence[AtmosphereConfig | None],
-        diagnostics_level: DiagnosticsLevel | str = DiagnosticsLevel.NONE,
     ) -> list[HybridRequest]:
         """Build requests in observation order and prepare reusable physical state.
 
@@ -330,7 +329,6 @@ class HoPsfDrivenModel(BaseModel):
             wavelength=wavelength,
             zenith_angle=zenith_angle,
             atmosphere=atmosphere,
-            diagnostics_level=diagnostics_level,
         )
 
         zenith_degrees = (
@@ -639,7 +637,8 @@ def load_ho_psf_driven_model(
 
     Args:
         science_psfs: Optional science image provider to bind for simulation.
-        path: INI with the physical system, NGSHOPSFPath and NGSMagZeropoint.
+        path: INI with the physical system, NGSHOPSFPath and
+            [sources_LO] MagnitudeZeropoint.
             Observation coordinates, magnitudes, science wavelength, science
             PSF file and output destination are not required or loaded.
         dtype: Output precision, float32 by default or float64. Physical

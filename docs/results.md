@@ -36,8 +36,7 @@ model paths.
 
 INI runs record zenith angle and `ngs_r`, `ngs_theta`, and `ngs_magnitude`
 under `/options`. The zeropoint used for MASTSEL magnitudes is recorded
-as `/setup/ngs_magnitude_zeropoint`. A supplied magnitude convention is
-recorded as `/simulation/ngs_mag_standard`.
+as `/setup/ngs_magnitude_zeropoint`.
 
 ## Diagnostics
 

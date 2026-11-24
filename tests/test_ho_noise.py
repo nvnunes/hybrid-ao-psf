@@ -46,7 +46,7 @@ def test_numerical_noise_is_repeatable_and_saved_without_inputs(
         ngs_magnitude=config.request.ngs_magnitude[indices],
     )
     model = HoPsfDrivenModel(config, dtype=dtype)
-    result = simulate(request, provider, lo_model=model)
+    result = simulate(request, provider, lo_model=model, diagnostics="debug")
     prediction = result.diagnostics.ho_psf_driven
     distribution = prediction.displacement_distribution
     assert isinstance(distribution, NumericalLowOrderDistribution)

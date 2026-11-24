@@ -19,7 +19,12 @@ from hybrid_ao_psf import (
 
 
 def main(
-    science_dir: Path, ngs_dir: Path, output_dir: Path, *, build_ngs_psf: bool = True
+    science_dir: Path,
+    ngs_dir: Path,
+    output_dir: Path,
+    *,
+    build_ngs_psf: bool = True,
+    build_ngs_metrics: bool = True,
 ) -> None:
     """Read both PSF libraries and save the interpolators used by Hybrid."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -34,10 +39,11 @@ def main(
     if np.any(ngs_samples.wavelength != ngs_samples.wavelength[0]):
         raise ValueError(f"{ngs_dir}: NGS cubes must share one sensing wavelength.")
 
-    ngs_metric_interpolator = build_psf_metric_interpolator_from_psfs(ngs_samples)
-    save_psf_metric_interpolator(
-        ngs_metric_interpolator, output_dir / "ngs-metrics.pkl", overwrite=True
-    )
+    if build_ngs_metrics:
+        ngs_metric_interpolator = build_psf_metric_interpolator_from_psfs(ngs_samples)
+        save_psf_metric_interpolator(
+            ngs_metric_interpolator, output_dir / "ngs-metrics.pkl", overwrite=True
+        )
 
     if build_ngs_psf:
         ngs_psf_interpolator = build_psf_interpolator(ngs_samples)
@@ -78,7 +84,6 @@ def _read_psf_library(directory: Path) -> PsfSamples:
     )
 
 
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -94,10 +99,14 @@ if __name__ == "__main__":
     parser.add_argument(
         "--skip-ngs-psf", action="store_true", help="Skip the NGS image interpolator."
     )
+    parser.add_argument(
+        "--skip-ngs-metrics", action="store_true", help="Skip the NGS metric interpolator."
+    )
     args = parser.parse_args()
     main(
         args.science_psfs,
         args.ngs_psfs,
         args.output_dir,
         build_ngs_psf=not args.skip_ngs_psf,
+        build_ngs_metrics=not args.skip_ngs_metrics,
     )

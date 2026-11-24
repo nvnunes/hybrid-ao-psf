@@ -4,7 +4,7 @@ This guide defines the supported public Python surface of Hybrid AO PSF.
 
 ## Requests And Providers
 
-`HybridRequest` describes the observation and requested diagnostics. Its
+`HybridRequest` describes the observation. Its
 keyword-only inputs use Astropy quantities. Supply `science_positions` and
 `ngs_positions` as angular arrays of shape `(N, 2)`, with an `(x, y)` pair per
 row. Supply the WFS-effective photon rate as `ngs_flux` in `photon / s`, or
@@ -76,7 +76,7 @@ solution and intermediate covariance terms. See [Calibrated LO prediction](e2e-m
 ## HO PSF-Driven Model
 
 `load_ho_psf_driven_model(path, dtype=...)` loads the physical model settings
-and NGS HO images without requiring an observation or science/output paths.
+and NGS HO images without requiring an observation or a science PSF path.
 `HoPsfDrivenModel(configuration, dtype=...)` constructs the same model from an
 existing `HybridConfiguration`. Its `predict()` returns a `HoPsfDrivenPrediction`
 with `displacement_distribution`: a Gaussian `LowOrderDistribution` by default,
@@ -192,9 +192,8 @@ application crops and clips numerical negatives without renormalizing flux.
 ## Configuration
 
 `load_configuration(lo_model, ini)` reads one model-specific INI and returns
-`HybridConfiguration`. It resolves paths relative to the INI. MASTSEL uses
-polar source fields. E2E uses Cartesian `[hybrid]` positions,
-`[inputs]` fitted-product and interpolator paths, and `[outputs] OutputPath`. See
+`HybridConfiguration`. It resolves model and library paths relative to the INI
+and converts the polar source positions to a Cartesian observation request. See
 [Configuration](configuration.md) for the field contract.
 
 `load_model(configuration, dtype=...)` requires a science PSF library and the
@@ -205,9 +204,8 @@ For low-order predictions alone, `load_e2e_calibrated_model()` and
 
 For batch prediction, call `load_model_configuration(lo_model, ini)`, then
 `model = load_model(configuration)`. Supply each observation to
-`simulate(request, lo_model=model)`. For MASTSEL magnitude inputs, set
-`[hybrid] ngs_magnitude_zeropoint` in the model INI.
-HO PSF-Driven uses the INI's `NGSMagZeropoint`, available on the bound model
+`simulate(request, lo_model=model)`. For MASTSEL and HO PSF-Driven, set `MagnitudeZeropoint` in `[sources_LO]`.
+HO PSF-Driven exposes this value on the bound model
 as `fixed_ngs_magnitude_zeropoint`. The source can be an INI path or an
 AO Core `IniSource` containing the stored text, its parser and the original
 path for relative references. Set the library paths in the INI. Relative paths
@@ -234,12 +232,16 @@ file and is the operation used by the CLI.
 Run one INI directly:
 
 ```bash
-hybrid-ao-psf mastsel path/to/simulation.ini
+hybrid-ao-psf mastsel path/to/simulation.ini --output results/hybrid.h5
 ```
 
-A relative result path in the INI resolves against the INI directory.
-`--output` overrides that path and resolves relative to the working directory.
+Supply the required HDF5 destination with `--output` on the CLI or
+`output=` in `run_configuration()`. Relative destinations resolve against the
+working directory.
 Pass `--overwrite` to replace an existing result.
+Use `--diagnostics debug` to include intermediate data. For Python calls, pass
+`diagnostics="debug"` to `simulate()`, `simulate_configuration()` or
+`run_configuration()`. The default is `none`.
 The command calls `run_configuration()`, which captures the extra file
 fields during the same calculation that produces the in-memory result.
 

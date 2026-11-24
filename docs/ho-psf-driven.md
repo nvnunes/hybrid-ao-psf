@@ -26,7 +26,7 @@ PSFs, pass a `HybridRequest` to `simulate()` with a science provider. The
 loader accepts `dtype` for output precision and defaults to float32.
 
 For a complete standalone observation, load the same model settings with its
-request and science/output paths:
+request and science PSF library:
 
 ```python
 from hybrid_ao_psf import load_configuration, load_model, simulate

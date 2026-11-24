@@ -8,7 +8,6 @@ from astropy import units as u
 
 from hybrid_ao_psf import (
     CovarianceDiagnostics,
-    DiagnosticsLevel,
     HybridCtotCorrection,
     HybridDiagnostics,
     HybridMastselStatistics,
@@ -106,13 +105,11 @@ def test_request_normalizes_units_and_owns_readonly_arrays() -> None:
         ngs_flux=np.array([1000.0]) * u.photon / u.s,
         wavelength=1.65 * u.um,
         zenith_angle=30.0 * u.deg,
-        diagnostics_level="none",
     )
     science_positions[0, 0] = 99.0 * u.mas
 
     np.testing.assert_array_equal(request.science_positions.to_value(u.arcsec), [[0, 0], [1, -1]])
     assert not request.science_positions.value.flags.writeable
-    assert request.diagnostics_level is DiagnosticsLevel.NONE
     with pytest.raises(ValueError):
         request.science_positions.value[0, 0] = 2.0
     with pytest.raises(FrozenInstanceError):
@@ -226,19 +223,6 @@ def test_result_validates_diagnostic_shape() -> None:
 def test_mastsel_diagnostics_require_a_scalar_frame_rate() -> None:
     with pytest.raises(ValueError, match="frame_rate.*0D"):
         replace(make_result().diagnostics.mastsel, frame_rate=[500.0, 500.0] * u.Hz)
-
-
-def test_request_accepts_validation_diagnostics_level() -> None:
-    request = HybridRequest(
-        science_positions=[[0.0, 0.0]] * u.arcsec,
-        ngs_positions=[[1.0, 1.0]] * u.arcsec,
-        ngs_flux=np.array([1000.0]) * u.photon / u.s,
-        wavelength=1.65 * u.um,
-        zenith_angle=30.0 * u.deg,
-        diagnostics_level="validation",
-    )
-
-    assert request.diagnostics_level is DiagnosticsLevel.VALIDATION
 
 
 def test_diagnostics_exposes_psd_summary_properties() -> None:

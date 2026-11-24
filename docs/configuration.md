@@ -1,6 +1,6 @@
 # Configuration
 
-Run `hybrid-ao-psf <model> <ini>` with `mastsel`, `e2e-calibrated` or
+Run `hybrid-ao-psf <model> <ini> --output <hdf5>` with `mastsel`, `e2e-calibrated` or
 `ho-psf-driven`. The INI provides the settings for that model and observation.
 Hybrid library paths resolve relative to the INI.
 The loader assembles each model's INI coordinates into Cartesian `(x, y)` rows
@@ -14,10 +14,16 @@ selection to the model. Loaded providers use the model dtype and preserve their
 saved producer precision. Use [calibration settings](calibration.md#numerical-precision)
 to choose the precision of a calibration run.
 
+## Diagnostics
+
+Use `--diagnostics validation` to save covariance and PSD checks or
+`--diagnostics debug` to include intermediate data. The default is `none`.
+See [Engine diagnostics](engine.md#diagnostics) for the available fields.
+
 ## MASTSEL Configuration
 
 Existing MASTSEL sections retain their familiar names and fields. The separate `[hybrid]` section owns
-file selection, standalone output, resolved high-order inputs, and engine
+file selection, resolved high-order inputs, and engine
 policy.
 
 ### Hybrid Section
@@ -28,24 +34,19 @@ The `[hybrid]` section requires:
 | --- | --- |
 | `science_psf_file` | Loaded science-HO-PSF file path |
 | `ngs_metric_file` | Loaded NGS-HO-metric file path |
-| `output` | Standalone HDF5 result path |
-| `ngs_magnitude` | One magnitude per active NGS |
-| `ngs_magnitude_zeropoint` | Pre-aperture zero-magnitude flux in photons per square metre per second |
 
-File and output paths are resolved relative to the INI file. The file
-paths must exist when the configuration is loaded; the output and its parent
-directory may be created later.
+Input paths resolve relative to the INI file and must exist when the
+configuration is loaded.
 
-Set `ngs_mag_standard` when the magnitudes have a known photometric convention.
+In `[sources_LO]`, supply one `Magnitude` per NGS and a `MagnitudeZeropoint`
+in photons per square metre per second before the aperture.
 Hybrid converts magnitudes to effective WFS photon rates using the MASTSEL
 telescope diameter and lenslet count. A legacy INI with `ngs_flux_photon_per_s`
 supplies effective rates directly. The INI loader converts them to equivalent
 magnitudes using the reference zeropoint of `1e10 photon / (m2 s)`.
 
 `non_psd_policy` is optional and defaults to `error`. The other accepted value
-is `clip`. `diagnostics_level` is optional and defaults to `none`. The
-`validation` level retains lightweight PSD validity and angular-Ctot summary
-facts. The `debug` level retains those facts plus the pre-blur PSF cube.
+is `clip`.
 
 The loaded science-PSF file owns the PSF pixel scale. Hybrid AO PSF uses
 that scale for Ctot blur and preserves it in the result metadata; it does not
@@ -88,6 +89,8 @@ Azimuth = [0.0]
 Wavelength = [710e-9]
 Zenith = [30.0, 30.0, 30.0]
 Azimuth = [0.0, 120.0, 240.0]
+Magnitude = [14.0, 15.0, 16.0]
+MagnitudeZeropoint = 1e10
 
 [RTC]
 SensorFrameRate_LO = 500.0
@@ -95,11 +98,7 @@ SensorFrameRate_LO = 500.0
 [hybrid]
 science_psf_file = products/science.pkl
 ngs_metric_file = products/ngs-metrics.pkl
-output = results/hybrid.h5
-ngs_magnitude = [14.0, 15.0, 16.0]
-ngs_magnitude_zeropoint = 1e10
 non_psd_policy = error
-diagnostics_level = none
 ```
 
 This abbreviated example omits other MASTSEL sections required by real engine
@@ -127,48 +126,45 @@ The sample is also the Python-and-CLI real-MASTSEL end-to-end verification route
 ## E2E-Calibrated Configuration
 
 Use the model files written by [calibration](calibration.md#shared-configuration).
-Set the model and interpolator paths in `[inputs]` and the result path in
-`[outputs]`. Use the standard AO sections for observing conditions and
-`[hybrid]` for the Cartesian positions.
+Set the model and interpolator paths in `[hybrid]`. Specify
+science and NGS positions in `[sources_science]` and `[sources_LO]`.
 
 ```ini
-[inputs]
-SciencePSFPath = products/science.pkl
-NGSMetricsPath = products/ngs-metrics.pkl
-ReconstructorModelPath = products/reconstructor/model.json
-CovarianceModelPath = products/covariance/model.json
-ComaModelPath = products/coma/model.json
-SensingModelPath = products/sensing/model.json
-
-[outputs]
-OutputPath = results/hybrid.h5
-
 [telescope]
 ZenithAngle = 20
 
 [sources_science]
 Wavelength = [2.179e-6]
+Zenith = [0.0, 36.0, 60.0]
+Azimuth = [0.0, 0.0, 0.0]
+
+[sources_LO]
+Zenith = [30.0, 30.0, 30.0]
+Azimuth = [0.0, 120.0, 240.0]
+Magnitude = [15.0, 16.0, 17.0]
 
 [hybrid]
-ScienceX = [0.0, 12.0]
-ScienceY = [0.0, 12.0]
-NGSX = [12.0, -24.0]
-NGSY = [-24.0, 12.0]
-NGSMagnitude = [15.0, 17.0]
-DiagnosticsLevel = validation
+ScienceHOPSFPath = products/science.pkl
+NGSMetricsPath = products/ngs-metrics.pkl
+ReconstructorModelPath = products/reconstructor/model.json
+CovarianceModelPath = products/covariance/model.json
+ComaModelPath = products/coma/model.json
+SensingModelPath = products/sensing/model.json
 ```
 
-Give Cartesian coordinates in arcseconds, `Wavelength` in metres, and
-`ZenithAngle` in degrees. NGS magnitudes follow the fitted
-photometry convention. Science x/y arrays must match each other; NGS
-x/y/magnitude arrays must match each other. Science and NGS counts are independent.
-`OutputPath`, all coordinate arrays, magnitudes, wavelength and ZA are required.
-`DiagnosticsLevel` defaults to `none`. `NonPSDPolicy` defaults to `error`
+Give `Zenith` (field radius) in arcseconds, `Azimuth` and telescope
+`ZenithAngle` in degrees, and `Wavelength` in metres. AO Core converts the
+positions to Cartesian coordinates for `HybridRequest`. Each source section
+requires a `Zenith` and `Azimuth` for each position. Supply one `Magnitude` in `[sources_LO]`
+per NGS in the fitted photometry convention. The science wavelength and
+telescope zenith angle are also required.
+`NonPSDPolicy` defaults to `error`
 and does not accept `clip` on this path. MASTSEL settings, external flux and
 zeropoint inputs are not used. Unsupported `[hybrid]` fields raise.
 
-Fitted products supply their own controller and photometry settings.
-Prediction loads the four fitted models, `SciencePSFPath`, and `NGSMetricsPath`.
+A model INI shared with HO PSF-Driven uses one `ScienceHOPSFPath` for both models.
+E2E-Calibrated loads the four fitted models and `NGSMetricsPath` and uses the
+controller and photometry settings saved with its fitted models.
 The requested wavelength, ZA, directions, magnitudes and feedback strengths
 must lie within the applicable provider/product supports.
 
@@ -190,7 +186,8 @@ bin=../../.conda/bin
 "$bin/python" generate_synthetic_telemetry.py calibrate.ini \
   --ngs-metrics products/ngs-metrics.pkl --output-dir products/telemetry
 "$bin/python" calibrate.py calibrate.ini
-"$bin/hybrid-ao-psf" e2e-calibrated hybrid.ini --precision float64 --overwrite
+"$bin/hybrid-ao-psf" e2e-calibrated hybrid.ini --precision float64 \
+  --output results/hybrid.h5 --diagnostics debug --overwrite
 ```
 
 `calibrate.ini` lists the telemetry files in `[inputs]` and the four
@@ -220,30 +217,32 @@ To substitute your own captured files, follow
 
 Select `ho-psf-driven` on the command line and provide standard AO Core physical sections
 for the telescope/pupil, atmosphere, HO/LO sources, detector, RTC and fitting
-field. Put the following settings together under `[hybrid]`:
+field. Include the magnitudes and zeropoint in the LO source section.
 
 ```ini
+[sources_LO]
+Zenith = [10, 20]
+Azimuth = [0, 180]
+Wavelength = [710e-9]
+Magnitude = [12, 14]
+MagnitudeZeropoint = 1e10
+
 [hybrid]
 ScienceHOPSFPath = science.pkl
 NGSHOPSFPath = ngs.pkl
-OutputPath = result.h5
-NGSMagnitude = [12, 14]
-NGSMagZeropoint = 1e10
 NoiseModel = gaussian
-DiagnosticsLevel = debug
 ```
 
 For model-only loading, call `load_ho_psf_driven_model(path, dtype=...)`.
-The shared physical AO sections, `NGSHOPSFPath` and `NGSMagZeropoint` are
-required. Observation coordinates, magnitudes, science wavelength,
-`ScienceHOPSFPath` and `OutputPath` are not required or opened.
+The shared physical AO sections, `NGSHOPSFPath` and `MagnitudeZeropoint` are
+required. Supply observation coordinates, magnitudes, science wavelength
+and the science PSF library when rendering science PSFs.
 The other model settings and defaults below apply to both loading routes.
 
-`NGSMagZeropoint` is the zero-magnitude photon rate per square metre per second;
-AO Core applies telescope area scaling and the configured LO frame rate.
-`NGSMagStandard` optionally records the magnitude convention. All paths resolve
-relative to the INI. Shared source sections provide observation coordinates and
-wavelengths. Gaussian noise is the default.
+`MagnitudeZeropoint` is the pre-aperture zero-magnitude photon rate per square
+metre per second. AO Core applies telescope area scaling and the configured
+LO frame rate. Paths resolve relative to the INI. Shared source sections provide
+observation coordinates and wavelengths. Gaussian noise is the default.
 
 `OneNGSDisplacements` defaults to `[0, 10, 30, 50, 70]` and
 `MultiNGSDisplacements` to `[20, 40]`, in mas. Each nonzero magnitude generates

@@ -81,7 +81,7 @@ providers internally at the model precision. The combined
 configuration uses AO Core's shared physical fields. Batch callers use
 `load_model_configuration(lo_model, ini)` for model settings and provider paths.
 Standalone `load_configuration(lo_model, ini)` uses the same selection and adds the
-observation request and output path. Standalone runs write results through
+observation request. Standalone runs pass the HDF5 destination to
 `run_configuration()`.
 
 `HybridCtotCorrection` pairs a callable with optional input file paths.
@@ -207,9 +207,9 @@ and per-zenith common-HO state. AO Core supplies profile projection, spectral
 primitives, reconstruction, control and residual assembly. This path loads
 NGS image interpolation files and uses no fitted E2E products or MASTSEL.
 `load_ho_psf_driven_model()` reads model settings independently of observation
-inputs and science/output paths, following the calibrated model's loading
+inputs and the science PSF path, following the calibrated model's loading
 boundary. Its model-only configuration leaves the standalone fields absent.
-Standalone loading adds the request and science/output paths using the same
+Standalone loading adds the request and science PSF path using the same
 model-settings decoder; one `HybridConfiguration` covers both workflows.
 Physical calculation and cached state retain float64/complex128; completed
 prediction arrays convert to requested output precision. Existing calibrated/MASTSEL ownership is unchanged.

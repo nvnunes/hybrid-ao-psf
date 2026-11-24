@@ -230,7 +230,6 @@ class HybridRequest(_PhysicalRecord):
         atmosphere: Optional physical atmosphere for this MASTSEL observation.
             Supplied fields override the base INI. A supplied Fried parameter
             takes precedence over seeing.
-        diagnostics_level: Amount of optional intermediate data to retain.
     """
 
     science_positions: u.Quantity
@@ -240,7 +239,6 @@ class HybridRequest(_PhysicalRecord):
     wavelength: u.Quantity
     zenith_angle: u.Quantity
     atmosphere: AtmosphereConfig | None = None
-    diagnostics_level: DiagnosticsLevel | str = DiagnosticsLevel.NONE
 
     def __post_init__(self) -> None:
         if self.atmosphere is not None and not isinstance(self.atmosphere, AtmosphereConfig):
@@ -279,17 +277,10 @@ class HybridRequest(_PhysicalRecord):
         )
         if not 0.0 <= zenith_angle.to_value(u.deg) < 90.0:
             raise ValueError("zenith_angle must be in [0, 90) deg.")
-        try:
-            diagnostics_level = DiagnosticsLevel(self.diagnostics_level)
-        except ValueError as exc:
-            raise ValueError(
-                "diagnostics_level must be 'none', 'validation', or 'debug'."
-            ) from exc
         object.__setattr__(self, "ngs_flux", ngs_flux)
         object.__setattr__(self, "ngs_magnitude", ngs_magnitude)
         object.__setattr__(self, "wavelength", wavelength)
         object.__setattr__(self, "zenith_angle", zenith_angle)
-        object.__setattr__(self, "diagnostics_level", diagnostics_level)
 
 
 @dataclass(frozen=True)

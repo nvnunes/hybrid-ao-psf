@@ -64,8 +64,10 @@ def test_file_and_interpolator_agree_through_simulate(tmp_path, dtype):
         science_positions=[[1, 1], [0, 0]] * u.arcsec,
     )
     model = _model(metrics, dtype=dtype)
-    file_result = simulate(request, science_psfs=saved, lo_model=model)
-    interpolation_result = simulate(request, science_psfs=interpolated, lo_model=model)
+    file_result = simulate(request, science_psfs=saved, lo_model=model, diagnostics="validation")
+    interpolation_result = simulate(
+        request, science_psfs=interpolated, lo_model=model, diagnostics="validation"
+    )
     np.testing.assert_array_equal(file_result.psfs, interpolation_result.psfs)
     np.testing.assert_array_equal(
         file_result.diagnostics.covariance.ctot, interpolation_result.diagnostics.covariance.ctot

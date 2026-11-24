@@ -86,6 +86,9 @@ the `clip` policy, validates its covariance components and retains the calibrate
 
 ## Diagnostics
 
+Select a level with `simulate(request, lo_model=model, diagnostics="validation")`.
+Use `debug` for intermediate data or `none` for the standard result alone.
+
 The standard result carries positions, final science PSFs, jitter and
 physical PSF metadata. The diagnostics level controls the additional
 calculation details available on the result.

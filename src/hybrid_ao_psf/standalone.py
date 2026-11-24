@@ -10,7 +10,7 @@ from numpy.typing import DTypeLike
 from ._coordinates import _cartesian_to_polar
 from ._version import __version__
 from .config import HybridConfiguration, load_configuration
-from .contracts import HybridResult, LowOrderModel
+from .contracts import DiagnosticsLevel, HybridResult, LowOrderModel
 from .e2e_calibrated.model import E2ECalibratedModel
 from .engine import _prepare_observation, simulate
 from .ho_psf_driven.model import HoPsfDrivenModel
@@ -19,12 +19,17 @@ from .model import load_model
 from .result_io import _save_result
 
 
-def simulate_configuration(configuration: HybridConfiguration) -> HybridResult:
+def simulate_configuration(
+    configuration: HybridConfiguration,
+    *,
+    diagnostics: DiagnosticsLevel | str = DiagnosticsLevel.NONE,
+) -> HybridResult:
     """Load the configuration's fitted providers and run one simulation.
 
     Args:
         configuration: Parsed Hybrid configuration with a model-specific
             request and paths for the required trusted interpolation files.
+        diagnostics: Optional data to retain. Use "none", "validation" or "debug".
 
     Returns:
         Final science PSFs, jitter and any requested diagnostics.
@@ -41,23 +46,24 @@ def simulate_configuration(configuration: HybridConfiguration) -> HybridResult:
             "Standalone simulation requires an observation request and science PSF path; "
             "use load_configuration() for a complete standalone INI."
         )
-    return simulate(configuration.request, lo_model=load_model(configuration))
+    return simulate(
+        configuration.request, lo_model=load_model(configuration), diagnostics=diagnostics
+    )
 
 
 def _simulation_settings(
     configuration: HybridConfiguration,
     model: MastselModel | E2ECalibratedModel | HoPsfDrivenModel,
+    diagnostics: DiagnosticsLevel,
 ) -> dict[str, str]:
     """Record the selected model, original INI and resolved provider paths."""
     settings = {
         "name": configuration.lo_model.value,
         "version": __version__,
         "base_config": configuration.base_config,
-        "diagnostics_level": configuration.request.diagnostics_level.value,
+        "diagnostics_level": diagnostics.value,
         "science_ho_psf_interpolator_path": str(configuration.science_psf_file),
     }
-    if configuration.ngs_mag_standard is not None:
-        settings["ngs_mag_standard"] = configuration.ngs_mag_standard
     if isinstance(model, HoPsfDrivenModel):
         settings["ngs_ho_psf_interpolator_path"] = str(configuration.ngs_psf_file)
         settings["noise_model"] = configuration.noise_model
@@ -75,20 +81,20 @@ def run_configuration(
     lo_model: LowOrderModel | str,
     path: str | Path,
     *,
-    output: str | Path | None = None,
+    output: str | Path,
     overwrite: bool = False,
     dtype: DTypeLike | None = None,
+    diagnostics: DiagnosticsLevel | str = DiagnosticsLevel.NONE,
 ) -> HybridResult:
     """Run a single Hybrid INI and save its standalone HDF5 result.
 
     Args:
         lo_model: Low-order model to run.
         path: Hybrid INI containing the model settings and observation.
-        output: Optional destination relative to the current working
-            directory if supplied as a relative path. The default uses the
-            output path resolved from the INI.
+        output: HDF5 destination. Relative paths resolve against the working directory.
         overwrite: Whether an existing result file may be replaced.
         dtype: Optional float32 or float64 prediction precision. Defaults to float32.
+        diagnostics: Optional data to retain and save. Use "none", "validation" or "debug".
 
     Returns:
         The saved simulation result.
@@ -98,13 +104,12 @@ def run_configuration(
         FileExistsError: If the result already exists and overwrite is false.
         ValueError: If configuration or scientific inputs are invalid.
     """
+    diagnostics = DiagnosticsLevel(diagnostics)
     configuration = load_configuration(lo_model, path, dtype=dtype)
-    destination = (
-        configuration.output if output is None else Path(output).expanduser().resolve()
-    )
+    destination = Path(output).expanduser().resolve()
 
     model = load_model(configuration)
-    result = simulate(configuration.request, lo_model=model)
+    result = simulate(configuration.request, lo_model=model, diagnostics=diagnostics)
     request = _prepare_observation(configuration.request, model)
     ngs_r, ngs_theta = _cartesian_to_polar(request.ngs_positions.astype(np.float64))
     setup = {}
@@ -116,7 +121,7 @@ def run_configuration(
         destination,
         result,
         overwrite=overwrite,
-        simulation=_simulation_settings(configuration, model),
+        simulation=_simulation_settings(configuration, model, diagnostics),
         setup=setup,
         options={
             "zenith_angle": request.zenith_angle,

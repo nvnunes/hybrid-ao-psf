@@ -16,7 +16,6 @@ from ao_core.stats import PsfMetadata
 from astropy import units as u
 
 from hybrid_ao_psf import (
-    DiagnosticsLevel,
     HybridCtotCorrection,
     HybridRequest,
     MastselModel,
@@ -54,17 +53,13 @@ class _NgsProvider:
         return self.prediction
 
 
-def _request(
-    *,
-    diagnostics: DiagnosticsLevel = DiagnosticsLevel.DEBUG,
-) -> HybridRequest:
+def _request() -> HybridRequest:
     return HybridRequest(
         science_positions=[[0.0, 0.0], [1.0, 0.0]] * u.arcsec,
         ngs_positions=[[10.0, 0.0], [-5.0, 5.0 * np.sqrt(3.0)]] * u.arcsec,
         ngs_flux=np.array([1000.0, 2000.0]) * u.photon / u.s,
         wavelength=1.65 * u.um,
         zenith_angle=30.0 * u.deg,
-        diagnostics_level=diagnostics,
     )
 
 
@@ -127,9 +122,14 @@ def _providers() -> tuple[_ScienceProvider, _NgsProvider]:
 def test_science_source_belongs_to_model_or_single_observation():
     science, ngs = _providers()
     with pytest.raises(ValueError, match="Science PSFs are required"):
-        engine.simulate(_request(), lo_model=_model(ngs))
+        engine.simulate(_request(), lo_model=_model(ngs), diagnostics="debug")
     with pytest.raises(ValueError, match="only once"):
-        engine.simulate(_request(), science, lo_model=_model(ngs, science_psfs=science))
+        engine.simulate(
+            _request(),
+            science,
+            lo_model=_model(ngs, science_psfs=science),
+            diagnostics="debug",
+        )
 
 
 @pytest.fixture
@@ -182,7 +182,7 @@ def hook_runtime(stub_mastsel):
 def test_noop_preserves_complete_result_and_runtime_lifetime(hook_runtime, tmp_path):
     _, instances = hook_runtime
     science, ngs = _providers()
-    baseline = engine.simulate(_request(), science, lo_model=_model(ngs))
+    baseline = engine.simulate(_request(), science, lo_model=_model(ngs), diagnostics="debug")
     calls = []
 
     def noop(ctot, context):
@@ -209,6 +209,7 @@ def test_noop_preserves_complete_result_and_runtime_lifetime(hook_runtime, tmp_p
         lo_model=_model(
             ngs, ctot_correction=HybridCtotCorrection(noop, {"fit": "fit.json"})
         ),
+        diagnostics="debug",
     )
     assert len(calls) == 1 and len(instances) == 2
     assert "ZenithAngle = 30" in actual.diagnostics.mastsel.effective_ini
@@ -252,6 +253,7 @@ def test_legacy_mastsel_keeps_ini_during_correction_and_cleans_up(
             _request(),
             science,
             lo_model=_model(ngs, ctot_correction=HybridCtotCorrection(correct)),
+            diagnostics="debug",
         )
 
     assert observed_paths == [instances[0].ini_path]
@@ -262,7 +264,8 @@ def test_doubling_uses_one_effective_covariance_for_blur_and_diagnostics(hook_ru
     _, instances = hook_runtime
     science, ngs = _providers()
     baseline = engine.simulate(
-        _request(), science, lo_model=_model(ngs, dtype=np.float64)
+        _request(), science, lo_model=_model(ngs, dtype=np.float64),
+        diagnostics="debug",
     )
     actual = engine.simulate(
         _request(),
@@ -274,6 +277,7 @@ def test_doubling_uses_one_effective_covariance_for_blur_and_diagnostics(hook_ru
                 lambda ctot, context: (2 * ctot).to(u.um**2)
             ),
         ),
+        diagnostics="debug",
     )
     np.testing.assert_allclose(_wavefront_covariance(actual), 2 * _wavefront_covariance(baseline))
     np.testing.assert_allclose(actual.jitter, np.sqrt(2) * baseline.jitter)
@@ -312,6 +316,7 @@ def test_invalid_correction_rejects_and_cleans_up(hook_runtime, replacement, err
                 ngs,
                 ctot_correction=HybridCtotCorrection(lambda ctot, context: replacement),
             ),
+            diagnostics="debug",
         )
     assert "computeCovMatrices" not in instances[-1].__dict__
 
@@ -327,9 +332,9 @@ def test_corrected_covariance_obeys_existing_psd_policy(hook_runtime, policy):
     )
     if policy is NonPsdPolicy.ERROR:
         with pytest.raises(ValueError, match="materially"):
-            engine.simulate(_request(), science, lo_model=model)
+            engine.simulate(_request(), science, lo_model=model, diagnostics="debug")
     else:
-        result = engine.simulate(_request(), science, lo_model=model)
+        result = engine.simulate(_request(), science, lo_model=model, diagnostics="debug")
         np.testing.assert_array_equal(result.diagnostics.covariance.psd_clipped, [True, True])
         np.testing.assert_array_equal(_wavefront_covariance(result).value[:, 0, 0], [0, 0])
 
@@ -357,6 +362,7 @@ def test_failures_restore_instance_bindings_and_configuration(hook_runtime, stag
             _request(),
             science,
             lo_model=_model(ngs, ctot_correction=HybridCtotCorrection(fail)),
+            diagnostics="debug",
         )
     model = instances[-1]
     assert model.computeCovMatrices is model.original_covariance
@@ -391,6 +397,7 @@ def test_centre_missing_adds_only_required_covariance(hook_runtime, count):
         request,
         science,
         lo_model=_model(ngs, ctot_correction=HybridCtotCorrection(noop)),
+        diagnostics="debug",
     )
     assert instances[-1].calls == {"total": 1, "covariance": count, "reconstructor": 1}
 
@@ -412,6 +419,7 @@ def test_nonfixed_gain_does_not_disable_generic_hook(hook_runtime):
         lo_model=_model(
             ngs, loop_gain="'optimize'", ctot_correction=HybridCtotCorrection(double)
         ),
+        diagnostics="debug",
     )
     np.testing.assert_array_equal(_wavefront_covariance(result).value[:, 0, 0], [200, 400])
 
@@ -432,7 +440,7 @@ def test_atmosphere_validation_follows_model_capability(monkeypatch):
 
     monkeypatch.setattr(MastselModel, "accepts_observation_atmosphere", False)
     with pytest.raises(ValueError, match="does not accept a per-observation atmosphere"):
-        engine.simulate(request, lo_model=model)
+        engine.simulate(request, lo_model=model, diagnostics="debug")
 
 
 def test_simulate_builds_owned_result_and_passes_resolved_mastsel_inputs(
@@ -476,7 +484,7 @@ Wavelength = 500 * %(Reference)s
 Label = 50% transmission
 """,
     )
-    result = engine.simulate(request, science, lo_model=model)
+    result = engine.simulate(request, science, lo_model=model, diagnostics="debug")
 
     config = calls["constructor"]
     assert config["atmosphere"]["Wavelength"] == pytest.approx(500e-9)
@@ -562,9 +570,15 @@ def test_magnitude_request_resolves_the_same_flux_and_psf_as_direct_flux(stub_ma
         model, mastsel_ini=ini,
         ngs_magnitude_zeropoint=zeropoint,
     )
-    magnitude_result = engine.simulate(magnitude_request, science, lo_model=model)
+    magnitude_result = engine.simulate(
+        magnitude_request,
+        science,
+        lo_model=model,
+        diagnostics="debug",
+    )
     direct_result = engine.simulate(
-        replace(base, ngs_flux=expected_flux), science, lo_model=model
+        replace(base, ngs_flux=expected_flux), science, lo_model=model,
+        diagnostics="debug",
     )
     np.testing.assert_allclose(calls[0], expected_flux.to_value(u.photon / u.s))
     np.testing.assert_array_equal(calls[0], calls[1])
@@ -611,7 +625,7 @@ def test_directional_field_pairs_and_covariance_axes_reach_mastsel(
     directional_psfs[:, 21, 12] = 0.2
     science = _ScienceProvider(replace(science.prediction, psfs=directional_psfs))
 
-    result = engine.simulate(request, science, lo_model=_model(ngs))
+    result = engine.simulate(request, science, lo_model=_model(ngs), diagnostics="debug")
 
     np.testing.assert_array_equal(calls["science"], [[12.0, -3.0], [-4.0, 8.0]])
     np.testing.assert_array_equal(calls["ngs"], [[9.0, 2.0], [-7.0, -6.0]])
@@ -642,7 +656,8 @@ def test_simulate_uses_frame_rate_from_ini(stub_mastsel) -> None:
     stub_mastsel(FakeMavisLO)
     science, ngs = _providers()
     result = engine.simulate(
-        _request(), science, lo_model=_model(ngs, frame_rate="250.0")
+        _request(), science, lo_model=_model(ngs, frame_rate="250.0"),
+        diagnostics="debug",
     )
 
     np.testing.assert_allclose(calls["frame_rate"], [250.0, 250.0])
@@ -654,7 +669,8 @@ def test_simulate_rejects_invalid_ini_frame_rate(frame_rate: str) -> None:
     science, ngs = _providers()
     with pytest.raises(ValueError, match="RTC.SensorFrameRate_LO"):
         engine.simulate(
-            _request(), science, lo_model=_model(ngs, frame_rate=frame_rate)
+            _request(), science, lo_model=_model(ngs, frame_rate=frame_rate),
+            diagnostics="debug",
         )
 
 
@@ -666,7 +682,7 @@ def test_simulate_requires_ini_frame_rate() -> None:
         mastsel_ini=model.mastsel_ini.replace("SensorFrameRate_LO = 500.0\n", ""),
     )
     with pytest.raises(ValueError, match="RTC.SensorFrameRate_LO"):
-        engine.simulate(_request(), science, lo_model=model)
+        engine.simulate(_request(), science, lo_model=model, diagnostics="debug")
 
 
 def test_validation_diagnostics_omit_pre_blur_psfs(
@@ -686,7 +702,8 @@ def test_validation_diagnostics_omit_pre_blur_psfs(
     science, ngs = _providers()
 
     result = engine.simulate(
-        _request(diagnostics=DiagnosticsLevel.VALIDATION), science, lo_model=_model(ngs)
+        _request(), science, lo_model=_model(ngs),
+        diagnostics="validation",
     )
 
     assert result.diagnostics is not None
@@ -711,7 +728,7 @@ def test_none_diagnostics_omits_diagnostics(
     science, ngs = _providers()
 
     result = engine.simulate(
-        _request(diagnostics=DiagnosticsLevel.NONE), science, lo_model=_model(ngs)
+        _request(), science, lo_model=_model(ngs)
     )
 
     assert result.diagnostics is None
@@ -743,9 +760,10 @@ def test_rotated_roundoff_ctot_remains_active_after_conditioning(
     science, ngs = _providers()
 
     result = engine.simulate(
-        _request(diagnostics=DiagnosticsLevel.VALIDATION),
+        _request(),
         science,
         lo_model=_model(ngs, dtype=np.float64),
+        diagnostics="validation",
     )
 
     np.testing.assert_array_equal(result.diagnostics.covariance.psd_clipped, [True, True])
