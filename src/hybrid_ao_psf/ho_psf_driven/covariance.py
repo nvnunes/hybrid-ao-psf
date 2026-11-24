@@ -51,6 +51,18 @@ class _ComaLayer:
     correction: np.ndarray
 
 
+@dataclass(frozen=True)
+class _ComaFourierResponse:
+    """Fixed pupil responses and per-layer wind and HO controller terms."""
+
+    kx: np.ndarray
+    ky: np.ndarray
+    tilt: np.ndarray
+    coma: np.ndarray
+    lgs_modes: np.ndarray
+    wind_response: tuple[tuple[np.ndarray, np.ndarray], ...]
+
+
 def _deposit(weights, coordinates, size, width):
     """Deposit sampled modal weights with the reference bilinear convention."""
     positions = coordinates * size / width
@@ -109,6 +121,51 @@ def _tilt_pupil_response(pupil):
     )
 
 
+def _prepare_coma_fourier_response(
+    pupil: _PupilModes, configuration: Configuration
+) -> _ComaFourierResponse:
+    """Prepare the Fourier terms shared by all projected zenith profiles."""
+    atmosphere = configuration.atmosphere
+    phase_wavelength = float(atmosphere.reference_wavelength.to_value(u.m))
+    lgs_modes = _lgs_modal_weights(
+        pupil,
+        phase_wavelength,
+        float(configuration.telescope.diameter.to_value(u.m)),
+    )
+    size, width = _COMA_GRID_SIDE, _COMA_GRID_WIDTH
+    fy, fx = np.meshgrid(
+        np.fft.fftfreq(size, width / size),
+        np.fft.rfftfreq(size, width / size),
+        indexing="ij",
+    )
+    mask = (fx * fx + fy * fy < _COMA_FREQUENCY_CUTOFF**2) & ((fx != 0) | (fy != 0))
+    kx, ky = fx[mask], fy[mask]
+    tilt = rfft2(
+        _deposit(pupil.tilt.astype(np.float64), pupil.coordinates, size, width)
+    ).conj()[:, mask]
+    coma = pupil.coma.T / len(pupil.coma) * phase_wavelength / (2 * np.pi) * 1e9
+    coma = rfft2(
+        _deposit(coma.astype(np.float64), pupil.coordinates, size, width)
+    ).conj()[:, mask]
+
+    ho = configuration.high_order_loop
+    wind_response = []
+    for speed, angle in zip(
+        atmosphere.wind_speeds.to_value(u.m / u.s),
+        atmosphere.wind_directions.to_value(u.rad),
+        strict=True,
+    ):
+        frequency = frozen_flow_frequency(kx, ky, speed, angle)
+        transfer = polc_transfer(
+            frequency,
+            float(ho.gain.value),
+            float(ho.frame_interval.to_value(u.s)),
+            delay=int(ho.delay_frames),
+        )
+        wind_response.append((frequency, transfer))
+    return _ComaFourierResponse(kx, ky, tilt, coma, lgs_modes, tuple(wind_response))
+
+
 class _ResidualComa:
     """Prepare the common-HO correction and contract its joint coma statistics."""
 
@@ -119,6 +176,7 @@ class _ResidualComa:
         configuration: Configuration,
         airmass: float,
         controller: FixedGainIntegrator,
+        fourier: _ComaFourierResponse,
     ):
         # Preserve the reference calculation precision, including cached state.
         self.dtype = dtype = np.dtype(np.float64)
@@ -146,27 +204,10 @@ class _ResidualComa:
         )
         if np.any(weights < 0) or not np.isclose(np.sum(weights), 1):
             raise ValueError("Fitting weights must be nonnegative and sum to one")
-        phase_wavelength = float(atmosphere.reference_wavelength.to_value(u.m))
-        modes = _lgs_modal_weights(
-            pupil,
-            phase_wavelength,
-            float(configuration.telescope.diameter.to_value(u.m)),
-        )
+        self.kx, self.ky = fourier.kx, fourier.ky
+        self.tilt, self.coma = fourier.tilt, fourier.coma
+        modes = fourier.lgs_modes
         size, width = _COMA_GRID_SIDE, _COMA_GRID_WIDTH
-        fy, fx = np.meshgrid(
-            np.fft.fftfreq(size, width / size),
-            np.fft.rfftfreq(size, width / size),
-            indexing="ij",
-        )
-        mask = (fx * fx + fy * fy < _COMA_FREQUENCY_CUTOFF**2) & ((fx != 0) | (fy != 0))
-        self.kx, self.ky = fx[mask], fy[mask]
-        self.tilt = rfft2(
-            _deposit(pupil.tilt.astype(dtype), pupil.coordinates, size, width)
-        ).conj()[:, mask]
-        coma = pupil.coma.T / len(pupil.coma) * phase_wavelength / (2 * np.pi) * 1e9
-        self.coma = rfft2(
-            _deposit(coma.astype(dtype), pupil.coordinates, size, width)
-        ).conj()[:, mask]
         density = von_karman_spectrum(
             self.kx,
             self.ky,
@@ -192,11 +233,10 @@ class _ResidualComa:
         measured = np.zeros((nlaser * nm,) * 2, dtype=dtype)
         target = np.zeros((6, nlaser * nm), dtype=dtype)
         layers = []
-        for height, fraction, speed, angle in zip(
+        for height, fraction, (frequency, transfer) in zip(
             heights,
             atmosphere.layer_weights.value,
-            atmosphere.wind_speeds.to_value(u.m / u.s),
-            atmosphere.wind_directions.to_value(u.rad),
+            fourier.wind_response,
             strict=True,
         ):
             cone = 1 - height / beacon
@@ -215,22 +255,14 @@ class _ResidualComa:
             cc, cross = modal_covariance_blocks(sensed, desired, weight)
             measured += cc
             target += cross
-            frequency = frozen_flow_frequency(self.kx, self.ky, speed, angle)
-            layers.append((float(height), cone, phase, frequency, weight))
+            layers.append((float(height), cone, phase, frequency, transfer, weight))
         inverse, _ = factor_modal_covariance((measured + measured.T) / 2)
         reconstruction = (target @ inverse).astype(dtype)
-        ho = configuration.high_order_loop
         self.layers = []
-        for height, cone, phase, frequency, weight in layers:
+        for height, cone, phase, frequency, transfer, weight in layers:
             kernels = reconstruction.reshape(6, nlaser, nm)
             correction = sum(
                 kernels[:, g] @ projections[cone] * phase[g] for g in range(nlaser)
-            )
-            transfer = polc_transfer(
-                frequency,
-                float(ho.gain.value),
-                float(ho.frame_interval.to_value(u.s)),
-                delay=int(ho.delay_frames),
             )
             self.layers.append(
                 _ComaLayer(
@@ -305,14 +337,18 @@ class _ResidualComa:
 class _AtmosphericCovariances:
     """Reusable projected profile and common-HO state at one zenith angle."""
 
-    def __init__(self, pupil, atmosphere, configuration, airmass, controller, response):
+    def __init__(
+        self, pupil, atmosphere, configuration, airmass, controller, response, coma_fourier
+    ):
         self.atmosphere, self.controller, self.response, self.dtype = (
             atmosphere,
             controller,
             response,
             np.dtype(np.float64),
         )
-        self.coma = _ResidualComa(pupil, atmosphere, configuration, airmass, controller)
+        self.coma = _ResidualComa(
+            pupil, atmosphere, configuration, airmass, controller, coma_fourier
+        )
 
     def joint_tilt(self, positions, strengths):
         return wind_aligned_tilt_covariance(

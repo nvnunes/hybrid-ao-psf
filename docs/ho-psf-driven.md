@@ -38,9 +38,15 @@ result = simulate(configuration.request, lo_model=model)
 
 The constructor takes the shared `HybridConfiguration` and an optional `dtype`
 override. It prepares pupil projections, coma orders 3/5/7, diffraction-based
-centroid calibration and detector quadrature once. On first use at each zenith
-angle it projects the nominal atmospheric profile once and caches the common
-HO response. Reuse the model across asterisms at the same zenith angle.
+centroid calibration, and fixed tilt, coma and LGS Fourier inputs once.
+For batches, `prepare_requests()` retains the common HO correction and
+centroid quadrature for repeated zenith angles and incident photon counts.
+Repetition across recent preparation calls also qualifies. Each model keeps
+up to four zenith states and 64 MiB of centroid table arrays. When space is
+needed, preparation evicts entries outside the current batch in order of the
+oldest request during preparation. Prediction uses the prepared entries and
+computes any misses for the current observation. Standalone callers can use `prepare_requests()` to reuse
+these calculations across repeated observations.
 
 Physical calculations and cached state use float64/complex128. Completed
 displacement covariances convert to the selected output precision; debug

@@ -520,10 +520,7 @@ Label = 50% transmission
     assert "zenith = [0, 1]" in result.diagnostics.mastsel.effective_ini.lower()
 
 
-@pytest.mark.parametrize("model_scale, use_request", [(1, False), (None, True), (2, True)])
-def test_magnitude_request_resolves_the_same_flux_and_psf_as_direct_flux(
-    stub_mastsel, model_scale, use_request,
-) -> None:
+def test_magnitude_request_resolves_the_same_flux_and_psf_as_direct_flux(stub_mastsel) -> None:
     calls: list[np.ndarray] = []
 
     class FakeMavisLO:
@@ -559,11 +556,10 @@ def test_magnitude_request_resolves_the_same_flux_and_psf_as_direct_flux(
         base,
         ngs_flux=None,
         ngs_magnitude=magnitudes,
-        ngs_magnitude_zeropoint=zeropoint if use_request else None,
     )
     model = replace(
         model, mastsel_ini=ini,
-        ngs_magnitude_zeropoint=None if model_scale is None else model_scale * zeropoint,
+        ngs_magnitude_zeropoint=zeropoint,
     )
     magnitude_result = engine.simulate(magnitude_request, science, lo_model=model)
     direct_result = engine.simulate(

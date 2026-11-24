@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 import numpy as np
@@ -9,7 +10,11 @@ from ao_core.models.sensing import DirectCentroid, PixelSpot, centered_measureme
 from ao_core.stats import compute_psf_stats
 from astropy import units as u
 
+from ._preparation_cache import _PreparationCache
 from .optics import _OpticalCalibration
+
+_CENTROID_CACHE_CAPACITY = 64 * 2**20
+_CENTROID_NODES = 128
 
 
 @dataclass(frozen=True)
@@ -92,7 +97,11 @@ class _SensingCalculator:
         self.optical, self.detector = optical, detector
         self.one_offsets = _displacement_offsets(one_offsets)
         self.multi_offsets = _displacement_offsets(multi_offsets)
-        self._tables = {}
+        self._tables = _PreparationCache[DirectCentroid](_CENTROID_CACHE_CAPACITY)
+
+    def prepare_centroid_tables(self, photons: Iterable[float]) -> None:
+        """Retain quadrature for repeated incident photon counts per frame."""
+        self._tables.prepare(photons, self._build_centroid_table, size=self._centroid_table_bytes)
 
     def measure(self, images, pixels, photons):
         """Return one conditional detector-response state per NGS."""
@@ -113,16 +122,7 @@ class _SensingCalculator:
             detector.pixel_scale,
             detector_pixels=optical.response.detector_side,
         )
-        if float(photons) not in self._tables:
-            self._tables[float(photons)] = DirectCentroid(
-                photons * u.photon,
-                np.eye(2) * optical.centroid_scale * u.mas / u.pix,
-                detector.read_noise,
-                detector.threshold,
-                bright_quadrature="detected_flux",
-                detector_pixels=optical.response.detector_side,
-            )
-        table = self._tables[float(photons)]
+        table = self._centroid_table(photons)
         flux = spot.flux(offsets * u.mas)
         moments = table.calculate(flux)
         gain = float(np.sum(moments["mean"].value * offsets) / np.sum(offsets**2))
@@ -155,6 +155,33 @@ class _SensingCalculator:
             moments["mean"].value,
             table.coordinates,
         )
+
+    def _centroid_table(self, photons: float) -> DirectCentroid:
+        """Use retained quadrature or build it for this prediction."""
+        photons = float(photons)
+        table = self._tables.get(photons)
+        return self._build_centroid_table(photons) if table is None else table
+
+    def _build_centroid_table(self, photons: float) -> DirectCentroid:
+        return DirectCentroid(
+            photons * u.photon,
+            np.eye(2) * self.optical.centroid_scale * u.mas / u.pix,
+            self.detector.read_noise,
+            self.detector.threshold,
+            nodes=_CENTROID_NODES,
+            bright_quadrature="detected_flux",
+            detector_pixels=self.optical.response.detector_side,
+        )
+
+    def _centroid_table_bytes(self, photons: float) -> int:
+        """Account for AO Core's retained quadrature arrays before building."""
+        count_bins = int(np.ceil(photons + 12 * np.sqrt(photons + 1) + 30)) + 1
+        # Three conditional moments include one extra count in their backing
+        # arrays. The two difference arrays each have count_bins rows.
+        moments = (5 * count_bins + 3) * _CENTROID_NODES
+        coordinates = 2 * self.optical.response.detector_side**2
+        doubles = moments + coordinates + 4 + 2 * _CENTROID_NODES
+        return doubles * np.dtype(np.float64).itemsize + count_bins * np.dtype(int).itemsize
 
     @property
     def _kernels(self):

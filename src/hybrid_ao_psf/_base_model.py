@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
+import numpy as np
 from astropy import units as u
 from numpy.typing import DTypeLike
 
-from .contracts import HybridRequest, LowOrderModel, PsfPrediction, PsfProvider
+from .contracts import (
+    DiagnosticsLevel,
+    HybridRequest,
+    LowOrderModel,
+    PsfPrediction,
+    PsfProvider,
+)
 from .interpolation import PsfInterpolator, load_psf_interpolator
 from .psf_files import PsfFileProvider
 
@@ -59,6 +67,68 @@ class BaseModel:
     def load_science_psfs(path: Path, dtype: DTypeLike) -> PsfInterpolator:
         """Open the current science PSF file at the specified precision."""
         return load_psf_interpolator(path, dtype=dtype)
+
+    def prepare_requests(
+        self,
+        *,
+        science_positions: Sequence[u.Quantity],
+        ngs_positions: Sequence[u.Quantity],
+        ngs_magnitude: Sequence[u.Quantity],
+        wavelength: Sequence[u.Quantity],
+        zenith_angle: Sequence[u.Quantity],
+        atmosphere: Sequence[AtmosphereConfig | None],
+        diagnostics_level: DiagnosticsLevel | str = DiagnosticsLevel.NONE,
+        dtype: DTypeLike = np.float32,
+    ) -> list[HybridRequest]:
+        """Build one Hybrid request per observation, in input order.
+
+        Args:
+            science_positions: Cartesian angular science positions for each observation.
+            ngs_positions: Cartesian angular positions of active NGSs for each observation.
+            ngs_magnitude: Magnitudes in each observation's NGS position order.
+            wavelength: Science wavelength for each observation.
+            zenith_angle: Zenith angle for each observation.
+            atmosphere: Optional atmosphere override for each observation.
+            diagnostics_level: Diagnostics level shared by all observations.
+            dtype: Output precision shared by all observations.
+
+        Returns:
+            Validated requests in the same order as the supplied sequences.
+
+        Raises:
+            TypeError: If an observation supplies an invalid input type.
+            ValueError: If the sequences have different lengths or an input is invalid.
+        """
+        requests = []
+        for (
+            row_science_positions,
+            row_ngs_positions,
+            row_ngs_magnitude,
+            row_wavelength,
+            row_zenith_angle,
+            row_atmosphere,
+        ) in zip(
+            science_positions,
+            ngs_positions,
+            ngs_magnitude,
+            wavelength,
+            zenith_angle,
+            atmosphere,
+            strict=True,
+        ):
+            requests.append(
+                HybridRequest(
+                    science_positions=row_science_positions,
+                    ngs_positions=row_ngs_positions,
+                    ngs_magnitude=row_ngs_magnitude,
+                    wavelength=row_wavelength,
+                    zenith_angle=row_zenith_angle,
+                    atmosphere=row_atmosphere,
+                    diagnostics_level=diagnostics_level,
+                    dtype=dtype,
+                )
+            )
+        return requests
 
     def _evaluate_science_psfs(
         self, request: HybridRequest, provider: PsfProvider | None = None

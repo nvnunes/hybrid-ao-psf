@@ -70,18 +70,10 @@ def _validate_simulation_inputs(
     if request.atmosphere is not None and not lo_model.accepts_observation_atmosphere:
         raise ValueError(f"{type(lo_model).__name__} does not accept a per-observation atmosphere.")
     if isinstance(lo_model, MastselModel):
-        if (
-            request.ngs_magnitude is not None
-            and request.ngs_magnitude_zeropoint is None
-            and lo_model.ngs_magnitude_zeropoint is None
-        ):
-            raise ValueError("MASTSEL magnitudes require ngs_magnitude_zeropoint.")
+        if request.ngs_magnitude is not None and lo_model.ngs_magnitude_zeropoint is None:
+            raise ValueError("MASTSEL magnitudes require ngs_magnitude_zeropoint in the model configuration.")
     elif request.ngs_magnitude is None:
         raise ValueError(f"{lo_model.kind.value} prediction requires ngs_magnitude.")
-    elif request.ngs_magnitude_zeropoint is not None:
-        fixed = lo_model.fixed_ngs_magnitude_zeropoint
-        if fixed is not None and not u.isclose(request.ngs_magnitude_zeropoint, fixed, rtol=1e-7):
-            raise ValueError(f"{lo_model.kind.value} requires its configured NGS magnitude zeropoint.")
 
 
 

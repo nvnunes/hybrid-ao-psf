@@ -26,12 +26,14 @@ from hybrid_ao_psf import (
     LowOrderModel,
     PsfSamples,
     build_psf_interpolator,
+    diagnostic_values,
     load_ho_psf_driven_model,
     load_result,
     save_psf_interpolator,
     save_result,
     simulate,
 )
+from hybrid_ao_psf.ho_psf_driven._preparation_cache import _PreparationCache
 from hybrid_ao_psf.ho_psf_driven.optics import _prepare_pupil_modes
 
 
@@ -149,15 +151,6 @@ def test_bound_zeropoint_is_independent_of_caller_quantities(physical_model):
     np.testing.assert_array_equal(predicted_photons(), baseline)
 
 
-def test_physical_model_rejects_conflicting_request_zeropoint(physical_model):
-    config, provider = physical_model
-    model = HoPsfDrivenModel(config, science_psfs=provider)
-    assert model.fixed_ngs_magnitude_zeropoint == config.ngs_magnitude_zeropoint
-    request = replace(config.request, ngs_magnitude_zeropoint=2 * config.ngs_magnitude_zeropoint)
-    with pytest.raises(ValueError, match="configured NGS magnitude zeropoint"):
-        simulate(request, lo_model=model)
-
-
 def test_physical_model_rejects_observation_atmosphere(physical_model):
     config, provider = physical_model
     model = HoPsfDrivenModel(config, science_psfs=provider)
@@ -166,9 +159,23 @@ def test_physical_model_rejects_observation_atmosphere(physical_model):
         simulate(request, lo_model=model)
 
 
+def _prepare_requests(model, *rows):
+    request = rows[0]
+    return model.prepare_requests(
+        science_positions=[row.science_positions for row in rows],
+        ngs_positions=[row.ngs_positions for row in rows],
+        ngs_magnitude=[row.ngs_magnitude for row in rows],
+        wavelength=[row.wavelength for row in rows],
+        zenith_angle=[row.zenith_angle for row in rows],
+        atmosphere=[row.atmosphere for row in rows],
+        diagnostics_level=request.diagnostics_level,
+        dtype=request.dtype,
+    )
+
+
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("indices", [[0], [0, 1]])
-def test_prediction_is_physical_cached_and_self_contained(
+def test_prediction_is_physical_and_self_contained(
     physical_model, dtype, indices, tmp_path
 ):
     config, provider = physical_model
@@ -195,10 +202,9 @@ def test_prediction_is_physical_cached_and_self_contained(
     )
     if len(indices) == 1:
         np.testing.assert_array_equal(diagnostic.control.reconstructor, np.eye(2))
-    state = model._at_zenith(20 * u.deg)
-    assert state is model._at_zenith(20 * u.deg)
-    assert state.coma.tilt.dtype == np.complex128
-    assert all(layer.weight.dtype == np.float64 for layer in state.coma.layers)
+    assert model._zenith_states.get(20.0) is None
+    photons = model._photons_per_frame(request.ngs_magnitude)
+    assert all(model._sensing._tables.get(count) is None for count in photons)
     path = tmp_path / "result.h5"
     save_result(path, result)
     config.ngs_psf_file.unlink()
@@ -227,8 +233,11 @@ def test_physical_calculation_and_cached_state_retain_reference_precision(
 
     monkeypatch.setattr(covariance, "factor_modal_covariance", capture)
     model = HoPsfDrivenModel(config, dtype="float32")
-    state = model._at_zenith(20 * u.deg)
+    _prepare_requests(model, config.request, config.request)
+    state = model._zenith_states.get(20.0)
     assert observed == [np.dtype("float64")]
+    assert state.coma.tilt.dtype == np.complex128
+    assert all(layer.weight.dtype == np.float64 for layer in state.coma.layers)
     assert state.coma.coma.dtype == np.complex128
     assert all(layer.correction.dtype == np.complex128 for layer in state.coma.layers)
 
@@ -262,13 +271,131 @@ def test_zero_read_noise_is_rejected_before_loading(physical_model):
 def test_precision_conversion_reuses_loaded_inputs_without_reopening(physical_model):
     config, _ = physical_model
     model = HoPsfDrivenModel(config, dtype="float64")
-    model._at_zenith(20 * u.deg)
+    _prepare_requests(model, config.request, config.request)
     config.ngs_psf_file.unlink()
     prepared = model.prepare(dtype="float32")
     assert prepared.dtype == np.dtype("float32")
     assert prepared._ngs_psfs is model._ngs_psfs
     assert prepared._at_zenith(20 * u.deg) is model._at_zenith(20 * u.deg)
     assert model.dtype == np.dtype("float64")
+
+
+def test_zenith_states_share_fixed_coma_fourier_response(physical_model):
+    config, _ = physical_model
+    model = HoPsfDrivenModel(config)
+    first = config.request
+    second = replace(first, zenith_angle=30 * u.deg)
+    _prepare_requests(model, first, second, first, second)
+
+    za20 = model._at_zenith(20 * u.deg)
+    za30 = model._at_zenith(30 * u.deg)
+
+    assert za20.coma.tilt is za30.coma.tilt
+    assert za20.coma.coma is za30.coma.coma
+    assert za20.coma.layers[1].frequency is za30.coma.layers[1].frequency
+    assert za20.coma.layers[1].height != za30.coma.layers[1].height
+    assert za20.atmosphere.fried_parameter != za30.atmosphere.fried_parameter
+    assert model._at_zenith(20 * u.deg) is za20
+
+
+@pytest.mark.parametrize("noise_mode", ["gaussian", "numerical"])
+def test_prediction_reuses_prepared_zenith_and_centroid_tables(physical_model, noise_mode, monkeypatch):
+    config, provider = physical_model
+    config = replace(config, noise_model=noise_mode)
+    request = replace(config.request, ngs_magnitude=[14, 15] * u.mag)
+    lazy_model = HoPsfDrivenModel(config, science_psfs=provider)
+    expected = simulate(request, lo_model=lazy_model)
+
+    model = HoPsfDrivenModel(config, science_psfs=provider)
+    _prepare_requests(model, request)
+    assert model._zenith_states.get(20.0) is None
+    prepared = _prepare_requests(model, request)[0]
+    assert model._zenith_states.get(20.0) is not None
+    photons = model._photons_per_frame(request.ngs_magnitude)
+    assert all(model._sensing._tables.get(count) is not None for count in photons)
+
+    def unexpected_build(key):
+        pytest.fail(f"Prediction rebuilt the prepared entry for {key}.")
+
+    monkeypatch.setattr(HoPsfDrivenModel, "_build_zenith_state", lambda _, key: unexpected_build(key))
+    monkeypatch.setattr(model._sensing, "_build_centroid_table", unexpected_build)
+    actual = simulate(prepared, lo_model=model)
+
+    np.testing.assert_array_equal(actual.psfs, expected.psfs)
+    np.testing.assert_array_equal(actual.jitter, expected.jitter)
+    expected_values = diagnostic_values(expected.diagnostics)
+    actual_values = diagnostic_values(actual.diagnostics)
+    assert actual_values.keys() == expected_values.keys()
+    for name, value in expected_values.items():
+        np.testing.assert_array_equal(actual_values[name], value, err_msg=name)
+
+
+def test_prepare_cache_preserves_reused_keys_in_mixed_batches():
+    cache = _PreparationCache[float](2)
+    built = []
+
+    def build(key):
+        built.append(key)
+        return key
+
+    cache.prepare([10, 10, 20, 20, 31], build)
+    cache.prepare([20, 32, 33], build)
+    assert built == [10, 20]
+    assert cache.get(20) == 20
+    assert cache.get(31) is None
+    assert cache.get(10) == 10
+
+    # 31 qualifies on its second preparation. Reads leave eviction order intact.
+    cache.prepare([31, 34], build)
+    assert built == [10, 20, 31]
+    assert cache.get(10) is None
+    assert cache.get(20) == 20
+    assert cache.get(31) == 31
+
+
+def test_prepare_cache_skips_entries_that_cannot_fit_with_requested_entries():
+    cache = _PreparationCache[float](5)
+    cache.prepare([3, 3, 2, 2], float, size=int)
+    cache.prepare([3, 4, 4, 6, 6], float, size=int)
+
+    assert cache.get(3) == 3
+    assert cache.get(2) == 2
+    assert cache.get(4) is None
+    assert cache.get(6) is None
+
+    cache.prepare([4], float, size=int)
+    assert cache.get(4) == 4
+    assert cache.get(3) is None
+    assert cache.get(2) is None
+
+
+def test_preparation_skips_a_centroid_table_larger_than_its_cache(physical_model, monkeypatch):
+    config, _ = physical_model
+    model = HoPsfDrivenModel(config)
+    photons = model._photons_per_frame([12] * u.mag)[0]
+
+    def unexpected_build(count):
+        pytest.fail(f"Preparation tried to build an oversized table for {count} photons.")
+
+    monkeypatch.setattr(model._sensing, "_build_centroid_table", unexpected_build)
+    model._sensing.prepare_centroid_tables([photons, photons])
+    assert model._sensing._tables.get(photons) is None
+
+
+def test_centroid_table_budget_matches_retained_arrays(physical_model):
+    config, _ = physical_model
+    sensing = HoPsfDrivenModel(config)._sensing
+    photons = 300.0
+    table = sensing._build_centroid_table(photons)
+    buffers = {}
+    for array in (
+        table.conversion, table.coordinates, table.times, table.weights,
+        table.counts, *table.conditional, *table.differences,
+    ):
+        while isinstance(array.base, np.ndarray):
+            array = array.base
+        buffers[id(array)] = array.nbytes
+    assert sensing._centroid_table_bytes(photons) == sum(buffers.values())
 
 
 def test_actuation_gain_changes_controller_once_and_leaves_optical_sensing_unchanged(
@@ -601,7 +728,6 @@ def test_debug_covariances_are_immutable_in_generated_and_loaded_records(
 @pytest.mark.parametrize("mode", ["gaussian", "numerical"])
 @pytest.mark.parametrize("stars", [1, 3])
 def test_debug_fields_before_prediction(physical_model, monkeypatch, mode, stars):
-    from hybrid_ao_psf import diagnostic_values
     from hybrid_ao_psf.ho_psf_driven import noise
 
     monkeypatch.setattr(noise, "_ONE_NGS_NOISE_FRAMES", 8192)
@@ -781,7 +907,6 @@ def test_model_only_loader_matches_standalone_without_observation_inputs(
     assert loaded.configuration.science_psf_file is None
     assert loaded.configuration.output is None
     assert loaded.dtype == complete.request.dtype
-    assert not loaded._zenith_states
     request = complete.request
     args = {
         "ngs_positions": request.ngs_positions,
@@ -815,8 +940,7 @@ def test_model_only_loader_matches_standalone_without_observation_inputs(
             actual.displacement_distribution.noise_displacements,
             expected.displacement_distribution.noise_displacements,
         )
-    state = loaded._at_zenith(request.zenith_angle)
-    assert loaded._at_zenith(request.zenith_angle) is state
+    assert loaded._zenith_states.get(request.zenith_angle.to_value(u.deg)) is None
     with pytest.raises(ValueError, match="observation request and science PSF path"):
         simulate_configuration(loaded.configuration)
 

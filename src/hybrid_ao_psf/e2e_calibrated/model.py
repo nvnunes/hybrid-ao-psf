@@ -47,7 +47,7 @@ from .calibration._atmosphere import _check_atmosphere
 from .calibration.coma import ComaResponseModel, load_coma_calibration
 from .calibration.config import _read_e2e_calibration_configuration
 from .calibration.covariance import CovarianceFunctions, load_covariance_calibration
-from .calibration.io import CalibrationFile, read_calibration_model_files
+from .calibration.io import CalibrationFile
 from .calibration.reconstructor import (
     ReconstructorNoiseModel,
     _evaluate_reconstructor_covariances,
@@ -117,6 +117,8 @@ class E2ECalibratedModel(BaseModel):
             value = getattr(self, name)
             if not isinstance(value, cls):
                 raise TypeError(f"{name} must be {cls.__name__}")
+            if isinstance(value, CovarianceFunctions) and value.dtype == dtype:
+                continue
             object.__setattr__(
                 self,
                 name,
@@ -461,10 +463,7 @@ def _load_calibrated_products(config, dtype, science_psfs, atmosphere) -> E2ECal
         name: getattr(config, name + "_model")
         for name in ("covariance", "coma", "sensing", "reconstructor")
     }
-    model_files = {
-        name: read_calibration_model_files(value) for name, value in paths.items()
-    }
-    model_files["ngs_metrics"] = CalibrationFile(
+    ngs_metrics_file = CalibrationFile(
         ngs_metrics_path, hashlib.sha256(ngs_metrics_path.read_bytes()).hexdigest()
     )
     covariance = load_covariance_calibration(paths["covariance"])
@@ -484,6 +483,5 @@ def _load_calibrated_products(config, dtype, science_psfs, atmosphere) -> E2ECal
             "ngs_metrics": str(ngs_metrics_path),
         },
     )
-    for model_file in model_files.values():
-        model_file.verify()
+    ngs_metrics_file.verify()
     return model

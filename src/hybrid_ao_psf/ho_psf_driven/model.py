@@ -1,17 +1,20 @@
 """HO PSF-Driven prediction from physical configuration and supplied NGS spots.
 
-The constructor prepares fixed pupil/optical state. A zenith cache holds the
-projected atmosphere and common-HO response. Prediction measures the supplied
-spots, solves this asterism's LO loop, then assembles the residual covariance.
+The constructor prepares fixed pupil/optical state. Request preparation can
+retain the projected atmosphere and common-HO response at repeated angles.
+Prediction measures the supplied spots, solves the asterism's LO loop, and
+assembles the residual covariance.
 MASTSEL and fitted E2E products are not used on this path.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
+from typing import TYPE_CHECKING
 
 import numpy as np
 from ao_core.models.atmosphere import project_atmosphere
@@ -32,13 +35,19 @@ from .._validation import validate_psf_dtype
 from ..config import HybridConfiguration, _load_ho_model_configuration
 from ..contracts import (
     DiagnosticsLevel,
+    HybridRequest,
     LowOrderDistribution,
     LowOrderModel,
     PsfPrediction,
     PsfProvider,
 )
 from ..interpolation import load_psf_interpolator
-from .covariance import _AtmosphericCovariances, _tilt_pupil_response
+from ._preparation_cache import _PreparationCache
+from .covariance import (
+    _AtmosphericCovariances,
+    _prepare_coma_fourier_response,
+    _tilt_pupil_response,
+)
 from .noise import _sample_noise_displacements
 from .optics import _prepare_optical_calibration, _prepare_pupil_modes
 from .prediction import (
@@ -50,6 +59,12 @@ from .prediction import (
     _HoOpticalDiagnostics,
 )
 from .sensing import _calculate_noise_prior, _SensingCalculator, _spot_metrics
+
+if TYPE_CHECKING:
+    from ao_core.models.config import AtmosphereConfig
+
+
+_ZENITH_CACHE_CAPACITY = 4
 
 
 @dataclass(frozen=True)
@@ -190,8 +205,8 @@ class HoPsfDrivenModel(BaseModel):
         configuration: Physical settings and resolved model options.
         dtype: Selected prediction/output precision.
 
-    Fixed pupil/optical state is prepared once. Projected atmospheric and
-    common-HO state is prepared on first use and reused at that zenith angle.
+    Fixed pupil/optical state is prepared once. Request preparation can
+    retain common-HO state and centroid quadrature for repeated inputs.
     Physical calculations and reusable state retain float64/complex128.
     Completed displacement covariances convert to output precision; debug
     diagnostics retain the physical calculation precision.
@@ -258,7 +273,12 @@ class HoPsfDrivenModel(BaseModel):
             ),
         )
         object.__setattr__(self, "_tilt_response", _tilt_pupil_response(pupil))
-        object.__setattr__(self, "_zenith_states", {})
+        object.__setattr__(
+            self, "_coma_fourier", _prepare_coma_fourier_response(pupil, configuration)
+        )
+        object.__setattr__(
+            self, "_zenith_states", _PreparationCache[_AtmosphericCovariances](_ZENITH_CACHE_CAPACITY)
+        )
         object.__setattr__(
             self,
             "_input_files",
@@ -289,21 +309,77 @@ class HoPsfDrivenModel(BaseModel):
         object.__setattr__(prepared, "dtype", dtype)
         return prepared
 
-    def _at_zenith(self, zenith_angle):
+    def prepare_requests(
+        self,
+        *,
+        science_positions: Sequence[u.Quantity],
+        ngs_positions: Sequence[u.Quantity],
+        ngs_magnitude: Sequence[u.Quantity],
+        wavelength: Sequence[u.Quantity],
+        zenith_angle: Sequence[u.Quantity],
+        atmosphere: Sequence[AtmosphereConfig | None],
+        diagnostics_level: DiagnosticsLevel | str = DiagnosticsLevel.NONE,
+        dtype: DTypeLike = np.float32,
+    ) -> list[HybridRequest]:
+        """Build requests in observation order and prepare reusable physical state.
+
+        Zenith angles and incident photon counts qualify for retention when
+        repeated in these requests or seen recently during preparation.
+        Prediction uses retained calculations and evaluates misses on demand.
+        """
+        requests = super().prepare_requests(
+            science_positions=science_positions,
+            ngs_positions=ngs_positions,
+            ngs_magnitude=ngs_magnitude,
+            wavelength=wavelength,
+            zenith_angle=zenith_angle,
+            atmosphere=atmosphere,
+            diagnostics_level=diagnostics_level,
+            dtype=dtype,
+        )
+
+        zenith_degrees = (
+            float(_angle(request.zenith_angle, dtype=np.float64).value)
+            for request in requests
+        )
+        self._zenith_states.prepare(zenith_degrees, self._build_zenith_state)
+
+        photons = (
+            float(count)
+            for request in requests
+            for count in self._photons_per_frame(
+                _quantity(request.ngs_magnitude, u.mag, "ngs_magnitude", 1, dtype=np.float64)
+            )
+        )
+        self._sensing.prepare_centroid_tables(photons)
+
+        return requests
+
+    def _at_zenith(self, zenith_angle: u.Quantity) -> _AtmosphericCovariances:
+        """Use prepared zenith state or calculate it for this prediction."""
         key = float(zenith_angle.to_value(u.deg))
-        if key not in self._zenith_states:
-            atmosphere, airmass = project_atmosphere(
-                self.configuration.atmosphere, zenith_angle
-            )
-            self._zenith_states[key] = _AtmosphericCovariances(
-                self._pupil,
-                atmosphere,
-                self.configuration,
-                airmass,
-                self._controller,
-                self._tilt_response,
-            )
-        return self._zenith_states[key]
+        state = self._zenith_states.get(key)
+        return self._build_zenith_state(key) if state is None else state
+
+    def _build_zenith_state(self, degrees: float) -> _AtmosphericCovariances:
+        atmosphere, airmass = project_atmosphere(self.configuration.atmosphere, degrees * u.deg)
+        return _AtmosphericCovariances(
+            self._pupil,
+            atmosphere,
+            self.configuration,
+            airmass,
+            self._controller,
+            self._tilt_response,
+            self._coma_fourier,
+        )
+
+    def _photons_per_frame(self, magnitudes: u.Quantity) -> np.ndarray:
+        """Convert magnitudes to the exact photon counts used by the detector."""
+        return (
+            magnitudes_to_photons_per_frame(magnitudes, self._photometry)
+            .to_value(u.photon)
+            .astype(np.float64)
+        )
 
     def _measure_ngs(self, positions, magnitudes, zenith_angle, prior, debug):
         if prior is not None:
@@ -348,11 +424,7 @@ class HoPsfDrivenModel(BaseModel):
                 "NGS PSFs must contain incident-photon fractions, including lost flux"
             )
         pixels = np.broadcast_to(images.pixel_scale.to_value(u.mas), (len(cube),))
-        photons = (
-            magnitudes_to_photons_per_frame(magnitudes, self._photometry)
-            .to_value(u.photon)
-            .astype(np.float64)
-        )
+        photons = self._photons_per_frame(magnitudes)
         states = self._sensing.measure(cube, pixels, photons)
         widths = energies = None
         if debug or (prior is None and len(positions) > 1):

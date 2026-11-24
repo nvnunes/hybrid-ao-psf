@@ -392,6 +392,25 @@ def test_prediction_inputs_checksum_checks_calibrated_manifest_and_arrays(config
         config.prediction_inputs_checksum()
 
 
+def test_calibration_rejects_array_replacement_during_load(configured, monkeypatch):
+    config = load_model_configuration("e2e-calibrated", configured)
+    manifest = config.calibrated_inputs.covariance_model
+    array_file = manifest.parent / json.loads(manifest.read_text())["array_file"]
+    original_load = np.load
+
+    def replace_array(stream, **kwargs):
+        loaded = original_load(stream, **kwargs)
+        if stream.name == str(array_file):
+            replacement = array_file.with_suffix(".new")
+            replacement.write_bytes(array_file.read_bytes() + b"changed")
+            replacement.replace(array_file)
+        return loaded
+
+    monkeypatch.setattr(np, "load", replace_array)
+    with pytest.raises(ValueError, match="Calibration file content changed"):
+        load_model(config)
+
+
 def test_saved_configuration_builds_calibrated_model_after_original_ini_is_removed(configured):
     from ao_core.io.ini import read_ini_source
 

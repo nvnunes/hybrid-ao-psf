@@ -213,11 +213,8 @@ class MastselModel(_PhysicalRecord, BaseModel):
         if request.ngs_flux is not None:
             ngs_flux = request.ngs_flux
         else:
-            zeropoint = request.ngs_magnitude_zeropoint
-            if zeropoint is None:
-                zeropoint = self.ngs_magnitude_zeropoint
             zeropoint = _positive_scalar(
-                zeropoint,
+                self.ngs_magnitude_zeropoint,
                 u.photon / (u.m**2 * u.s),
                 "ngs_magnitude_zeropoint",
                 dtype=request.dtype,

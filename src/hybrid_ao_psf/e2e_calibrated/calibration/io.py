@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass, fields
 from pathlib import Path
 
@@ -229,8 +231,25 @@ class CalibrationFile:
 
     def verify(self) -> None:
         """Reject missing or changed file bytes, without loading native/model code."""
-        if _digest(self.path) != self.sha256:
-            raise ValueError(f"Calibration file content changed: {self.path}")
+        with self._open_verified():
+            pass
+
+    @contextmanager
+    def _open_verified(self):
+        """Hash and read one open file, rejecting replacement or writes during use."""
+        with self.path.open("rb") as stream:
+            before = _file_revision(os.fstat(stream.fileno()))
+            if hashlib.file_digest(stream, "sha256").hexdigest() != self.sha256:
+                raise ValueError(f"Calibration file content changed: {self.path}")
+            stream.seek(0)
+            yield stream
+            if _file_revision(self.path.stat()) != before:
+                raise ValueError(f"Calibration file content changed: {self.path}")
+
+
+def _file_revision(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    """Identify the opened file and detect writes, even after resetting mtime."""
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 @dataclass(frozen=True)
@@ -290,6 +309,13 @@ def read_calibration_model_files(path: str | Path) -> CalibrationModelFiles:
         TypeError: If the manifest does not contain an object.
         ValueError: If the path, manifest fields or checksum is invalid.
     """
+    _, model_files = _read_calibration_manifest(path)
+    model_files.verify()
+    return model_files
+
+
+def _read_calibration_manifest(path: str | Path) -> tuple[dict, CalibrationModelFiles]:
+    """Read manifest bytes and validate file declarations for verification or loading."""
     path = Path(path).expanduser().resolve()
     if path.name != "model.json":
         raise ValueError("model manifest must be model.json")
@@ -316,8 +342,6 @@ def read_calibration_model_files(path: str | Path) -> CalibrationModelFiles:
         if not array_file.is_relative_to(path.parent):
             raise ValueError("array file must remain within the model directory")
         array_files = (CalibrationFile(array_file, header["array_file_sha256"]),)
-    model_files = CalibrationModelFiles(
+    return header, CalibrationModelFiles(
         CalibrationFile(path, hashlib.sha256(raw).hexdigest()), array_files
     )
-    model_files.verify()
-    return model_files

@@ -17,7 +17,7 @@ from uuid import uuid4
 import numpy as np
 
 from ..._io import atomic_output_path
-from .io import _digest
+from .io import _digest, _read_calibration_manifest
 
 _PRODUCT_VERSIONS = {"hybrid-ao-psf-sensing-calibration": 3}
 
@@ -195,11 +195,7 @@ def save_manifest(path, header, *, diagnostics=None):
 
 def load_product(path, kind):
     """Read the exact envelope and verify array file checksums before numeric loading."""
-    from .io import read_calibration_model_files
-
-    path = Path(path).expanduser().resolve()
-    model_files = read_calibration_model_files(path)
-    header = json.loads(path.read_text())
+    header, model_files = _read_calibration_manifest(path)
     versions = (_PRODUCT_VERSIONS[kind],) if kind in _PRODUCT_VERSIONS else (1, 2)
     if (
         header.get("schema") != kind
@@ -219,8 +215,9 @@ def load_product(path, kind):
     elif {"precision", "producer_precision", "grid_precision"} & header.keys():
         raise ValueError("version 1 does not declare calibration precision")
     arrays = None
-    if "array_file" in header:
-        with np.load(path.parent / header["array_file"], allow_pickle=False) as saved:
+    if model_files.array_files:
+        (array_file,) = model_files.array_files
+        with array_file._open_verified() as stream, np.load(stream, allow_pickle=False) as saved:
             arrays = {key: saved[key] for key in saved.files}
         if header["version"] >= 2 and any(
             (
@@ -233,7 +230,7 @@ def load_product(path, kind):
             for name, value in arrays.items()
         ):
             raise ValueError("calibration array file precision disagrees with header")
-    model_files.verify()
+    model_files.manifest.verify()
     return header, arrays
 
 

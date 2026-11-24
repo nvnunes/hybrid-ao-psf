@@ -226,10 +226,6 @@ class HybridRequest(_PhysicalRecord):
             alternative to ``ngs_magnitude`` for models accepting flux.
         ngs_magnitude: Magnitude of each active guide star, when supplying
             magnitudes instead of effective flux.
-        ngs_magnitude_zeropoint: Optional positive zero-magnitude photon flux per
-            square metre per second. MASTSEL uses it for magnitude inputs,
-            falling back to the model's configured value when omitted. HO PSF-Driven
-            uses its configured zeropoint and rejects conflicting values.
         wavelength: Science wavelength.
         zenith_angle: Observation zenith angle.
         atmosphere: Optional physical atmosphere for this MASTSEL observation.
@@ -242,7 +238,6 @@ class HybridRequest(_PhysicalRecord):
     ngs_positions: u.Quantity
     ngs_flux: u.Quantity | None = None
     ngs_magnitude: u.Quantity | None = None
-    ngs_magnitude_zeropoint: u.Quantity | None = None
     wavelength: u.Quantity
     zenith_angle: u.Quantity
     atmosphere: AtmosphereConfig | None = None
@@ -276,14 +271,6 @@ class HybridRequest(_PhysicalRecord):
             ngs_magnitude = _observation_quantity(
                 self.ngs_magnitude, u.mag, "ngs_magnitude", ndim=1
             )
-        if self.ngs_magnitude_zeropoint is not None:
-            zeropoint = _observation_quantity(
-                self.ngs_magnitude_zeropoint, u.photon / (u.m**2 * u.s),
-                "ngs_magnitude_zeropoint", ndim=0,
-            )
-            if zeropoint.value <= 0:
-                raise ValueError("ngs_magnitude_zeropoint must be positive.")
-            object.__setattr__(self, "ngs_magnitude_zeropoint", zeropoint)
         ngs_input = ngs_flux if ngs_flux is not None else ngs_magnitude
         if len(self.ngs_positions) != len(ngs_input):
             raise ValueError(

@@ -20,9 +20,8 @@ Its value is `"mastsel"`.
 Pass a `MastselModel`, `E2ECalibratedModel` or `HoPsfDrivenModel` as `lo_model`
 to `simulate()`.
 `MastselModel` holds the INI text, NGS metric provider, non-PSD policy and
-optional covariance correction. For magnitudes, supply the positive scalar
-`ngs_magnitude_zeropoint` in `photon / (m2 s)` on the request. When omitted,
-MASTSEL uses the model's configured zeropoint. The engine uses
+optional covariance correction. For magnitude inputs, configure the model
+with a positive `ngs_magnitude_zeropoint` in `photon / (m2 s)`. The engine uses
 `telescope.TelescopeDiameter`, the first `sensor_LO.NumberLenslets` value,
 and `RTC.SensorFrameRate_LO` with `ao_core.photometry` to calculate
 WFS-effective photon rates once before calling MASTSEL.
@@ -206,8 +205,8 @@ For low-order predictions alone, `load_e2e_calibrated_model()` and
 
 For batch prediction, call `load_model_configuration(lo_model, ini)`, then
 `model = load_model(configuration)`. Supply each observation to
-`simulate(request, lo_model=model)`. MASTSEL magnitude requests require a
-zeropoint in the request or `[hybrid] ngs_magnitude_zeropoint` in the INI.
+`simulate(request, lo_model=model)`. For MASTSEL magnitude inputs, set
+`[hybrid] ngs_magnitude_zeropoint` in the model INI.
 HO PSF-Driven uses the INI's `NGSMagZeropoint`, available on the bound model
 as `fixed_ngs_magnitude_zeropoint`. The source can be an INI path or an
 AO Core `IniSource` containing the stored text, its parser and the original
