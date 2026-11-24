@@ -262,9 +262,8 @@ def read_controller_header(header, *, dtype=np.float64):
 
 
 def photometry_header(photometry):
-    """Serialize the magnitude convention and incident photons/frame zero point."""
+    """Serialize the incident photon count per frame at magnitude zero."""
     return {
-        "magnitude_band": photometry.magnitude_band,
         "photons_per_frame_zeropoint": float(
             photometry.photons_per_frame_zeropoint.value
         ),
@@ -272,15 +271,14 @@ def photometry_header(photometry):
 
 
 def read_photometry_header(header, *, dtype=np.float64):
-    """Validate the exact common photometric conversion declaration."""
+    """Read the zeropoint from current and earlier calibration files."""
     from astropy import units as u
 
     from .contracts import CalibrationPhotometry
 
-    if set(header) != {"magnitude_band", "photons_per_frame_zeropoint"}:
+    if set(header) - {"magnitude_band"} != {"photons_per_frame_zeropoint"}:
         raise ValueError("invalid photometry fields")
     return CalibrationPhotometry(
         dtype=dtype,
-        magnitude_band=header["magnitude_band"],
         photons_per_frame_zeropoint=header["photons_per_frame_zeropoint"] * u.photon,
     )

@@ -44,7 +44,7 @@ def _calibration(
         planes=planes,
         controller=FixedGainIntegrator(gain=0.3, delay=2, frame_rate=500 * u.Hz),
         photometry=CalibrationPhotometry(
-            magnitude_band="test", photons_per_frame_zeropoint=1e8 * u.photon
+            photons_per_frame_zeropoint=1e8 * u.photon
         ),
         sensing_wavelength=710 * u.nm,
         field_radius=60 * u.arcsec,
@@ -142,7 +142,6 @@ def test_ini_loader_resolves_zenith_template_relative_to_ini(tmp_path):
         "LoopGain_LO = 0.3\n"
         "LoopDelaySteps_LO = 2\n"
         "SensorFrameRate_LO = 500\n"
-        "NGSMagStandard = test\n"
         "NGSMagZeropoint = 1e8\n"
     )
 

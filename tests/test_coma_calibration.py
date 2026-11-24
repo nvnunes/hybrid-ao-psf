@@ -41,7 +41,6 @@ def measurement(angle):
         ),
         sensing_wavelength=710e-9 * u.m,
         photometry=CalibrationPhotometry(
-            magnitude_band="fixture",
             photons_per_frame_zeropoint=1e8 * u.photon,
             dtype=np.float64,
         ),

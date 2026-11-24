@@ -98,7 +98,6 @@ def synthetic():
         gain=0.3, delay=2, frame_rate=500 * u.Hz, dtype=np.float64
     )
     photometry = CalibrationPhotometry(
-        magnitude_band="fixture",
         photons_per_frame_zeropoint=1e8 * u.photon,
         dtype=np.float64,
     )
@@ -597,7 +596,10 @@ assert result.displacement_distribution.covariance.shape == (1,2,2)
             model,
             coma=replace(
                 model.coma,
-                photometry=replace(model.coma.photometry, magnitude_band="other"),
+                photometry=replace(
+                    model.coma.photometry,
+                    photons_per_frame_zeropoint=2e8 * u.photon,
+                ),
             ),
         )
     (tmp_path / "coma/model.json").unlink()

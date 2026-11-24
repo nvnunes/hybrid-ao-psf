@@ -90,7 +90,7 @@ class TelemetryCalibration(_CalibrationWorkflow):
         reconstructor_path: HDF5 centroid-noise grid and validation cases.
         planes: Telemetry files with distinct zenith angles, in processing order.
         controller: Fixed integrator used for filtering and noise simulation.
-        photometry: NGS magnitude convention and incident photons per WFS frame.
+        photometry: Incident photons per WFS frame at magnitude zero.
         sensing_wavelength: WFS wavelength as a physical length.
         field_radius: Angular radius of the sensing model's calibrated field.
         obscuration_ratio: Central obscuration diameter divided by pupil diameter.
@@ -669,7 +669,6 @@ def load_telemetry_calibration(
         dtype=config.dtype,
     )
     photometry = CalibrationPhotometry(
-        magnitude_band=system.get("NGSMagStandard", ""),
         photons_per_frame_zeropoint=read_ini_scalar(
             system, "NGSMagZeropoint", label="system.NGSMagZeropoint"
         )

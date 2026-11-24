@@ -253,7 +253,7 @@ def test_sensing_spot_rejects_unrepresentable_flux(pixel_value):
 
 def test_photometry_is_generic_and_preserves_incident_count_convention():
     conversion = CalibrationPhotometry(
-        magnitude_band="test band", photons_per_frame_zeropoint=1e8 * u.photon
+        photons_per_frame_zeropoint=1e8 * u.photon
     )
     np.testing.assert_allclose(
         conversion.magnitude_to_photons_per_frame([0, 5, 10] * u.mag).value,

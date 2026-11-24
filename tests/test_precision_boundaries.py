@@ -123,7 +123,7 @@ def test_promoted_sensing_prediction_and_noise_draw_keep_source_grid_points(sour
             ),
             controller=FixedGainIntegrator(gain=0.3, delay=2, frame_rate=500 * u.Hz),
             photometry=CalibrationPhotometry(
-                magnitude_band="R", photons_per_frame_zeropoint=1e8 * u.photon
+                photons_per_frame_zeropoint=1e8 * u.photon
             ),
         )
         for x in (0.1, 1.1)

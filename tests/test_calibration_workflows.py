@@ -55,7 +55,6 @@ class SyntheticCalibration(E2ECalibration):
     def photometry(self, zenith_angle):
         self._native()
         return CalibrationPhotometry(
-            magnitude_band="fixture",
             photons_per_frame_zeropoint=1e8 * u.photon,
             dtype=self.configuration.dtype,
         )

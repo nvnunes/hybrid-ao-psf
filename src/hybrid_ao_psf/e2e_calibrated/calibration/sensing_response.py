@@ -247,7 +247,7 @@ class SensingResponseModel:
 
     @property
     def photometry(self) -> CalibrationPhotometry:
-        """Return the measured magnitude convention and incident-count conversion."""
+        """Return the incident photon-count zeropoint used for the calibration."""
         return self._photometry
 
     @property
@@ -645,7 +645,6 @@ def build_sensing_response(
             item.controller.gain != first.controller.gain
             or item.controller.delay != first.controller.delay
             or item.controller.frame_rate != first.controller.frame_rate
-            or item.photometry.magnitude_band != first.photometry.magnitude_band
             or item.photometry.photons_per_frame_zeropoint
             != first.photometry.photons_per_frame_zeropoint
             or item.displacement != first.displacement

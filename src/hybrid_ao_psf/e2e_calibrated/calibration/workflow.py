@@ -340,7 +340,7 @@ class E2ECalibration(_CalibrationWorkflow, ABC):
 
     @abstractmethod
     def photometry(self, zenith_angle: u.Quantity) -> CalibrationPhotometry:
-        """Read the native magnitude convention and incident photon-count zero point.
+        """Read the native incident photon-count zeropoint.
 
         Args:
             zenith_angle: Zenith angle that identifies the native setup.

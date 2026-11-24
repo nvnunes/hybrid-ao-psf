@@ -351,7 +351,6 @@ def main(ini: Path, ngs_metrics_path: Path, output_dir: Path) -> None:
     if frame_rate_hz <= 0:
         raise ValueError("[system] SensorFrameRate_LO must be positive.")
     photometry = CalibrationPhotometry(
-        magnitude_band=system["NGSMagStandard"],
         photons_per_frame_zeropoint=(system.getfloat("NGSMagZeropoint") * u.photon),
         dtype=config.dtype,
     )

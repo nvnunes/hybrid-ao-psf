@@ -84,7 +84,6 @@ def test_reusable_sensing_measurements_preserve_raw_means_pairing_and_statistics
             gain=0.3, delay=2, frame_rate=500 * u.Hz, dtype=np.float64
         ),
         photometry=CalibrationPhotometry(
-            magnitude_band="fixture",
             photons_per_frame_zeropoint=1e8 * u.photon,
             dtype=np.float64,
         ),
@@ -127,7 +126,6 @@ def test_complete_sensing_noise_simulation_shape_fit_and_roundtrip(tmp_path):
         gain=0.3, delay=2, frame_rate=500 * u.Hz, dtype=np.float64
     )
     photometry = CalibrationPhotometry(
-        magnitude_band="fixture",
         photons_per_frame_zeropoint=1e8 * u.photon,
         dtype=np.float64,
     )
@@ -388,7 +386,6 @@ def test_shared_controller_cadence_matches_saved_sensing_precision(tmp_path, dty
         ),
         controller=controller,
         photometry=CalibrationPhotometry(
-            magnitude_band="fixture",
             photons_per_frame_zeropoint=1e8 * u.photon,
             dtype=dtype,
         ),

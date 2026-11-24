@@ -30,6 +30,7 @@ from .products import (
     immutable_metadata,
     load_product,
     photometry_header,
+    read_photometry_header,
     save_product,
 )
 
@@ -57,7 +58,7 @@ class ComaCalibrationMeasurements(_PhysicalRecord):
         sensing_wavelength: Positive WFS reference wavelength. It preserves the
             retained optimizer's phase-to-OPD numerical conditioning only;
             fitted response and prediction always use mas/nm OPD.
-        photometry: Measured magnitude convention and incident-count zero point.
+        photometry: Incident photon-count zeropoint used for the measurements.
         settings: Wavefront and detector-noise sampling settings.
         bootstrap_seed: Recorded resampling seed for imported measurements.
             Defaults to the fixed seed used for new measurements.
@@ -119,7 +120,7 @@ class ComaResponseModel(_PhysicalRecord):
         m_half: Magnitude at half response, inside the measured magnitude range.
         magnitude_range: Two increasing measured magnitude limits.
         zenith_range: Two increasing measured angular viewing limits.
-        photometry: Explicit magnitude convention and incident-count conversion.
+        photometry: Incident photon-count zeropoint used for fitting.
 
     The response is (a0+b*(airmass-1))/(1+10**(0.4*(m-m_half))). No native
     wavelength or E2E software is used at evaluation; coma is already OPD.
@@ -373,7 +374,6 @@ def build_coma_calibration(
         if (
             not np.array_equal(item.response.magnitudes.value, magnitudes)
             or item.sensing_wavelength != first.sensing_wavelength
-            or item.photometry.magnitude_band != first.photometry.magnitude_band
             or item.photometry.photons_per_frame_zeropoint
             != first.photometry.photons_per_frame_zeropoint
         ):
@@ -499,12 +499,9 @@ def load_coma_calibration(path: str | Path) -> ComaResponseModel:
         or header["units"]
         != {"response": "mas/nm", "magnitude": "mag", "zenith": "deg"}
         or set(header["parameters"]) != {"a0_mas_per_nm", "b_mas_per_nm", "m_half_mag"}
-        or set(header["photometry"])
-        != {"magnitude_band", "photons_per_frame_zeropoint"}
     ):
         raise ValueError("invalid coma model fields/units")
     coefficients = header["parameters"]
-    photometry = header["photometry"]
     return ComaResponseModel(
         dtype=header.get("precision", np.float64),
         producer_dtype=header.get("producer_precision"),
@@ -514,11 +511,8 @@ def load_coma_calibration(path: str | Path) -> ComaResponseModel:
         m_half=coefficients["m_half_mag"] * u.mag,
         magnitude_range=header["magnitude_range"] * u.mag,
         zenith_range=header["zenith_range_deg"] * u.deg,
-        photometry=CalibrationPhotometry(
-            dtype=header.get("precision", np.float64),
-            magnitude_band=photometry["magnitude_band"],
-            photons_per_frame_zeropoint=photometry["photons_per_frame_zeropoint"]
-            * u.photon,
+        photometry=read_photometry_header(
+            header["photometry"], dtype=header.get("precision", np.float64)
         ),
     )
 
@@ -591,11 +585,8 @@ def load_coma_measurements(path: str | Path) -> ComaCalibrationMeasurements:
             or header["version"] not in (1, 2)
             or header["units"] != _UNITS
             or set(saved.files) != {"__header__", *_FIELDS}
-            or set(header["photometry"])
-            != {"magnitude_band", "photons_per_frame_zeropoint"}
         ):
             raise ValueError("invalid coma measurements schema/units/fields")
-        photometry = header["photometry"]
         settings = dict(header["settings"])
         bootstrap_seed = settings.pop("bootstrap_seed", _BOOTSTRAP_SEED)
         return ComaCalibrationMeasurements(
@@ -606,11 +597,8 @@ def load_coma_measurements(path: str | Path) -> ComaCalibrationMeasurements:
                 **{name: saved[name] * u.Unit(_UNITS[name]) for name in _FIELDS},
             ),
             sensing_wavelength=header["sensing_wavelength_m"] * u.m,
-            photometry=CalibrationPhotometry(
-                dtype=header.get("precision", np.float64),
-                magnitude_band=photometry["magnitude_band"],
-                photons_per_frame_zeropoint=photometry["photons_per_frame_zeropoint"]
-                * u.photon,
+            photometry=read_photometry_header(
+                header["photometry"], dtype=header.get("precision", np.float64)
             ),
             settings=ComaCalibrationSettings(**settings),
             bootstrap_seed=bootstrap_seed,

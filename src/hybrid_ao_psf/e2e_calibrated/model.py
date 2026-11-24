@@ -74,7 +74,7 @@ class E2ECalibratedModel(BaseModel):
 
     Attributes:
         covariance: Six calibrated covariance functions and fixed controller.
-        coma: Primary-coma response h and saved photometry convention.
+        coma: Primary-coma response h and saved photon-count zeropoint.
         sensing: Scalar gains, per-axis variances and noise-mixture shape.
         reconstructor: Separate calibrated pre-filter noise prior.
         ngs_metrics: Immutable NGS HO EE/FWHM/Strehl interpolator.
@@ -135,11 +135,10 @@ class E2ECalibratedModel(BaseModel):
         coma_photometry = self.coma.photometry
         sensing_photometry = self.sensing.response.photometry
         if (
-            coma_photometry.magnitude_band != sensing_photometry.magnitude_band
-            or coma_photometry.photons_per_frame_zeropoint
+            coma_photometry.photons_per_frame_zeropoint
             != sensing_photometry.photons_per_frame_zeropoint
         ):
-            raise ValueError("coma and sensing photometry conventions differ")
+            raise ValueError("coma and sensing photometry zeropoints differ")
         object.__setattr__(self, "_input_files", _freeze_input_files(self._input_files))
 
     @property

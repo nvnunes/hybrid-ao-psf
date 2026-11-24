@@ -38,20 +38,16 @@ class CalibrationPhotometry(_PhysicalRecord):
 
     Attributes:
         dtype: Real calculation/state precision, float32 by default or float64.
-        magnitude_band: Explicit calibration magnitude convention, e.g. R.
         photons_per_frame_zeropoint: Positive zero-magnitude incident photon
             count per frame, including the native photon budget before cropping.
     """
 
-    magnitude_band: str
     photons_per_frame_zeropoint: u.Quantity
 
     dtype: DTypeLike = field(default=np.float32, kw_only=True)
 
     def __post_init__(self):
         object.__setattr__(self, "dtype", validate_psf_dtype(self.dtype))
-        if not isinstance(self.magnitude_band, str) or not self.magnitude_band.strip():
-            raise ValueError("magnitude_band must be a nonempty convention name")
         count = _quantity(
             self.photons_per_frame_zeropoint,
             u.photon,
