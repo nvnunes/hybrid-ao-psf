@@ -175,19 +175,16 @@ assign celestial north or east to either Cartesian axis.
 Interpolator files use project-owned schema identities and explicit versions.
 Standalone HDF5 results use the shared AO Core format.
 
-PSF image interpolation data uses a version-3 pickle with identity
-`hybrid_ao_psf_science_ho_psf_interpolator` and a SciPy regular-grid evaluator.
-The image interpolator caches this evaluator for repeated calls, building it on
-first use or loading it from the saved file. Changing precision creates a new
-interpolator with its own evaluator. Pixel arrays retain float32 by default or
-explicit float64. SciPy's linear image evaluation uses float64 intermediates,
-and Hybrid returns the pixels at the selected dtype. Loading validates and
-preserves stored precision by default. PSF metric
-state may contain ready-to-evaluate SciPy RBF
-objects and uses a version-4 pickle with identity
-`hybrid_ao_psf_ngs_ho_metric_interpolator`. Pickle-owned classes resolve only
-through stable `hybrid_ao_psf` module paths. Both pickle inputs must be trusted, while all file writers protect existing
-destinations with atomic replacement.
+PSF image interpolation files use the identity
+`hybrid_ao_psf_science_ho_psf_interpolator`. Version 3 stores a SciPy regular-grid
+evaluator. Version 4 stores the RBF method, coordinate scaling, source pixels
+and the fitted weight evaluator. The loader restores the evaluator for reuse.
+Image pixels use float32 by default and support explicit float64. The RBF
+weights and image sums use float64 arithmetic. Loading preserves stored pixel
+precision by default. PSF metric files use version 4 with identity
+`hybrid_ao_psf_ngs_ho_metric_interpolator` and may contain ready-to-evaluate
+SciPy RBF objects. Pickle-owned classes use stable `hybrid_ao_psf` module paths.
+Both pickle inputs must be trusted, and file writers use atomic replacement.
 Both formats store `grid_precision` alongside the interpolation data. Metric
 files use the current format with the selected `interpolation_type` and
 interpolation data. Metric builders

@@ -20,12 +20,18 @@ psfs = build_psf_interpolator(samples)
 prediction = psfs.evaluate(x=x, y=y, wavelength=wavelength, zenith_angle=zenith_angle)
 ```
 
-The interpolation data consists of explicit axes, grids and physical metadata.
-Evaluation uses a cached SciPy regular-grid evaluator, built on first use or
-loaded from the saved file. Repeated calls reuse it without a separate
-preparation step.
-`save_psf_interpolator()` writes a version-3 pickle with identity
-`hybrid_ao_psf_science_ho_psf_interpolator`. Loading returns ready-to-evaluate read-only state.
+The default method fits a regular linear grid. Choose `method="joint_rbf"`
+to fit field positions and airmass together at one wavelength. Choose
+`method="spatial_rbf"` to fit field positions and interpolate linearly in
+airmass and wavelength. RBF methods accept paired field samples and fit
+thin-plate spline weights with a linear polynomial and zero smoothing.
+Evaluation uses the bounding ranges of the sampled field, airmass and
+wavelength. Pixel scale varies linearly over the sampled physical axes.
+
+`save_psf_interpolator()` writes a versioned pickle with identity
+`hybrid_ao_psf_science_ho_psf_interpolator`. Version 3 stores the fitted linear
+grid. Version 4 stores the RBF method, source cubes, fitted weights and physical
+metadata. `load_psf_interpolator()` opens both versions for immediate evaluation.
 PSF images and metrics use float32 by default. Pass `dtype=np.float64` to
 `build_psf_interpolator()` when source precision must be retained,
 for example for fixed-spot WFS calibration. Both stored grids and provider

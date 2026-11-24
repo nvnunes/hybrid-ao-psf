@@ -1,9 +1,4 @@
-"""Interpolate PSF images over a rectangular field grid.
-
-Image interpolation uses the field and any varying airmass and wavelength axes.
-Pixel scale varies only with airmass and wavelength. Saved files carry
-the fitted image grid and its metadata for reuse.
-"""
+"""Interpolate PSF images at field positions, airmass and wavelength."""
 
 from __future__ import annotations
 
@@ -22,7 +17,7 @@ from ao_core.stats import (
 )
 from astropy import units as u
 from numpy.typing import DTypeLike
-from scipy.interpolate import RegularGridInterpolator
+from scipy.interpolate import RBFInterpolator, RegularGridInterpolator
 
 from .._units import _PhysicalRecord, quantity_value, require_quantity
 from .._validation import (
@@ -32,6 +27,7 @@ from .._validation import (
 )
 from ..contracts import PsfPrediction
 from ._core import (
+    _ReadOnlyRbfInterpolator,
     axis_index,
     cast_interpolator_value,
     clip_rectangular_field_coordinates,
@@ -57,6 +53,9 @@ from ._core import (
 # Retain the file type identifier used by existing PSF files.
 PSF_FILE_KIND = "hybrid_ao_psf_science_ho_psf_interpolator"
 PSF_FILE_VERSION = 3
+_RBF_PSF_FILE_VERSION = 4
+_RBF_METHODS = frozenset({"joint_rbf", "spatial_rbf"})
+_RBF_PIXEL_BLOCK = 4096
 PSF_FIELD_COORDINATE_ATOL = 1.0e-6 * u.arcsec
 COORD_AIRMASS = "airmass"
 COORD_WAVELENGTH = "wavelength"
@@ -139,21 +138,23 @@ class PsfComparisonSummary:
 
 @dataclass(frozen=True)
 class PsfInterpolator(_PhysicalRecord):
-    """Read-only rectangular PSF grid built from samples or loaded from disk.
+    """Read-only PSF interpolator built from samples or loaded from disk.
 
     Physical coordinates with one sampled value stay fixed. Coordinates that
     vary add array axes before the field axes. Loaded interpolators are ready
     to evaluate requested coordinates.
 
     Attributes:
+        method: Rectangular, joint RBF or spatial RBF image interpolation.
         coordinate_order: Array axes of ``psf_grid``, in order. The optional
-            airmass and wavelength axes precede the field axes ``y`` and ``x``.
+            airmass and wavelength axes precede the spatial axes. Rectangular
+            files store ``y`` and ``x`` axes. RBF files store one field-point axis.
         zenith_angle_axis: Sampled zenith angles in degrees. Empty when the
             source provides no zenith-angle samples.
         airmass_axis: Dimensionless airmasses corresponding to the zenith angles.
         wavelength_axis: Sampled wavelengths in micrometres.
-        x: Rectangular field x-axis in arcseconds.
-        y: Rectangular field y-axis in arcseconds.
+        x: Field x-axis or paired RBF sample x-coordinates in arcseconds.
+        y: Field y-axis or paired RBF sample y-coordinates in arcseconds.
         psf_shape: Number of rows and columns in each PSF image.
         pixel_scale_grid: Angular pixel scale in milliarcseconds on the varying
             physical axes. A scalar when both physical coordinates are fixed.
@@ -176,6 +177,8 @@ class PsfInterpolator(_PhysicalRecord):
     tel_diameter: u.Quantity
     tel_pupil: u.Quantity
     psf_grid: np.ndarray
+    method: str = field(default="rectangular", kw_only=True)
+    _rbf: _PsfRbf | None = field(default=None, kw_only=True, repr=False)
     grid_precision: DTypeLike | None = field(default=None, kw_only=True)
     dtype: DTypeLike = field(default=np.float32, kw_only=True)
     _cached_evaluator: RegularGridInterpolator | None = field(
@@ -216,6 +219,8 @@ class PsfInterpolator(_PhysicalRecord):
     def _with_dtype(self, dtype: DTypeLike) -> PsfInterpolator:
         """Copy fitted values at dtype, retaining coordinate rounding precision."""
         dtype = validate_psf_dtype(dtype)
+        if self._rbf is not None:
+            return replace(self, dtype=dtype)
         names = (
             "zenith_angle_axis",
             "airmass_axis",
@@ -277,6 +282,40 @@ class PsfInterpolator(_PhysicalRecord):
             x=x,
             y=y,
         )
+
+
+@dataclass(frozen=True)
+class _PsfRbf:
+    """Scaled thin-plate spline that evaluates weights for the source images."""
+
+    mean: np.ndarray
+    scale: np.ndarray
+    weights: _ReadOnlyRbfInterpolator
+
+    @classmethod
+    def fit(cls, coordinates: np.ndarray) -> _PsfRbf:
+        mean = coordinates.mean(axis=0)
+        scale = coordinates.std(axis=0)
+        if (
+            np.any(scale == 0)
+            or np.linalg.matrix_rank(coordinates - mean) < coordinates.shape[1]
+        ):
+            raise ValueError("PSF RBF samples must span all fitted coordinates.")
+        weights = RBFInterpolator(
+            (coordinates - mean) / scale,
+            np.eye(len(coordinates)),
+            kernel="thin_plate_spline",
+            degree=1,
+            smoothing=0,
+        )
+        return cls(
+            make_read_only(mean),
+            make_read_only(scale),
+            _ReadOnlyRbfInterpolator(weights),
+        )
+
+    def evaluate(self, coordinates: np.ndarray) -> np.ndarray:
+        return self.weights((coordinates - self.mean) / self.scale)
 
 
 # Image and metadata validation
@@ -348,7 +387,7 @@ def _validate_and_convert_zenith_angles(
 
 
 def _validate_and_convert_psf_samples(
-    samples: PsfSamples, *, dtype: np.dtype
+    samples: PsfSamples, *, dtype: np.dtype, coordinate_dtype: np.dtype | None = None
 ) -> PsfSamples:
     """Validate image samples and express their physical metadata per cube."""
     if not isinstance(samples, PsfSamples):
@@ -358,13 +397,14 @@ def _validate_and_convert_psf_samples(
         samples.psfs, label="psfs", num_points=coordinates.shape[0], dtype=dtype
     )
     num_cubes = psfs.shape[0]
+    coordinate_dtype = dtype if coordinate_dtype is None else coordinate_dtype
     wavelength = _validate_and_convert_cube_values(
         samples.wavelength,
         unit=u.um,
         label="wavelength",
         length=num_cubes,
         positive=True,
-        dtype=dtype,
+        dtype=coordinate_dtype,
     )
     pixel_scale = _validate_and_convert_cube_values(
         samples.pixel_scale,
@@ -372,18 +412,22 @@ def _validate_and_convert_psf_samples(
         label="pixel_scale",
         length=num_cubes,
         positive=True,
-        dtype=dtype,
+        dtype=coordinate_dtype,
     )
     zenith_angle = _validate_and_convert_zenith_angles(
         samples.zenith_angle,
         label="zenith_angle",
         length=num_cubes,
-        dtype=dtype,
+        dtype=coordinate_dtype,
     )
     return PsfSamples(
-        x=quantity_value(samples.x, u.arcsec, label="x", dtype=dtype).reshape(-1)
+        x=quantity_value(
+            samples.x, u.arcsec, label="x", dtype=coordinate_dtype
+        ).reshape(-1)
         * u.arcsec,
-        y=quantity_value(samples.y, u.arcsec, label="y", dtype=dtype).reshape(-1)
+        y=quantity_value(
+            samples.y, u.arcsec, label="y", dtype=coordinate_dtype
+        ).reshape(-1)
         * u.arcsec,
         psfs=psfs,
         wavelength=wavelength,
@@ -576,9 +620,13 @@ def _validate_fixed_value(
 def _validate_field_coordinates(
     interpolator: PsfInterpolator, coordinates: np.ndarray
 ) -> None:
+    x = interpolator.x.to_value(u.arcsec)
+    y = interpolator.y.to_value(u.arcsec)
+    if interpolator._rbf is not None:
+        x, y = np.array([x.min(), x.max()]), np.array([y.min(), y.max()])
     validate_rectangular_field_coordinates(
-        interpolator.x.to_value(u.arcsec),
-        interpolator.y.to_value(u.arcsec),
+        x,
+        y,
         coordinates,
         label="PSF",
         atol=PSF_FIELD_COORDINATE_ATOL.to_value(u.arcsec),
@@ -589,6 +637,10 @@ def _clip_field_coordinates(
     interpolator: PsfInterpolator, coordinates: np.ndarray
 ) -> np.ndarray:
     """Clip validated coordinates to the interpolator's field bounds."""
+    if interpolator._rbf is not None:
+        lower = [interpolator.x.value.min(), interpolator.y.value.min()]
+        upper = [interpolator.x.value.max(), interpolator.y.value.max()]
+        return np.clip(coordinates, lower, upper)
     return clip_rectangular_field_coordinates(
         interpolator.x.to_value(u.arcsec),
         interpolator.y.to_value(u.arcsec),
@@ -659,8 +711,10 @@ def _physical_coordinate_values(
         if values[name] < axis[0] - bound or values[name] > axis[-1] + bound:
             raise ValueError(f"{name} outside calibrated range")
         # Older libraries can store grid axes more precisely than their pixels.
-        rounded = float(interpolator.dtype.type(values[name]))
-        values[name] = float(np.clip(rounded, float(axis[0]), float(axis[-1])))
+        value = values[name]
+        if interpolator.method == "rectangular":
+            value = float(interpolator.dtype.type(value))
+        values[name] = float(np.clip(value, float(axis[0]), float(axis[-1])))
     return values
 
 
@@ -769,7 +823,6 @@ def _evaluate_psf_interpolator(
     y: u.Quantity,
 ) -> PsfPrediction:
     """Evaluate images and physical metadata using the interpolator's cached evaluator."""
-    evaluator = interpolator._get_evaluator()
     coordinates = field_coordinates(x, y)
     _validate_field_coordinates(interpolator, coordinates)
     coordinates = _clip_field_coordinates(interpolator, coordinates)
@@ -778,11 +831,13 @@ def _evaluate_psf_interpolator(
         zenith_angle=zenith_angle,
         wavelength=wavelength,
     )
-    points = _evaluation_points(interpolator, physical_values, coordinates)
-    psfs = np.asarray(evaluator(points), dtype=interpolator.dtype).reshape(
-        coordinates.shape[0],
-        *interpolator.psf_shape,
-    )
+    if interpolator._rbf is None:
+        points = _evaluation_points(interpolator, physical_values, coordinates)
+        psfs = np.asarray(
+            interpolator._get_evaluator()(points), dtype=interpolator.dtype
+        ).reshape(coordinates.shape[0], *interpolator.psf_shape)
+    else:
+        psfs = _evaluate_psf_rbf(interpolator, physical_values, coordinates)
     pixel_scale = _interpolate_pixel_scale(interpolator, physical_values)
     _validate_psf_flux(psfs, label="predicted psfs")
     wavelength = float(physical_values[COORD_WAVELENGTH]) * u.um
@@ -797,6 +852,40 @@ def _evaluate_psf_interpolator(
             tel_pupil=interpolator.tel_pupil,
         ),
     )
+
+
+def _evaluate_psf_rbf(
+    interpolator: PsfInterpolator,
+    physical_values: Mapping[str, float],
+    xy: np.ndarray,
+) -> np.ndarray:
+    """Combine source images using the selected RBF and linear physical axes."""
+    rbf = interpolator._rbf
+    assert rbf is not None
+    if interpolator.method == "joint_rbf":
+        coordinates = np.column_stack(
+            (np.full(len(xy), physical_values[COORD_AIRMASS]), xy)
+        )
+        weights = rbf.evaluate(coordinates)
+        images = interpolator.psf_grid.reshape(-1, *interpolator.psf_shape)
+    else:
+        weights = rbf.evaluate(xy)
+        cubes = _cube_weights(interpolator, physical_values)
+        images = np.zeros(
+            (len(interpolator.x), *interpolator.psf_shape), dtype=np.float64
+        )
+        for weight, index in cubes:
+            images += weight * interpolator.psf_grid[index].astype(
+                np.float64, copy=False
+            )
+
+    # Evaluate in blocks to avoid making a double-precision copy of the entire bank.
+    pixels = images.reshape(len(images), -1)
+    interpolated = np.empty((len(xy), pixels.shape[1]), dtype=interpolator.dtype)
+    for start in range(0, pixels.shape[1], _RBF_PIXEL_BLOCK):
+        block = slice(start, start + _RBF_PIXEL_BLOCK)
+        interpolated[:, block] = weights @ pixels[:, block]
+    return interpolated.reshape(len(xy), *interpolator.psf_shape)
 
 
 # Comparison residuals
@@ -899,7 +988,10 @@ def _validate_interpolator(interpolator: PsfInterpolator) -> None:
     """Check coordinates, physical metadata and the pixel grid as a single file."""
     if not isinstance(interpolator, PsfInterpolator):
         raise TypeError("interpolator must be a PsfInterpolator instance.")
-    _validate_coordinate_order(tuple(interpolator.coordinate_order))
+    if interpolator.method == "rectangular":
+        _validate_coordinate_order(interpolator.coordinate_order)
+    elif interpolator.method not in _RBF_METHODS or interpolator._rbf is None:
+        raise ValueError("Unsupported PSF interpolation method or missing RBF.")
     if len(interpolator.psf_shape) != 2 or any(
         int(value) <= 0 for value in interpolator.psf_shape
     ):
@@ -925,11 +1017,16 @@ def _validate_interpolator(interpolator: PsfInterpolator) -> None:
             "fixed wavelength files must store exactly one wavelength_axis value."
         )
     if interpolator.x.ndim != 1 or interpolator.y.ndim != 1:
-        raise ValueError("x and y must be 1-D rectangular field axes.")
+        raise ValueError("x and y field coordinates must be one-dimensional.")
     if interpolator.x.size == 0 or interpolator.y.size == 0:
-        raise ValueError("x and y field axes must not be empty.")
-    if np.any(np.diff(interpolator.x) <= 0.0) or np.any(np.diff(interpolator.y) <= 0.0):
-        raise ValueError("x and y field axes must be strictly increasing.")
+        raise ValueError("x and y field coordinates must not be empty.")
+    if interpolator.method == "rectangular":
+        if np.any(np.diff(interpolator.x) <= 0.0) or np.any(
+            np.diff(interpolator.y) <= 0.0
+        ):
+            raise ValueError("x and y field axes must be strictly increasing.")
+    else:
+        _validate_psf_rbf(interpolator)
     physical_shape = _physical_grid_shape(interpolator)
     pixel_scale_grid = quantity_value(
         interpolator.pixel_scale_grid, u.mas, label="pixel_scale_grid", dtype=float
@@ -938,7 +1035,11 @@ def _validate_interpolator(interpolator: PsfInterpolator) -> None:
         raise ValueError(f"pixel_scale_grid shape must be {physical_shape}.")
     if not np.all(np.isfinite(pixel_scale_grid)):
         raise ValueError("pixel_scale_grid must contain only finite values.")
-    expected_psf_grid_shape = _expected_psf_grid_shape(interpolator)
+    expected_psf_grid_shape = (
+        _expected_psf_grid_shape(interpolator)
+        if interpolator._rbf is None
+        else (*physical_shape, len(interpolator.x), *interpolator.psf_shape)
+    )
     psf_grid = np.asarray(interpolator.psf_grid)
     if psf_grid.dtype != validate_psf_dtype(interpolator.dtype):
         raise ValueError("psf_grid precision must match dtype.")
@@ -949,6 +1050,51 @@ def _validate_interpolator(interpolator: PsfInterpolator) -> None:
     if not np.all(np.isfinite(psf_grid)):
         raise ValueError("psf_grid must contain only finite values.")
     _validate_psf_flux(psf_grid, label="psf_grid")
+
+
+def _rbf_coordinates(
+    method: str, airmass: u.Quantity, x: u.Quantity, y: u.Quantity
+) -> np.ndarray:
+    xy = field_coordinates(x, y)
+    if method == "spatial_rbf":
+        return xy
+    mass = airmass.to_value(u.one)
+    return np.column_stack((np.repeat(mass, len(xy)), np.tile(xy, (len(mass), 1))))
+
+
+def _validate_psf_rbf(interpolator: PsfInterpolator) -> None:
+    order = _coordinate_order_for_axes(
+        interpolator.zenith_angle_axis,
+        interpolator.wavelength_axis,
+    )
+    if interpolator.coordinate_order != (*order[:-2], "field"):
+        raise ValueError(
+            "RBF PSF axes must match the physical grid and paired field samples."
+        )
+    if interpolator.method == "joint_rbf" and order[:-2] != (COORD_AIRMASS,):
+        raise ValueError("joint_rbf requires multiple zenith angles at one wavelength.")
+    coordinates = _rbf_coordinates(
+        interpolator.method, interpolator.airmass_axis, interpolator.x, interpolator.y
+    )
+    rbf = interpolator._rbf
+    assert rbf is not None
+    mean, scale = coordinates.mean(axis=0), coordinates.std(axis=0)
+    if not np.array_equal(rbf.mean, mean) or not np.array_equal(rbf.scale, scale):
+        raise ValueError(
+            "Stored PSF RBF scaling does not match the source coordinates."
+        )
+    if np.any(scale <= 0):
+        raise ValueError("PSF RBF coordinate scales must be positive.")
+    evaluator = rbf.weights.__getstate__()
+    if (
+        evaluator.kernel != "thin_plate_spline"
+        or evaluator.neighbors is not None
+        or np.any(evaluator.smoothing)
+        or evaluator.d.shape != (len(coordinates), len(coordinates))
+        or np.max(evaluator.powers.sum(axis=1)) != 1
+        or not np.array_equal(evaluator.y, (coordinates - mean) / scale)
+    ):
+        raise ValueError("Stored PSF RBF evaluator does not match the weight fit.")
 
 
 def _interpolation_method(coordinate_order: tuple[str, ...]) -> str:
@@ -968,16 +1114,28 @@ def _to_file_contents(interpolator: PsfInterpolator) -> dict[str, Any]:
     if not isinstance(interpolator, PsfInterpolator):
         raise TypeError("interpolator must be a PsfInterpolator instance.")
     _validate_interpolator(interpolator)
-    evaluator = copy(interpolator._get_evaluator())
-    # SciPy has moved this helper between private modules; NumPy input is the
-    # supported coordinate contract and keeps the pickle usable across that move.
-    evaluator._asarray = np.asarray
+    if interpolator._rbf is None:
+        evaluator = copy(interpolator._get_evaluator())
+        # Preserve the NumPy coordinate contract across SciPy versions.
+        evaluator._asarray = np.asarray
+        version = PSF_FILE_VERSION
+        method = _interpolation_method(interpolator.coordinate_order)
+        model = {"prepared_psf_interpolator": evaluator}
+    else:
+        version = _RBF_PSF_FILE_VERSION
+        method = interpolator.method
+        model = {
+            "psf_samples": interpolator.psf_grid,
+            "coordinate_mean": interpolator._rbf.mean,
+            "coordinate_scale": interpolator._rbf.scale,
+            "weights": interpolator._rbf.weights,
+        }
     return {
         "kind": PSF_FILE_KIND,
-        "version": PSF_FILE_VERSION,
+        "version": version,
         "grid_precision": interpolator.grid_precision.name,
         "interpolation": {
-            "method": _interpolation_method(interpolator.coordinate_order),
+            "method": method,
             "coordinate_order": tuple(interpolator.coordinate_order),
         },
         "metadata": {
@@ -991,7 +1149,7 @@ def _to_file_contents(interpolator: PsfInterpolator) -> dict[str, Any]:
             "tel_diameter": interpolator.tel_diameter,
             "tel_pupil": interpolator.tel_pupil,
         },
-        "model": {"prepared_psf_interpolator": evaluator},
+        "model": model,
     }
 
 
@@ -1000,20 +1158,37 @@ def _from_file_contents(file_contents: Mapping[str, Any]) -> PsfInterpolator:
     validate_file_format(
         file_contents,
         kind=PSF_FILE_KIND,
-        versions=(PSF_FILE_VERSION,),
+        versions=(PSF_FILE_VERSION, _RBF_PSF_FILE_VERSION),
     )
     interpolation = dict(file_contents.get("interpolation", {}))
     coordinate_order = tuple(
         str(value) for value in interpolation.get("coordinate_order", ())
     )
-    _validate_coordinate_order(coordinate_order)
-    if interpolation.get("method") != _interpolation_method(coordinate_order):
-        raise ValueError("Unsupported PSF interpolation method.")
     interpolation_data = dict(file_contents.get("model", {}))
-    evaluator = interpolation_data.get("prepared_psf_interpolator")
-    if not isinstance(evaluator, RegularGridInterpolator):
-        raise TypeError("PSF file requires a RegularGridInterpolator evaluator.")
-    psf_grid = np.asarray(evaluator.values)
+    method = interpolation.get("method")
+    evaluator = None
+    rbf = None
+    if file_contents["version"] == PSF_FILE_VERSION:
+        _validate_coordinate_order(coordinate_order)
+        if method != _interpolation_method(coordinate_order):
+            raise ValueError("Unsupported PSF interpolation method.")
+        evaluator = interpolation_data.get("prepared_psf_interpolator")
+        if not isinstance(evaluator, RegularGridInterpolator):
+            raise TypeError("PSF file requires a RegularGridInterpolator evaluator.")
+        method = "rectangular"
+        psf_grid = np.asarray(evaluator.values)
+    else:
+        if method not in _RBF_METHODS:
+            raise ValueError("Unsupported PSF RBF interpolation method.")
+        weights = interpolation_data.get("weights")
+        if not isinstance(weights, _ReadOnlyRbfInterpolator):
+            raise TypeError("PSF RBF file requires a fitted weight evaluator.")
+        rbf = _PsfRbf(
+            make_read_only(np.asarray(interpolation_data.get("coordinate_mean"))),
+            make_read_only(np.asarray(interpolation_data.get("coordinate_scale"))),
+            weights,
+        )
+        psf_grid = np.asarray(interpolation_data.get("psf_samples"))
     dtype = validate_psf_dtype(psf_grid.dtype)
     metadata = dict(file_contents.get("metadata", {}))
     interpolator = PsfInterpolator(
@@ -1040,10 +1215,14 @@ def _from_file_contents(file_contents: Mapping[str, Any]) -> PsfInterpolator:
             metadata.get("tel_pupil"), u.one, label="metadata.tel_pupil"
         ),
         psf_grid=psf_grid,
+        method=method,
+        _rbf=rbf,
         dtype=dtype,
         grid_precision=file_grid_precision(file_contents),
     )
     _validate_interpolator(interpolator)
+    if evaluator is None:
+        return interpolator
     _validate_evaluator(interpolator, evaluator)
     if not np.shares_memory(evaluator.values, interpolator.psf_grid):
         # A pickle may contain writable storage. Attach a fresh linear
@@ -1060,8 +1239,9 @@ def build_psf_interpolator(
     samples: PsfSamples,
     *,
     dtype: DTypeLike = np.float32,
+    method: str = "rectangular",
 ) -> PsfInterpolator:
-    """Build a linear interpolator from a complete rectangular field grid.
+    """Build a PSF image interpolator from one or more sampled field cubes.
 
     An axis with multiple sampled values becomes an interpolation coordinate.
     Omitting zenith angles leaves field position and wavelength as the only
@@ -1071,7 +1251,11 @@ def build_psf_interpolator(
         samples: One PSF cube for each sampled zenith angle and wavelength
             combination. The PSFs are used at their supplied
             flux and in their supplied orientation.
-        dtype: Precision for fitted and returned pixels, float32 or float64.
+        dtype: Precision for stored and returned pixels, float32 or float64.
+        method: ``rectangular`` uses a complete linear grid. ``joint_rbf``
+            fits field position and airmass jointly at one wavelength.
+            ``spatial_rbf`` fits field position with linear interpolation in
+            airmass and wavelength. Both RBF methods use zero smoothing.
 
     Returns:
         A read-only PSF provider ready to evaluate or save.
@@ -1083,8 +1267,22 @@ def build_psf_interpolator(
     """
 
     dtype = validate_psf_dtype(dtype)
-    source_samples = samples
-    samples = _validate_and_convert_psf_samples(samples, dtype=dtype)
+    if method != "rectangular" and method not in _RBF_METHODS:
+        raise ValueError(f"Unsupported PSF interpolation method: {method!r}.")
+    grid_precision = (
+        coordinate_precision(
+            dtype, samples.x, samples.y, samples.zenith_angle, samples.wavelength
+        )
+        if isinstance(samples, PsfSamples)
+        else dtype
+    )
+    coordinate_dtype = np.dtype(np.float64) if method in _RBF_METHODS else dtype
+    samples = _validate_and_convert_psf_samples(
+        samples, dtype=dtype, coordinate_dtype=coordinate_dtype
+    )
+    if method in _RBF_METHODS:
+        return _build_psf_rbf(samples, method, grid_precision)
+
     field_x_axis, field_y_axis = rectangular_field_axes(
         samples.x,
         samples.y,
@@ -1122,14 +1320,57 @@ def build_psf_interpolator(
         tel_pupil=samples.tel_pupil,
         psf_grid=psf_grid,
         dtype=dtype,
-        grid_precision=coordinate_precision(
-            dtype,
-            source_samples.x,
-            source_samples.y,
-            source_samples.zenith_angle,
-            source_samples.wavelength,
-        ),
+        grid_precision=grid_precision,
     )._with_dtype(dtype)
+
+
+def _build_psf_rbf(
+    samples: PsfSamples, method: str, grid_precision: np.dtype
+) -> PsfInterpolator:
+    """Order the physical planes and fit a shared weight evaluator for their pixels."""
+    wavelength = unique_sorted(samples.wavelength.to_value(u.um), label="wavelength")
+    zenith = (
+        unique_sorted(samples.zenith_angle.to_value(u.deg), label="zenith_angle")
+        if samples.zenith_angle is not None
+        else np.empty(0)
+    )
+    order = _coordinate_order_for_axes(zenith, wavelength)
+    if method == "joint_rbf" and order[:-2] != (COORD_AIRMASS,):
+        raise ValueError("joint_rbf requires multiple zenith angles at one wavelength.")
+    shape = _varying_physical_shape(order, zenith, wavelength)
+    cube_indices = np.full(shape, -1, dtype=int)
+    for i, wave in enumerate(samples.wavelength.to_value(u.um)):
+        angle = None if samples.zenith_angle is None else samples.zenith_angle[i].value
+        index = _physical_grid_index(order, zenith, wavelength, angle, wave)
+        if cube_indices[index] != -1:
+            raise ValueError("Duplicate PSF cube for varying physical coordinates.")
+        cube_indices[index] = i
+    if np.any(cube_indices < 0):
+        raise ValueError(
+            "PSF samples must form a complete varying physical-coordinate grid."
+        )
+    xy = field_coordinates(samples.x, samples.y)
+    if len(np.unique(xy, axis=0)) != len(xy):
+        raise ValueError("Duplicate PSF RBF field points.")
+    airmass = zenith_angle_to_airmass(zenith * u.deg)
+    rbf = _PsfRbf.fit(_rbf_coordinates(method, airmass, samples.x, samples.y))
+    return PsfInterpolator(
+        coordinate_order=(*order[:-2], "field"),
+        zenith_angle_axis=zenith * u.deg,
+        airmass_axis=airmass,
+        wavelength_axis=wavelength * u.um,
+        x=samples.x,
+        y=samples.y,
+        psf_shape=samples.psfs.shape[-2:],
+        pixel_scale_grid=samples.pixel_scale[cube_indices],
+        tel_diameter=samples.tel_diameter,
+        tel_pupil=samples.tel_pupil,
+        psf_grid=samples.psfs[cube_indices],
+        method=method,
+        _rbf=rbf,
+        grid_precision=grid_precision,
+        dtype=samples.psfs.dtype,
+    )
 
 
 # Compare reference cubes
@@ -1222,7 +1463,7 @@ def save_psf_interpolator(
     *,
     overwrite: bool = False,
 ) -> None:
-    """Write a versioned pickle with the fitted image grid and its metadata.
+    """Write a versioned pickle with the fitted image interpolator and metadata.
 
     Create missing parent directories and save the file atomically.
 
@@ -1242,7 +1483,7 @@ def save_psf_interpolator(
 def load_psf_interpolator(
     path: Path, *, dtype: DTypeLike | None = None
 ) -> PsfInterpolator:
-    """Load a fitted image grid and its saved SciPy evaluator.
+    """Load a fitted image interpolator and its saved evaluator.
 
     Pickle reconstruction can execute Python code. Load only trusted files.
 
