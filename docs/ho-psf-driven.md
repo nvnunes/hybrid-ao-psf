@@ -22,8 +22,8 @@ It opens the sampled pupil and NGS HO image interpolator. Observation directions
 magnitudes, science wavelength, science PSF file and output destination are not
 required. Pass positions, NGS magnitudes and zenith angle as keyword arguments
 to `model.predict()` for the low-order distribution. For rendered science
-PSFs, pass a `HybridRequest` to `simulate()` with a science provider. Output precision follows `[hybrid] Precision` (default float32),
-with an optional `dtype` override on the loader.
+PSFs, pass a `HybridRequest` to `simulate()` with a science provider. The
+loader accepts `dtype` for output precision and defaults to float32.
 
 For a complete standalone observation, load the same model settings with its
 request and science/output paths:
@@ -51,7 +51,7 @@ these calculations across repeated observations.
 Physical calculations and cached state use float64/complex128. Completed
 displacement covariances convert to the selected output precision; debug
 diagnostics retain float64 calculation values.
-Science-image storage and convolution use the request precision. Changing
+Science-image storage and convolution use the model precision. Changing
 output precision preserves loaded physical state and does not reopen files.
 
 ## Physical Inputs

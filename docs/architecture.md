@@ -77,7 +77,7 @@ engine accepts either through `science_psfs`. Built and loaded interpolators
 are validated, ready to evaluate and reusable. Coordinate checks run inside
 evaluation; validation helpers are private. Public comparison operations measure
 interpolation errors against reference samples. The engine converts built-in
-providers internally when the request requires another precision. The combined
+providers internally at the model precision. The combined
 configuration uses AO Core's shared physical fields. Batch callers use
 `load_model_configuration(lo_model, ini)` for model settings and provider paths.
 Standalone `load_configuration(lo_model, ini)` uses the same selection and adds the
@@ -180,7 +180,9 @@ PSF image interpolation data uses a version-3 pickle with identity
 The image interpolator caches this evaluator for repeated calls, building it on
 first use or loading it from the saved file. Changing precision creates a new
 interpolator with its own evaluator. Pixel arrays retain float32 by default or
-explicit float64; loading validates and preserves that stored precision. PSF metric
+explicit float64. SciPy's linear image evaluation uses float64 intermediates,
+and Hybrid returns the pixels at the selected dtype. Loading validates and
+preserves stored precision by default. PSF metric
 state may contain ready-to-evaluate SciPy RBF
 objects and uses a version-4 pickle with identity
 `hybrid_ao_psf_ngs_ho_metric_interpolator`. Pickle-owned classes resolve only

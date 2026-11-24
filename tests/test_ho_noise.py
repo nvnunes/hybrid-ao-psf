@@ -44,7 +44,6 @@ def test_numerical_noise_is_repeatable_and_saved_without_inputs(
         config.request,
         ngs_positions=config.request.ngs_positions[indices],
         ngs_magnitude=config.request.ngs_magnitude[indices],
-        dtype=dtype,
     )
     model = HoPsfDrivenModel(config, dtype=dtype)
     result = simulate(request, provider, lo_model=model)
@@ -118,8 +117,7 @@ def test_numerical_blur_retains_shape_at_equal_total_covariance(side):
     padded = np.pad(image[0], ((start, side - start), (start, side - start)))
     expected = np.fft.ifft2(np.fft.fft2(padded) * otf * signal_otf).real
     expected = np.maximum(expected[start : start + side, start : start + side], 0)
-    # The reference Gaussian OTF uses the existing float32 image helper.
-    # Apply the planned peak-relative PSF gate to this float64 independent FFT.
+    # Both the signal OTF and the noise OTF are evaluated in double precision.
     np.testing.assert_allclose(
-        numerical[0], expected, rtol=0, atol=expected.max() * 1e-6
+        numerical[0], expected, rtol=0, atol=expected.max() * 2e-14
     )

@@ -26,6 +26,7 @@ from numpy.typing import DTypeLike
 from .._base_model import BaseModel
 from .._coordinates import _cartesian_to_polar
 from .._units import _PhysicalRecord
+from .._validation import validate_psf_dtype
 from ..config import HybridConfiguration
 from ..contracts import (
     HybridCtotCorrection,
@@ -51,6 +52,7 @@ class MastselModel(_PhysicalRecord, BaseModel):
             observation's atmosphere, field coordinates, wavelength and zenith angle
             to a separate copy of this configuration.
         ngs_metrics: Provider of NGS high-order EE, FWHM and Strehl.
+        dtype: Prediction output precision, float32 by default or float64.
         ngs_magnitude_zeropoint: Pre-aperture photon flux per area and second at
             magnitude zero, used when a magnitude request omits its zeropoint.
         non_psd_policy: Handling of materially non-PSD MASTSEL covariance.
@@ -127,7 +129,7 @@ class MastselModel(_PhysicalRecord, BaseModel):
             mastsel_ini: Complete MASTSEL INI text.
             science_psfs: Optional science HO image source for simulation.
             ngs_metric_file: Trusted file containing the NGS EE, FWHM and Strehl.
-            dtype: Metric evaluation precision. Defaults to the stored precision.
+            dtype: Prediction and metric evaluation precision. Defaults to float32.
             ngs_magnitude_zeropoint: Photon flux per area and second at magnitude zero.
             non_psd_policy: Handling of materially non-PSD covariance.
             ctot_correction: Optional correction to the native covariance.
@@ -136,10 +138,12 @@ class MastselModel(_PhysicalRecord, BaseModel):
             A model ready to evaluate NGS metrics for successive observations.
         """
         path = Path(ngs_metric_file).expanduser().resolve()
+        dtype = validate_psf_dtype(np.float32 if dtype is None else dtype)
         metrics = load_psf_metric_interpolator(path, dtype=dtype)
         return cls(
             mastsel_ini=mastsel_ini,
             ngs_metrics=metrics,
+            dtype=dtype,
             science_psfs=science_psfs,
             ngs_magnitude_zeropoint=ngs_magnitude_zeropoint,
             non_psd_policy=non_psd_policy,
@@ -150,8 +154,8 @@ class MastselModel(_PhysicalRecord, BaseModel):
     def _evaluate_ngs_metrics(self, request: HybridRequest) -> PsfMetricPrediction:
         """Evaluate the active stars in request order at the prediction precision."""
         provider = self.ngs_metrics
-        if isinstance(provider, PsfMetricInterpolator) and provider.dtype != request.dtype:
-            provider = provider._with_dtype(request.dtype)
+        if isinstance(provider, PsfMetricInterpolator) and provider.dtype != self.dtype:
+            provider = provider._with_dtype(self.dtype)
         metrics = provider.evaluate(
             zenith_angle=request.zenith_angle,
             x=request.ngs_positions[:, 0],
@@ -159,7 +163,7 @@ class MastselModel(_PhysicalRecord, BaseModel):
         )
         if metrics.ee.size != len(request.ngs_positions):
             raise ValueError("NGS provider output length does not match the request.")
-        return replace(metrics, dtype=request.dtype)
+        return replace(metrics, dtype=self.dtype)
 
     @property
     def _input_files(self) -> dict[str, str]:
@@ -217,7 +221,7 @@ class MastselModel(_PhysicalRecord, BaseModel):
                 self.ngs_magnitude_zeropoint,
                 u.photon / (u.m**2 * u.s),
                 "ngs_magnitude_zeropoint",
-                dtype=request.dtype,
+                dtype=self.dtype,
             )
             photometry = _mastsel_photometry(parser, lo_frame_rate, zeropoint)
             ngs_flux = magnitudes_to_effective_photons_per_second(

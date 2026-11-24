@@ -11,6 +11,7 @@ import numpy as np
 from astropy import units as u
 from numpy.typing import DTypeLike
 
+from ._validation import validate_psf_dtype
 from .contracts import (
     DiagnosticsLevel,
     HybridRequest,
@@ -34,13 +35,16 @@ class BaseModel:
     Attributes:
         science_psfs: Image provider shared across observations. Low-order
             prediction alone requires no science PSFs.
+        dtype: Prediction output precision, float32 by default or float64.
     """
 
     kind: ClassVar[LowOrderModel]
     accepts_observation_atmosphere: ClassVar[bool] = False
     science_psfs: PsfProvider | None = field(default=None, repr=False, compare=False)
+    dtype: DTypeLike = np.float32
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "dtype", validate_psf_dtype(self.dtype))
         if self.science_psfs is not None and not isinstance(self.science_psfs, PsfProvider):
             raise TypeError("science_psfs must implement PsfProvider.")
 
@@ -78,7 +82,6 @@ class BaseModel:
         zenith_angle: Sequence[u.Quantity],
         atmosphere: Sequence[AtmosphereConfig | None],
         diagnostics_level: DiagnosticsLevel | str = DiagnosticsLevel.NONE,
-        dtype: DTypeLike = np.float32,
     ) -> list[HybridRequest]:
         """Build one Hybrid request per observation, in input order.
 
@@ -90,7 +93,6 @@ class BaseModel:
             zenith_angle: Zenith angle for each observation.
             atmosphere: Optional atmosphere override for each observation.
             diagnostics_level: Diagnostics level shared by all observations.
-            dtype: Output precision shared by all observations.
 
         Returns:
             Validated requests in the same order as the supplied sequences.
@@ -125,7 +127,6 @@ class BaseModel:
                     zenith_angle=row_zenith_angle,
                     atmosphere=row_atmosphere,
                     diagnostics_level=diagnostics_level,
-                    dtype=dtype,
                 )
             )
         return requests
@@ -142,8 +143,8 @@ class BaseModel:
             raise ValueError("Science PSFs are required for simulation.")
         if not isinstance(provider, PsfProvider):
             raise TypeError("science_psfs must implement PsfProvider.")
-        if isinstance(provider, (PsfInterpolator, PsfFileProvider)) and provider.dtype != request.dtype:
-            provider = provider._with_dtype(request.dtype)
+        if isinstance(provider, (PsfInterpolator, PsfFileProvider)) and provider.dtype != self.dtype:
+            provider = provider._with_dtype(self.dtype)
         science = provider.evaluate(
             zenith_angle=request.zenith_angle,
             wavelength=request.wavelength,

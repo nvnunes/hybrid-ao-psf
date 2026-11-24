@@ -375,7 +375,8 @@ def _read_e2e_calibration_configuration(
             required=names,
             additional=("precision",),
         )
-        precision = parser["e2e"].get("precision", "float32")
+        if not prediction:
+            values["dtype"] = validate_psf_dtype(parser["e2e"].get("precision", "float32"))
     else:
         model_paths = {f"{_ini_key(name)}Path": name for name in _MODEL_KEYS}
         if prediction:
@@ -410,8 +411,8 @@ def _read_e2e_calibration_configuration(
         settings = parser["settings"] if parser.has_section("settings") else {}
         if unknown := settings.keys() - {"Precision"}:
             raise ValueError(f"Unknown keys in [settings]: {sorted(unknown)}")
-        precision = settings.get("Precision", "float32")
-    values["dtype"] = validate_psf_dtype(precision)
+        if not prediction:
+            values["dtype"] = validate_psf_dtype(settings.get("Precision", "float32"))
     for family, cls in _SETTINGS.items():
         section = f"calibration.{family}" if combined else family
         raw_values = dict(parser[section]) if parser.has_section(section) else {}

@@ -1,7 +1,5 @@
 """Scientific precision through blur, metrics and standalone persistence."""
 
-from dataclasses import replace
-
 import h5py
 import numpy as np
 import pytest
@@ -37,14 +35,14 @@ def test_complete_blur_statistics_and_result_keep_selected_values(
     y, x = np.mgrid[-4:5, -4:5]
     source = np.broadcast_to(np.exp(-(x * x + y * y) / 5.0), (2, 9, 9)).copy()
     source[:, 4, 4] += 1e-8
-    request = replace(_request(), dtype=dtype)
+    request = _request()
     science = _ScienceProvider(
         PsfPrediction(
             source, old.prediction.pixel_scale, old.prediction.metadata, dtype=dtype
         )
     )
     path = tmp_path / "result.h5"
-    result = save_simulation(path, request, science, lo_model=_model(ngs))
+    result = save_simulation(path, request, science, lo_model=_model(ngs, dtype=dtype))
     # Independent NumPy double FFT reference, with explicitly rounded inputs
     # in float32 mode; no engine OTF or padding helpers are used here.
     cov = (

@@ -38,7 +38,7 @@ Choose precision with `dtype` when building or loading an interpolator.
 Loading without `dtype` preserves stored precision. The interpolator retains
 `grid_precision`, the coarsest precision used for its coordinates, so coordinate
 validation allows rounding at grid boundaries. Hybrid applies
-`HybridRequest.dtype` internally without changing the caller's provider.
+the model dtype internally without changing the caller's provider.
 
 Source images must follow the [coordinate and image orientation contract](architecture.md#coordinate-and-image-orientation);
 interpolation does not rotate or flip their pixels.
@@ -71,7 +71,7 @@ saved images matching the wavelength, zenith angle, and field coordinates in
 request order. Coordinate comparison allows numerical rounding. A missing or
 duplicate match raises an error. All images returned by one call must share
 image dimensions, pixel scale, and telescope aperture. The constructor
-accepts `dtype`; Hybrid applies its request precision internally.
+accepts `dtype`; Hybrid applies its model dtype internally.
 
 After running the MASTSEL example, compare file and interpolator predictions
 at saved coordinates from the repository root.

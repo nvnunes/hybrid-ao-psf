@@ -283,7 +283,7 @@ class PsfInterpolator(_PhysicalRecord):
 
 
 def _validate_psf_flux(psfs: np.ndarray, *, label: str) -> None:
-    flux = np.sum(np.asarray(psfs, dtype=np.float64), axis=(-2, -1))
+    flux = np.sum(psfs, axis=(-2, -1), dtype=np.float64)
     if not np.all(np.isfinite(flux)):
         raise ValueError(f"{label} must have finite per-PSF total flux.")
     if np.any(flux <= 0.0):
@@ -1248,8 +1248,10 @@ def load_psf_interpolator(
 
     Args:
         path: Path to a saved PSF file.
-        dtype: Optional float32 or float64 evaluation precision. The default
-            preserves stored precision. Conversion retains coordinate rounding
+        dtype: Optional precision for the returned pixels, float32 or float64.
+            The default preserves stored precision. SciPy linear evaluation
+            uses float64 intermediates even with float32 input grids.
+            Conversion retains coordinate rounding
             precision and does not change the saved file.
 
     Returns:

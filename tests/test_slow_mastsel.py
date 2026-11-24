@@ -152,6 +152,7 @@ def test_real_mastsel_engine_matches_retained_hybrid_golden(tmp_path: Path) -> N
         ngs_metrics=load_psf_metric_interpolator(ngs_path),
         ngs_magnitude_zeropoint=configuration.ngs_magnitude_zeropoint,
         non_psd_policy=configuration.non_psd_policy,
+        dtype=configuration.dtype,
     )
     direct_flux_result = simulate(
         replace(

@@ -6,6 +6,14 @@ Hybrid library paths resolve relative to the INI.
 The loader assembles each model's INI coordinates into Cartesian `(x, y)` rows
 for `HybridRequest.science_positions` and `HybridRequest.ngs_positions`.
 
+## Prediction Precision
+
+Use CLI `--precision` or Python `dtype` when loading the prediction model.
+The default is float32. Standalone `run_configuration(..., dtype=...)` passes the
+selection to the model. Loaded providers use the model dtype and preserve their
+saved producer precision. Use [calibration settings](calibration.md#numerical-precision)
+to choose the precision of a calibration run.
+
 ## MASTSEL Configuration
 
 Existing MASTSEL sections retain their familiar names and fields. The separate `[hybrid]` section owns
@@ -33,15 +41,6 @@ Hybrid converts magnitudes to effective WFS photon rates using the MASTSEL
 telescope diameter and lenslet count. A legacy INI with `ngs_flux_photon_per_s`
 supplies effective rates directly. The INI loader converts them to equivalent
 magnitudes using the reference zeropoint of `1e10 photon / (m2 s)`.
-
-`precision = float32|float64` selects shared numerical state, calculations and
-outputs; the default is float32. Python `load_configuration(..., dtype=...)` or
-`run_configuration(..., dtype=...)` and CLI `--precision` override the INI.
-Omitting an override preserves the INI choice. `HybridRequest.dtype` supplies
-the same boundary to direct Python calls. Loaded concrete providers are
-prepared once for that precision, without changing their saved producer state.
-MASTSEL and native WFS arithmetic remain engine-owned; SciPy internal solver
-workspace may differ, while shared callbacks use the selected dtype.
 
 `non_psd_policy` is optional and defaults to `error`. The other accepted value
 is `clip`. `diagnostics_level` is optional and defaults to `none`. The
@@ -231,7 +230,6 @@ OutputPath = result.h5
 NGSMagnitude = [12, 14]
 NGSMagZeropoint = 1e10
 NoiseModel = gaussian
-Precision = float64
 DiagnosticsLevel = debug
 ```
 

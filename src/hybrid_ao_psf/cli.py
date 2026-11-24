@@ -35,7 +35,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--precision",
         choices=("float32", "float64"),
-        help="override configured precision",
+        help="prediction precision (default: float32)",
     )
     arguments = parser.parse_args(argv)
     try:

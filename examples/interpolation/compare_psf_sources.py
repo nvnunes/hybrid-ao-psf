@@ -44,7 +44,7 @@ def main(
     model = MastselModel.from_metric_file(
         mastsel_ini=configuration.mastsel_ini,
         ngs_metric_file=ngs_metrics,
-        dtype=request.dtype,
+        dtype=configuration.dtype,
         ngs_magnitude_zeropoint=configuration.ngs_magnitude_zeropoint,
         non_psd_policy=configuration.non_psd_policy,
     )

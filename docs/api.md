@@ -10,9 +10,9 @@ keyword-only inputs use Astropy quantities. Supply `science_positions` and
 row. Supply the WFS-effective photon rate as `ngs_flux` in `photon / s`, or
 supply `ngs_magnitude` in `mag`. Give one value per NGS in the same order.
 Array inputs are read-only copies that retain supplied physical units and
-floating precision. `dtype` selects calculation/output precision. MASTSEL and
-E2E-Calibrated prepare physical inputs at that precision; HO PSF-Driven uses
-float64 physical inputs/calculation independently of output precision.
+floating precision. Set prediction precision when loading or constructing the
+model. MASTSEL and E2E-Calibrated prepare physical inputs at the model dtype.
+HO PSF-Driven uses float64 for physical inputs and calculation.
 
 `DEFAULT_LO_MODEL` is the model name for callers that make model selection optional.
 Its value is `"mastsel"`.
@@ -164,7 +164,7 @@ model = MastselModel.from_metric_file(
     mastsel_ini=configuration.mastsel_ini,
     ngs_metric_file=configuration.ngs_metric_file,
     science_psfs=load_psf_interpolator(configuration.science_psf_file),
-    dtype=configuration.request.dtype,
+    dtype=configuration.dtype,
     ngs_magnitude_zeropoint=configuration.ngs_magnitude_zeropoint,
     non_psd_policy=configuration.non_psd_policy,
     ctot_correction=correction,

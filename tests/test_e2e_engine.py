@@ -66,14 +66,13 @@ class Science:
         )
 
 
-def request(record, indices, dtype=np.float64, diagnostics="debug"):
+def request(record, indices, diagnostics="debug"):
     return HybridRequest(
         science_positions=record.positions[[4, 5]],
         ngs_positions=record.positions[indices],
         ngs_magnitude=np.full(len(indices), 9) * u.mag,
         wavelength=1.65 * u.um,
         zenith_angle=20 * u.deg,
-        dtype=dtype,
         diagnostics_level=diagnostics,
     )
 
@@ -125,7 +124,7 @@ def test_calibrated_engine_matches_independent_mixture_and_roundtrip(
 
     monkeypatch.setattr("hybrid_ao_psf.engine._open_mastsel", forbidden)
     path = tmp_path / "result.h5"
-    result = save_simulation(path, request(record, indices, dtype), source, lo_model=model)
+    result = save_simulation(path, request(record, indices), source, lo_model=model.prepare(dtype=dtype))
     prediction = result.diagnostics.e2e_calibrated
     np.testing.assert_array_equal(
         prediction.displacement_distribution.covariance,
@@ -276,7 +275,7 @@ def test_result_rejects_inconsistent_scientific_diagnostics(
 ):
     model, record = synthetic
     path = tmp_path / "diagnostics.h5"
-    save_simulation(path, request(record, [0, 8], dtype), Science(dtype), lo_model=model)
+    save_simulation(path, request(record, [0, 8]), Science(dtype), lo_model=model.prepare(dtype=dtype))
     with h5py.File(path, "r+") as root:
         state = root["diagnostics/e2e_calibrated"]
         if corrupt in ("feedback_matrix", "interpolation_feedback_projectors"):
@@ -313,7 +312,7 @@ def test_result_rejects_saved_calibrated_clipping(synthetic, tmp_path):
 def test_result_rejects_nonprojectors_at_repeated_strengths(synthetic, tmp_path, dtype):
     model, record = synthetic
     path = tmp_path / "nonprojectors.h5"
-    result = save_simulation(path, request(record, [0], dtype), Science(dtype), lo_model=model)
+    result = save_simulation(path, request(record, [0]), Science(dtype), lo_model=model.prepare(dtype=dtype))
     eigenvalues = result.diagnostics.e2e_calibrated.diagnostics.control.scalar_feedback.strengths
     np.testing.assert_array_equal(eigenvalues, np.repeat(eigenvalues[0], 2))
     with h5py.File(path, "r+") as root:
@@ -464,14 +463,14 @@ def test_standalone_and_cli_are_native_free_and_analysis_is_self_contained(
     configured, tmp_path
 ):
     config = load_configuration("e2e-calibrated", configured)
-    assert config.request.dtype == np.float64 and config.mastsel_ini is None
+    assert config.dtype == np.float32 and config.mastsel_ini is None
     np.testing.assert_array_equal(
         config.request.science_positions.to_value(u.arcsec), [[0, 0], [0, 1]]
     )
     np.testing.assert_array_equal(
         config.request.ngs_positions.to_value(u.arcsec), [[-1, -1], [1, 1]]
     )
-    assert load_configuration("e2e-calibrated", configured, dtype=np.float32).request.dtype == np.float32
+    assert load_configuration("e2e-calibrated", configured, dtype=np.float64).dtype == np.float64
     memory_result = simulate_configuration(config)
     assert not config.output.exists()
     direct = run_configuration("e2e-calibrated", configured)

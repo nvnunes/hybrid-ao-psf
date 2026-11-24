@@ -116,12 +116,12 @@ def physical_model(tmp_path, monkeypatch):
         ngs_magnitude=[12, 13] * u.mag,
         wavelength=710 * u.nm,
         zenith_angle=20 * u.deg,
-        dtype="float64",
         diagnostics_level="debug",
     )
     config = HybridConfiguration.from_config(
         physical,
         request=request,
+        dtype="float64",
         science_psf_file=path,
         ngs_psf_file=path,
         ngs_metric_file=None,
@@ -169,7 +169,6 @@ def _prepare_requests(model, *rows):
         zenith_angle=[row.zenith_angle for row in rows],
         atmosphere=[row.atmosphere for row in rows],
         diagnostics_level=request.diagnostics_level,
-        dtype=request.dtype,
     )
 
 
@@ -183,7 +182,6 @@ def test_prediction_is_physical_and_self_contained(
         config.request,
         ngs_positions=config.request.ngs_positions[indices],
         ngs_magnitude=config.request.ngs_magnitude[indices],
-        dtype=dtype,
     )
     model = HoPsfDrivenModel(config, dtype=dtype, science_psfs=provider)
     result = simulate(request, lo_model=model)
@@ -650,8 +648,8 @@ def test_output_precision_does_not_round_physical_ho_observations(physical_model
     }
     predictions = []
     for dtype in (np.float32, np.float64):
-        request = replace(config.request, **source, dtype=dtype)
-        result = simulate(request, provider, lo_model=model)
+        request = replace(config.request, **source)
+        result = simulate(request, provider, lo_model=model.prepare(dtype=dtype))
         predictions.append(result.diagnostics.ho_psf_driven)
         assert result.psfs.dtype == dtype
     a, b = predictions
@@ -906,7 +904,7 @@ def test_model_only_loader_matches_standalone_without_observation_inputs(
     assert loaded.configuration.request is None
     assert loaded.configuration.science_psf_file is None
     assert loaded.configuration.output is None
-    assert loaded.dtype == complete.request.dtype
+    assert loaded.dtype == complete.dtype
     request = complete.request
     args = {
         "ngs_positions": request.ngs_positions,
@@ -949,7 +947,7 @@ def test_model_only_loader_matches_standalone_without_observation_inputs(
     "configured,override,expected",
     [
         (None, None, np.float32),
-        ("float64", None, np.float64),
+        ("float64", None, np.float32),
         ("float64", np.float32, np.float32),
         ("float32", np.float64, np.float64),
     ],
@@ -978,7 +976,6 @@ def test_model_only_loader_precision_and_unused_paths(
 @pytest.mark.parametrize(
     "field,value,match",
     [
-        ("Precision", "float16", "float32 or float64"),
         ("NoiseModel", "invalid", "gaussian or numerical"),
         ("Unexpected", "1", "Unsupported"),
     ],

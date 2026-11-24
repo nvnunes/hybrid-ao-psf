@@ -217,19 +217,16 @@ class HoPsfDrivenModel(BaseModel):
     kind = LowOrderModel.HO_PSF_DRIVEN
 
     configuration: HybridConfiguration
-    dtype: np.dtype
 
     def __init__(
         self, configuration: HybridConfiguration, *, dtype: DTypeLike | None = None,
         science_psfs: PsfProvider | None = None,
     ):
-        super().__init__(science_psfs=science_psfs)
         if not isinstance(configuration, HybridConfiguration):
             raise TypeError("configuration must be a HybridConfiguration")
         _validate_configuration(configuration)
-        dtype = validate_psf_dtype(configuration.dtype if dtype is None else dtype)
+        super().__init__(science_psfs=science_psfs, dtype=configuration.dtype if dtype is None else dtype)
         object.__setattr__(self, "configuration", configuration)
-        object.__setattr__(self, "dtype", dtype)
         phase_wavelength = configuration.atmosphere.reference_wavelength
         pupil = _prepare_pupil_modes(
             configuration.pupil, configuration.telescope.diameter, phase_wavelength
@@ -319,7 +316,6 @@ class HoPsfDrivenModel(BaseModel):
         zenith_angle: Sequence[u.Quantity],
         atmosphere: Sequence[AtmosphereConfig | None],
         diagnostics_level: DiagnosticsLevel | str = DiagnosticsLevel.NONE,
-        dtype: DTypeLike = np.float32,
     ) -> list[HybridRequest]:
         """Build requests in observation order and prepare reusable physical state.
 
@@ -335,7 +331,6 @@ class HoPsfDrivenModel(BaseModel):
             zenith_angle=zenith_angle,
             atmosphere=atmosphere,
             diagnostics_level=diagnostics_level,
-            dtype=dtype,
         )
 
         zenith_degrees = (
@@ -647,9 +642,8 @@ def load_ho_psf_driven_model(
         path: INI with the physical system, NGSHOPSFPath and NGSMagZeropoint.
             Observation coordinates, magnitudes, science wavelength, science
             PSF file and output destination are not required or loaded.
-        dtype: Optional float32 or float64 output precision override. Otherwise
-            use [hybrid] Precision, defaulting to float32. Physical calculation
-            and cached state remain float64/complex128.
+        dtype: Output precision, float32 by default or float64. Physical
+            calculation and cached state use float64 and complex128.
 
     Returns:
         A reusable model, ready for predict() or simulate() with supplied

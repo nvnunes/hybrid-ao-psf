@@ -52,7 +52,7 @@ class PsfFileProvider:
             file-format conversion, angular units, and image orientation.
             Samples must include zenith angles for every cube.
         dtype: Image and output precision, float32 by default or float64.
-            Hybrid applies its request precision internally before reading files.
+            Hybrid applies the model precision before reading files.
     """
 
     files: Sequence[Path]

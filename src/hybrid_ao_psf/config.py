@@ -53,8 +53,8 @@ class HybridConfiguration(Configuration):
     """Shared AO inputs, model settings and optional standalone observation.
 
     Model-only loading leaves request and output as None.
-    Standalone loading resolves all three. A supplied request owns the
-    standalone output precision; otherwise dtype specifies model output precision.
+    Standalone loading also resolves the request and output path. The caller
+    selects the model output precision.
 
     Attributes:
         request: Validated standalone observation, or None for model-only loading.
@@ -66,8 +66,8 @@ class HybridConfiguration(Configuration):
             HO PSF-Driven uses NGS images instead.
         output: Standalone result path, or None for model-only loading.
         source: Source INI path for resolving relative file references, when available.
-        dtype: Float32 or float64 model output precision. A standalone request
-            supplies this value when present; physical HO calculations stay float64.
+        dtype: Float32 or float64 model output precision, supplied by the caller.
+            Physical HO calculations stay float64.
         base_config: Source INI text.
         ngs_magnitude_zeropoint: MASTSEL/HO PSF-Driven zero-magnitude flux
             before WFS area scaling, in photon per square metre per second.
@@ -105,8 +105,7 @@ class HybridConfiguration(Configuration):
 
     def __post_init__(self):
         super().__post_init__()
-        dtype = self.dtype if self.request is None else self.request.dtype
-        object.__setattr__(self, "dtype", validate_psf_dtype(dtype))
+        object.__setattr__(self, "dtype", validate_psf_dtype(self.dtype))
         if (
             self.lo_model is LowOrderModel.E2E_CALIBRATED
             and self.calibrated_inputs is not None
@@ -238,7 +237,7 @@ def load_model_configuration(
         lo_model: Low-order model selected by the caller.
         ini: INI path or parsed AO Core IniSource. For an embedded INI, its
             original directory resolves relative paths without reopening the file.
-        dtype: Precision override, otherwise use the INI setting.
+        dtype: Prediction precision chosen by the caller. Defaults to float32.
 
     Returns:
         Model settings and library paths, with request and output unset.
@@ -249,6 +248,7 @@ def load_model_configuration(
     """
     source = _configuration_ini(ini)
     kind = LowOrderModel(lo_model)
+    dtype = np.float32 if dtype is None else dtype
     if source.text is None:
         stream = StringIO()
         source.parser.write(stream)
@@ -288,7 +288,7 @@ def _calibrated_model_configuration(source, physical, dtype):
     inputs = _read_e2e_calibration_configuration(parser, source.path, prediction=True)
     return HybridConfiguration.from_config(
         physical, lo_model=LowOrderModel.E2E_CALIBRATED, source=source.path, base_config=source.text,
-        dtype=inputs.dtype if dtype is None else dtype, calibrated_inputs=inputs,
+        dtype=dtype, calibrated_inputs=inputs,
         science_psf_file=inputs.science_psf,
         request=None, output=None, ngs_metric_file=inputs.ngs_metrics,
     )
@@ -313,8 +313,6 @@ def _mastsel_model_configuration(source, physical, dtype):
     ngs_metric_file = None
     if "ngs_metric_file" in section:
         ngs_metric_file = _resolved_path(section, "ngs_metric_file", source=source.path)
-    if dtype is None:
-        dtype = section.get("precision", section.get("Precision", "float32"))
     policy = section.get("non_psd_policy", "error")
     try:
         policy = NonPsdPolicy(str(policy).strip().lower())
@@ -370,7 +368,6 @@ def _mastsel_observation(ini_source: IniSource, configuration: HybridConfigurati
         hybrid_section, configuration, (len(low_order_sources.directions),)
     )
     request = HybridRequest(
-        dtype=configuration.dtype,
         science_positions=science_sources.directions,
         ngs_positions=low_order_sources.directions,
         ngs_magnitude=magnitudes,
@@ -470,7 +467,7 @@ def _calibrated_observation(ini_source: IniSource, configuration: HybridConfigur
     unknown = set(hybrid_section) - allowed
     if unknown:
         raise ValueError(
-            f"unsupported E2E [hybrid] keys: {sorted(unknown)}; Precision belongs in [settings]"
+            f"unsupported E2E [hybrid] keys: {sorted(unknown)}"
         )
     sources = configuration.science_sources
     if sources is None or sources.wavelengths is None or sources.wavelengths.size != 1:
@@ -482,7 +479,6 @@ def _calibrated_observation(ini_source: IniSource, configuration: HybridConfigur
         raise ValueError("[telescope] requires ZenithAngle.")
 
     request = HybridRequest(
-        dtype=configuration.dtype,
         science_positions=_read_cartesian_positions(hybrid_section, "Science"),
         ngs_positions=_read_cartesian_positions(hybrid_section, "NGS"),
         ngs_magnitude=read_ini_array(
@@ -593,7 +589,7 @@ def _decode_ho_model_configuration(ini_source, physical, *, dtype):
         source=path,
         base_config=ini_source.text,
         lo_model=LowOrderModel.HO_PSF_DRIVEN,
-        dtype=section.get("Precision", "float32") if dtype is None else dtype,
+        dtype=np.float32 if dtype is None else dtype,
         noise_model=noise_model,
         lo_actuation_gain=float(actuation),
         reconstructor_noise_variance_multiplier=float(prior_multiplier),
@@ -649,7 +645,6 @@ def _ho_observation(ini_source, configuration):
             "HO PSF-Driven requires NGS directions and telescope.ZenithAngle"
         )
     request = HybridRequest(
-        dtype=configuration.dtype,
         science_positions=science.directions,
         ngs_positions=ngs.directions,
         ngs_magnitude=read_ini_array(

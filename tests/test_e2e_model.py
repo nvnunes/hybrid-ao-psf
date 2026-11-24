@@ -536,7 +536,8 @@ def test_configured_native_free_loading_and_conflicts(synthetic, tmp_path, monke
         return original_import(name, globals, locals, fromlist, level)
 
     monkeypatch.setattr(builtins, "__import__", guarded)
-    loaded = load_e2e_calibrated_model(ini)
+    assert load_e2e_calibrated_model(ini).dtype == np.float32
+    loaded = load_e2e_calibrated_model(ini, dtype=np.float64)
     assert not hasattr(loaded, "model_files")
     args = {
         "ngs_positions": record.positions[[0, 8]],

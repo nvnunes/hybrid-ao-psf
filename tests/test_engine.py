@@ -262,13 +262,14 @@ def test_doubling_uses_one_effective_covariance_for_blur_and_diagnostics(hook_ru
     _, instances = hook_runtime
     science, ngs = _providers()
     baseline = engine.simulate(
-        replace(_request(), dtype=np.float64), science, lo_model=_model(ngs)
+        _request(), science, lo_model=_model(ngs, dtype=np.float64)
     )
     actual = engine.simulate(
-        replace(_request(), dtype=np.float64),
+        _request(),
         science,
         lo_model=_model(
             ngs,
+            dtype=np.float64,
             ctot_correction=HybridCtotCorrection(
                 lambda ctot, context: (2 * ctot).to(u.um**2)
             ),
@@ -546,9 +547,9 @@ def test_magnitude_request_resolves_the_same_flux_and_psf_as_direct_flux(stub_ma
         zeropoint=zeropoint,
     )
     expected_flux = magnitudes_to_effective_photons_per_second(magnitudes, photometry)
-    base = replace(_request(), dtype=np.float64)
+    base = _request()
     science, ngs = _providers()
-    model = _model(ngs)
+    model = _model(ngs, dtype=np.float64)
     ini = model.mastsel_ini.replace(
         "ZenithAngle = 0.0", "ZenithAngle = 0.0\nTelescopeDiameter = 8.0"
     )
@@ -742,9 +743,9 @@ def test_rotated_roundoff_ctot_remains_active_after_conditioning(
     science, ngs = _providers()
 
     result = engine.simulate(
-        replace(_request(diagnostics=DiagnosticsLevel.VALIDATION), dtype=np.float64),
+        _request(diagnostics=DiagnosticsLevel.VALIDATION),
         science,
-        lo_model=_model(ngs),
+        lo_model=_model(ngs, dtype=np.float64),
     )
 
     np.testing.assert_array_equal(result.diagnostics.covariance.psd_clipped, [True, True])

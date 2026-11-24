@@ -88,7 +88,7 @@ def run_configuration(
             directory if supplied as a relative path. The default uses the
             output path resolved from the INI.
         overwrite: Whether an existing result file may be replaced.
-        dtype: Optional float32 or float64 override of the configured precision.
+        dtype: Optional float32 or float64 prediction precision. Defaults to float32.
 
     Returns:
         The saved simulation result.
@@ -110,7 +110,7 @@ def run_configuration(
     setup = {}
     if configuration.ngs_magnitude_zeropoint is not None:
         setup["ngs_magnitude_zeropoint"] = configuration.ngs_magnitude_zeropoint.astype(
-            request.dtype
+            model.dtype
         )
     _save_result(
         destination,

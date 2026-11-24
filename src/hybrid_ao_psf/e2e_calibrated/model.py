@@ -88,7 +88,6 @@ class E2ECalibratedModel(BaseModel):
     sensing: SensingModel
     reconstructor: ReconstructorNoiseModel
     ngs_metrics: PsfMetricInterpolator
-    dtype: DTypeLike = np.float32
     _input_files: Mapping[str, str] = field(default_factory=dict, repr=False)
 
     @classmethod
@@ -105,8 +104,7 @@ class E2ECalibratedModel(BaseModel):
 
     def __post_init__(self):
         super().__post_init__()
-        dtype = validate_psf_dtype(self.dtype)
-        object.__setattr__(self, "dtype", dtype)
+        dtype = self.dtype
         for name, cls in (
             ("covariance", CovarianceFunctions),
             ("coma", ComaResponseModel),
@@ -428,7 +426,7 @@ def load_e2e_calibrated_model(
 ) -> E2ECalibratedModel:
     """Load and prepare complete calibrated LO state from a shared E2E INI.
 
-    Resolve defaults then INI precision then explicit dtype. Open only the four
+    Use the requested dtype, defaulting to float32. Open only the four
     model.json products and the NGS metric interpolator; native sections,
     acquisition sources, science PSFs and NGS spot PSFs are not opened.
     Each fitted loader validates its schema, ranges and conventions. The result
@@ -438,7 +436,7 @@ def load_e2e_calibrated_model(
     Args:
         science_psfs: Optional science HO image source for simulation.
         path: Shared INI locating the four products and the NGS metric provider.
-        dtype: Optional float32 or float64 override of the configured precision.
+        dtype: Optional float32 or float64 runtime precision.
 
     Returns:
         A prepared low-order model with checked input files.
@@ -450,7 +448,7 @@ def load_e2e_calibrated_model(
     source, parser = read_ini(path)
     config = _read_e2e_calibration_configuration(parser, source, prediction=True)
     return _load_calibrated_products(
-        config, config.dtype if dtype is None else dtype, science_psfs, AtmosphereConfig.from_ini(parser)
+        config, np.float32 if dtype is None else dtype, science_psfs, AtmosphereConfig.from_ini(parser)
     )
 
 

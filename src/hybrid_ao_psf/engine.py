@@ -83,7 +83,7 @@ def _prepare_observation(request, model):
     Older models keep cast-before-unit-conversion arithmetic. HO physical
     calculations use float64 independently of image/output precision.
     """
-    dtype = np.float64 if isinstance(model, HoPsfDrivenModel) else request.dtype
+    dtype = np.float64 if isinstance(model, HoPsfDrivenModel) else model.dtype
     values = {}
     for name, unit in (
         ("science_positions", u.arcsec),
@@ -108,7 +108,7 @@ def _simulate_mastsel(
 ) -> HybridResult:
     """Evaluate the MASTSEL covariance and apply its conditioned Gaussian blur."""
     prediction = _predict_mastsel(request, model)
-    psfs = np.array(science.psfs, dtype=request.dtype, copy=True)
+    psfs = np.array(science.psfs, dtype=model.dtype, copy=True)
     apply_ctot_blur(
         psfs,
         prediction.ctot_wavefront,
@@ -161,13 +161,14 @@ def _predict_mastsel(request: HybridRequest, model: MastselModel) -> _MastselPre
         ngs_flux,
         zeropoint,
         model.ctot_correction,
+        dtype=model.dtype,
     )
     ctot_wavefront, psd_clipped = condition_ctot(
         ctot_raw,
         policy=model.non_psd_policy,
-        dtype=request.dtype,
+        dtype=model.dtype,
     )
-    angle_to_wavefront_scale = u.Quantity(angle_to_wavefront_scale, dtype=request.dtype)
+    angle_to_wavefront_scale = u.Quantity(angle_to_wavefront_scale, dtype=model.dtype)
     ctot_angle = ctot_wavefront / angle_to_wavefront_scale**2
     return _MastselPrediction(
         ctot=ctot_angle,
@@ -190,6 +191,8 @@ def _predict_mastsel_ctot(
     ngs_flux: u.Quantity,
     ngs_magnitude_zeropoint: u.Quantity | None,
     ctot_correction: HybridCtotCorrection | None,
+    *,
+    dtype: np.dtype,
 ) -> tuple[u.Quantity, u.Quantity]:
     """Use the live runtime for covariance prediction and the optional callback."""
     with _open_mastsel(parser, effective_ini) as model:
@@ -209,7 +212,7 @@ def _predict_mastsel_ctot(
         validate_ctot_shape(
             ctot_raw, expected_size=len(request.science_positions), label="MASTSEL Ctot"
         )
-        ctot_raw = u.Quantity(ctot_raw, dtype=request.dtype)
+        ctot_raw = u.Quantity(ctot_raw, dtype=dtype)
         if ctot_correction is not None:
             loop_gain, loop_delay = _mastsel_loop_settings(parser)
             context = HybridCtotContext(
@@ -243,7 +246,6 @@ def _simulate_calibrated(
     model: E2ECalibratedModel,
 ) -> HybridResult:
     """Apply the validated calibrated distribution without extra conditioning."""
-    model = model.prepare(dtype=request.dtype)
     prediction = model.predict(
         ngs_positions=request.ngs_positions,
         ngs_magnitude=request.ngs_magnitude,
@@ -252,8 +254,8 @@ def _simulate_calibrated(
         diagnostics_level=request.diagnostics_level,
     )
     distribution = prediction.displacement_distribution
-    psfs = np.array(science.psfs, dtype=request.dtype, copy=True)
-    _apply_displacement_mixture(psfs, distribution, science.pixel_scale, request.dtype)
+    psfs = np.array(science.psfs, dtype=model.dtype, copy=True)
+    _apply_displacement_mixture(psfs, distribution, science.pixel_scale, model.dtype)
     total_covariance = distribution.covariance
     diagnostics = None
     if request.diagnostics_level is not DiagnosticsLevel.NONE:
@@ -287,7 +289,6 @@ def _simulate_ho_psf_driven(request, science, model):
         raise ValueError(
             "Science PSF telescope diameter differs from model configuration"
         )
-    model = model.prepare(dtype=request.dtype)
     prediction = model.predict(
         ngs_positions=request.ngs_positions,
         ngs_magnitude=request.ngs_magnitude,
@@ -296,12 +297,12 @@ def _simulate_ho_psf_driven(request, science, model):
         diagnostics_level=request.diagnostics_level,
     )
     distribution = prediction.displacement_distribution
-    psfs = np.array(science.psfs, dtype=request.dtype, copy=True)
+    psfs = np.array(science.psfs, dtype=model.dtype, copy=True)
     if isinstance(distribution, NumericalLowOrderDistribution):
         _apply_numerical_displacements(psfs, distribution, science.pixel_scale)
     else:
         _apply_displacement_mixture(
-            psfs, distribution, science.pixel_scale, request.dtype
+            psfs, distribution, science.pixel_scale, model.dtype
         )
     covariance = distribution.covariance
     diagnostics = None
@@ -361,7 +362,8 @@ def _apply_numerical_displacements(psfs, distribution, pixel_scale):
     )
     otfs = np.stack(
         [
-            image_plane_gaussian_otf(covariance / pixel**2, (side, side)) * noise_otf
+            image_plane_gaussian_otf(covariance / pixel**2, (side, side), dtype=psfs.dtype)
+            * noise_otf
             for covariance in distribution.noiseless_covariance.to_value(u.mas**2)
         ]
     )
@@ -709,7 +711,7 @@ def simulate(
     The science provider determines the sampling and flux convention. The
     low-order models share finite-field convolution. E2E-Calibrated
     uses the full calibrated two-Gaussian mixture. The operation borrows the
-    providers, prepares them for the request dtype when needed, and returns
+    providers, evaluates them at the selected model dtype, and returns
     independent result arrays.
 
     Args:

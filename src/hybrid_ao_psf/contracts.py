@@ -211,13 +211,12 @@ class PsfMetricProvider(Protocol):
 
 @dataclass(frozen=True, kw_only=True)
 class HybridRequest(_PhysicalRecord):
-    """Observation and output settings for one Hybrid AO PSF simulation.
+    """Physical inputs and diagnostic level for one Hybrid observation.
+
+    Quantities retain their supplied units and floating precision. The model
+    prepares them for calculation.
 
     Attributes:
-        dtype: Calculation/output precision, float32 by default or float64.
-            Physical observations retain supplied units and floating precision.
-            Model boundaries prepare them for calculation: MASTSEL/E2E use
-            dtype, while HO PSF-Driven uses float64 and casts completed output.
         science_positions: Angular science coordinates of shape ``(science, 2)``,
             one Cartesian (x, y) pair per row.
         ngs_positions: Angular NGS coordinates of shape ``(NGS, 2)`` in the
@@ -243,11 +242,7 @@ class HybridRequest(_PhysicalRecord):
     atmosphere: AtmosphereConfig | None = None
     diagnostics_level: DiagnosticsLevel | str = DiagnosticsLevel.NONE
 
-    dtype: DTypeLike = field(default=np.float32, kw_only=True)
-
     def __post_init__(self) -> None:
-        dtype = validate_psf_dtype(self.dtype)
-        object.__setattr__(self, "dtype", dtype)
         if self.atmosphere is not None and not isinstance(self.atmosphere, AtmosphereConfig):
             raise TypeError("atmosphere must be an AtmosphereConfig.")
         for name in ("science_positions", "ngs_positions"):
