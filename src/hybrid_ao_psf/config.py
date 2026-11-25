@@ -437,7 +437,7 @@ def _read_mastsel_magnitudes(
             "MASTSEL configuration requires sensor_LO.NumberLenslets for magnitudes."
         )
     photometry = WFSPhotometryConfig(
-        telescope_diameter=telescope_config.diameter,
+        collecting_area=telescope_config.diameter**2,
         n_channels=float(low_order_detector.lenslet_counts[0].value),
         frame_rate=low_order_loop.frame_rate,
         zeropoint=zeropoint,

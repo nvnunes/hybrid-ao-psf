@@ -338,7 +338,7 @@ def _mastsel_photometry(
         parser["sensor_LO"], "NumberLenslets", label="sensor_LO.NumberLenslets"
     )
     return WFSPhotometryConfig(
-        telescope_diameter=diameter * u.m,
+        collecting_area=diameter**2 * u.m**2,
         n_channels=float(lenslets[0]),
         frame_rate=frame_rate,
         zeropoint=zeropoint,

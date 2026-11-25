@@ -57,6 +57,11 @@ class BaseModel:
         """Return the fixed flux per area and second used for NGS magnitudes, if prescribed."""
         return None
 
+    @property
+    def ngs_collecting_area(self) -> u.Quantity | None:
+        """Return the full-aperture area used for NGS photometry, if prescribed by the model."""
+        return None
+
     @classmethod
     def _configured_science_psfs(
         cls, configuration: HybridConfiguration, dtype: DTypeLike

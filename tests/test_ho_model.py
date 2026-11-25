@@ -186,6 +186,11 @@ def test_prediction_is_physical_and_self_contained(
     assert result.psfs.dtype == dtype
     assert prediction.displacement_distribution.dtype == dtype
     assert diagnostic.ngs.sensing_gains.dtype == np.float64
+    area_m2 = np.count_nonzero(config.pupil.amplitude) * config.pupil.pitch.to_value(u.m) ** 2
+    expected_photons = 1e10 * area_m2 / 500 * 10 ** (-0.4 * request.ngs_magnitude.value)
+    np.testing.assert_allclose(
+        diagnostic.ngs.photons_per_frame.to_value(u.photon), expected_photons, rtol=1e-15
+    )
     assert diagnostic.control.reconstructor.dtype == np.float64
     np.testing.assert_allclose(
         result.jitter.value**2,

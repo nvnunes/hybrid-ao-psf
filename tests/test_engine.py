@@ -549,7 +549,7 @@ def test_magnitude_request_resolves_the_same_flux_and_psf_as_direct_flux(stub_ma
     zeropoint = 6_277_173_913.043478 * u.photon / (u.m**2 * u.s)
     magnitudes = np.array([12.0, 15.0]) * u.mag
     photometry = WFSPhotometryConfig(
-        telescope_diameter=8.0 * u.m,
+        collecting_area=64 * u.m**2,
         n_channels=1.0,
         frame_rate=500.0 * u.Hz,
         zeropoint=zeropoint,

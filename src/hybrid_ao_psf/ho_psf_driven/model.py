@@ -245,8 +245,8 @@ class HoPsfDrivenModel(BaseModel):
             dtype=np.float64,
         )
         photometry = WFSPhotometryConfig(
-            telescope_diameter=configuration.telescope.diameter,
-            n_channels=1.0,
+            collecting_area=configuration.pupil.collecting_area,
+            n_channels=float(configuration.low_order_detector.lenslet_counts[0].value),
             frame_rate=loop.frame_rate,
             zeropoint=configuration.ngs_magnitude_zeropoint.copy(),
         )
@@ -291,6 +291,11 @@ class HoPsfDrivenModel(BaseModel):
     def fixed_ngs_magnitude_zeropoint(self) -> u.Quantity:
         """Return a copy of the configured pre-aperture flux used for NGS photon counts."""
         return self._photometry.zeropoint.copy()
+
+    @property
+    def ngs_collecting_area(self) -> u.Quantity:
+        """Return a copy of the sampled pupil area used for NGS photon counts."""
+        return self._photometry.collecting_area.copy()
 
     def prepare(self, *, dtype: DTypeLike) -> HoPsfDrivenModel:
         """Return prepared state at the requested precision, preserving this model.
