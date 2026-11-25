@@ -303,21 +303,14 @@ def _mastsel_model_configuration(source, physical, dtype):
     """Resolve the MASTSEL model inputs from its INI."""
     parser = source.parser
     section = parser["hybrid"] if parser.has_section("hybrid") else {}
-    section = dict(section)
-    for key in ("science_psf_file", "ngs_metric_file"):
-        previous = key.removesuffix("_file") + "_artifact"
-        if previous in section:
-            if key in section and section[key] != section[previous]:
-                raise ValueError(f"Conflicting hybrid.{key} paths.")
-            section[key] = section[previous]
     if "pixel_scale_mas" in section:
         raise ValueError("hybrid.pixel_scale_mas is not supported; the science PSF file owns the pixel scale.")
-    science_psf_file = None
-    if "science_psf_file" in section:
-        science_psf_file = _resolved_path(section, "science_psf_file", source=source.path)
-    ngs_metric_file = None
-    if "ngs_metric_file" in section:
-        ngs_metric_file = _resolved_path(section, "ngs_metric_file", source=source.path)
+    science_psf_file = _mastsel_library_path(
+        section, "ScienceHOPSFPath", "science_psf_file", source=source.path,
+    )
+    ngs_metric_file = _mastsel_library_path(
+        section, "NGSMetricsPath", "ngs_metric_file", source=source.path,
+    )
     policy = section.get("non_psd_policy", "error")
     try:
         policy = NonPsdPolicy(str(policy).strip().lower())
@@ -342,6 +335,18 @@ def _mastsel_model_configuration(source, physical, dtype):
         ngs_metric_file=ngs_metric_file, non_psd_policy=policy, request=None,
         ngs_magnitude_zeropoint=zeropoint,
     )
+
+
+def _mastsel_library_path(section, key, legacy_key, *, source) -> Path | None:
+    """Resolve the shared library key and detect conflicts with retained MASTSEL INIs."""
+    artifact_key = legacy_key.removesuffix("_file") + "_artifact"
+    keys = [name for name in (key, legacy_key, artifact_key) if name in section]
+    if not keys:
+        return None
+    selected = keys[0]
+    if any(section[name] != section[selected] for name in keys[1:]):
+        raise ValueError(f"Conflicting hybrid.{selected} paths.")
+    return _resolved_path(section, selected, source=source)
 
 
 def _mastsel_observation(ini_source: IniSource, configuration: HybridConfiguration) -> HybridConfiguration:

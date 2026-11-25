@@ -32,8 +32,8 @@ The `[hybrid]` section requires:
 
 | Field | Meaning |
 | --- | --- |
-| `science_psf_file` | Loaded science-HO-PSF file path |
-| `ngs_metric_file` | Loaded NGS-HO-metric file path |
+| `ScienceHOPSFPath` | Science HO PSF library path |
+| `NGSMetricsPath` | NGS HO PSF metric library path |
 
 Input paths resolve relative to the INI file and must exist when the
 configuration is loaded.
@@ -96,8 +96,8 @@ MagnitudeZeropoint = 1e10
 SensorFrameRate_LO = 500.0
 
 [hybrid]
-science_psf_file = products/science.pkl
-ngs_metric_file = products/ngs-metrics.pkl
+ScienceHOPSFPath = products/science.pkl
+NGSMetricsPath = products/ngs-metrics.pkl
 non_psd_policy = error
 ```
 

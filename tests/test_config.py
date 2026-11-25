@@ -70,12 +70,19 @@ def test_model_configuration_uses_resolved_native_settings(retain_text):
         assert configuration.base_config == text
 
 
+@pytest.mark.parametrize("shared_library_keys", [False, True])
 def test_load_configuration_resolves_paths_and_cartesian_coordinates(
-    tmp_path: Path,
+    tmp_path: Path, shared_library_keys: bool,
 ) -> None:
     path = tmp_path / "case" / "simulation.ini"
     path.parent.mkdir()
     _write_config(path)
+    if shared_library_keys:
+        path.write_text(
+            path.read_text()
+            .replace("science_psf_file", "ScienceHOPSFPath")
+            .replace("ngs_metric_file", "NGSMetricsPath")
+        )
 
     configuration = load_configuration("mastsel", path)
 
@@ -183,10 +190,17 @@ def test_previous_interpolator_path_keys_still_load(tmp_path: Path) -> None:
     assert configuration.ngs_metric_file == (tmp_path / "ngs.pkl").resolve()
 
 
-def test_conflicting_previous_interpolator_path_is_rejected(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("key", "error_key"), [
+    ("science_psf_artifact", "science_psf_file"),
+    ("ScienceHOPSFPath", "ScienceHOPSFPath"),
+    ("NGSMetricsPath", "NGSMetricsPath"),
+])
+def test_conflicting_interpolator_path_is_rejected(
+    tmp_path: Path, key: str, error_key: str,
+) -> None:
     path = tmp_path / "simulation.ini"
-    _write_config(path, hybrid_extra="science_psf_artifact = other.pkl")
-    with pytest.raises(ValueError, match="Conflicting hybrid.science_psf_file"):
+    _write_config(path, hybrid_extra=f"{key} = other.pkl")
+    with pytest.raises(ValueError, match=rf"Conflicting hybrid\.{error_key}"):
         load_configuration("mastsel", path)
 
 
