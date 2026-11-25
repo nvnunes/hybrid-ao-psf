@@ -112,7 +112,7 @@ MASTSEL configuration. Run these commands from the repository root.
 
 ```bash
 ./.conda/bin/python examples/interpolation/generate_synthetic_ho_psfs.py \
-  --output-dir examples/interpolation/samples
+  --output examples/interpolation/samples
 ./examples/mastsel/run.sh
 ```
 
@@ -146,10 +146,7 @@ Magnitude = [15.0, 16.0, 17.0]
 [hybrid]
 ScienceHOPSFPath = products/science.pkl
 NGSMetricsPath = products/ngs-metrics.pkl
-ReconstructorModelPath = products/reconstructor/model.json
-CovarianceModelPath = products/covariance/model.json
-ComaModelPath = products/coma/model.json
-SensingModelPath = products/sensing/model.json
+E2ECalibratedModelPath = products/models
 ```
 
 Give `Zenith` (field radius) in arcseconds, `Azimuth` and telescope
@@ -163,8 +160,10 @@ and does not accept `clip` on this path. MASTSEL settings, external flux and
 zeropoint inputs are not used. Unsupported `[hybrid]` fields raise.
 
 A model INI shared with HO PSF-Driven uses one `ScienceHOPSFPath` for both models.
-E2E-Calibrated loads the four fitted models and `NGSMetricsPath` and uses the
-controller and photometry settings saved with its fitted models.
+`E2ECalibratedModelPath` points to the directory containing `reconstructor.json`,
+`covariance.json`, `coma.json` and `sensing.json`. E2E-Calibrated loads those
+models and the separate `NGSMetricsPath` library. It uses the controller and
+photometry settings saved with the fitted models.
 The requested wavelength, ZA, directions, magnitudes and feedback strengths
 must lie within the applicable provider/product supports.
 
@@ -174,7 +173,7 @@ Generate the sample PSFs and run the example from the repository root.
 
 ```bash
 ./.conda/bin/python examples/interpolation/generate_synthetic_ho_psfs.py \
-  --output-dir examples/interpolation/samples
+  --output examples/interpolation/samples
 ./examples/e2e-calibrated/run.sh
 ```
 
@@ -183,32 +182,25 @@ interpolators, then runs the following commands.
 
 ```bash
 bin=../../.conda/bin
-"$bin/python" generate_synthetic_telemetry.py calibrate.ini \
-  --ngs-metrics products/ngs-metrics.pkl --output-dir products/telemetry
-"$bin/python" calibrate.py calibrate.ini
+"$bin/python" generate_synthetic_telemetry.py hybrid.ini --output products/telemetry
+"$bin/python" calibrate.py hybrid.ini --input products/telemetry --output products/models
 "$bin/hybrid-ao-psf" e2e-calibrated hybrid.ini --precision float64 \
   --output results/hybrid.h5 --diagnostics debug --overwrite
 ```
 
-`calibrate.ini` lists the telemetry files in `[inputs]` and the four
-model destinations in `[outputs]`. `ReconstructorTelemetryPath` names a single file.
-`CovarianceTelemetryPath`, `ComaTelemetryPath`, and `SensingTelemetryPath`
-are formats relative to the INI. Use `{ZA}` to insert the angle in
-degrees without trailing zeros or exponent notation. The adapter uses the AO system settings and
-telemetry described in
-[HDF5 Telemetry](calibration.md#hdf5-telemetry). The
+The calibration and prediction commands share `hybrid.ini`. Pass the HDF5
+telemetry directory with `--input` and the fitted-model directory with
+`--output`. See [HDF5 Telemetry](calibration.md#hdf5-telemetry) for the
+filenames and system settings. The
 `[sensing]` keys `OneNGSAsterisms`, `TwoNGSAsterisms`, and
 `ThreeNGSAsterisms` set the counts per zenith angle. `TelemetryCalibration`
 selects asterisms from the sensing grid for the noise-blur fit. The fit requires single- and multi-NGS
 cases. The reader takes the grid axes and measurement counts from the telemetry.
-The synthetic generator chooses its sampling before it writes those files.
 
-For the synthetic example, the generator samples spot EE and FWHM from the NGS
-metric interpolator and saves them in the sensing telemetry. `calibrate.py` uses
-the saved values when running the blur fit.
-`hybrid.ini` specifies the prediction and points to the fitted models.
-The prediction writes
-`results/hybrid.h5`.
+The generation script defines the synthetic zenith angles, field radius and
+photon zeropoint. It saves spot EE and FWHM from the `NGSMetricsPath` in
+`hybrid.ini` for `calibrate.py` to use in the blur fit. Prediction uses
+the fitted models listed in `hybrid.ini` and writes `results/hybrid.h5`.
 
 To substitute your own captured files, follow
 [Calibration From HDF5](calibration.md#calibration-from-hdf5).

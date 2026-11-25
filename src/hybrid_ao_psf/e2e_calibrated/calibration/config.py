@@ -159,10 +159,10 @@ class E2ECalibrationConfiguration:
     Attributes:
         dtype: Resolved real calculation precision, float32 by default.
         source: Absolute shared INI path.
-        covariance_model: Planned or existing covariance model.json path.
-        coma_model: Planned or existing response model.json path.
-        sensing_model: Planned or existing sensor model.json path.
-        reconstructor_model: Planned or existing prior model.json path.
+        covariance_model: Planned or existing covariance JSON manifest path.
+        coma_model: Planned or existing response JSON manifest path.
+        sensing_model: Planned or existing sensor JSON manifest path.
+        reconstructor_model: Planned or existing prior JSON manifest path.
         science_psf: Science HO interpolator path for standalone prediction.
         ngs_psf: NGS HO PSF interpolator path for live fixed-spot measurements.
         ngs_metrics: NGS HO metric interpolator path for calibrated prediction.
@@ -179,10 +179,10 @@ class E2ECalibrationConfiguration:
 
     dtype: DTypeLike = np.float32
     source: Path
-    covariance_model: Path
-    coma_model: Path
-    sensing_model: Path
-    reconstructor_model: Path
+    covariance_model: Path | None = None
+    coma_model: Path | None = None
+    sensing_model: Path | None = None
+    reconstructor_model: Path | None = None
     science_psf: Path | None = None
     ngs_psf: Path | None = None
     ngs_metrics: Path | None = None
@@ -203,26 +203,22 @@ class E2ECalibrationConfiguration:
         object.__setattr__(self, "source", Path(self.source).expanduser().resolve())
         for name in _MODEL_KEYS + _PROVIDER_KEYS:
             value = getattr(self, name)
-            if value is None and name in _PROVIDER_KEYS:
+            if value is None:
                 continue
             path = Path(value).expanduser()
             if not path.is_absolute():
                 path = self.source.parent / path
             object.__setattr__(self, name, path.resolve())
-        targets = [getattr(self, family + "_model") for family in _SETTINGS]
+        targets = [
+            path for name in _MODEL_KEYS if (path := getattr(self, name)) is not None
+        ]
         if len(set(targets)) != len(targets):
             raise ValueError("calibration model destinations must be distinct")
         for name, cls in _SETTINGS.items():
             if not isinstance(getattr(self, name), cls):
                 raise TypeError(f"{name} must be {cls.__name__}")
-        for name in (
-            "covariance_model",
-            "coma_model",
-            "sensing_model",
-            "reconstructor_model",
-        ):
-            if getattr(self, name).name != "model.json":
-                raise ValueError(f"{name} must reference a model.json entrypoint")
+        if any(path.suffix != ".json" for path in targets):
+            raise ValueError("calibration model paths must name JSON manifests")
 
     def with_overrides(
         self,
@@ -294,7 +290,9 @@ def _ini_key(name: str) -> str:
 
 
 _MODEL_PATHS = {f"{_ini_key(name)}Path": name for name in _MODEL_KEYS}
-_PREDICTION_PATHS = _MODEL_PATHS | {
+_MODEL_DIRECTORY_KEY = "E2ECalibratedModelPath"
+_PREDICTION_PATHS = {
+    _MODEL_DIRECTORY_KEY: "model_directory",
     "ScienceHOPSFPath": "science_psf",
     "NGSMetricsPath": "ngs_metrics",
 }
@@ -335,17 +333,24 @@ def _read_prediction_paths(parser: ConfigParser, source: Path) -> dict[str, Path
             _MODEL_PATHS | {"SciencePSFPath": "science_psf", "NGSMetricsPath": "ngs_metrics"},
             required=tuple(_MODEL_PATHS),
         )
-    return _read_path_section(
+    paths = _read_path_section(
         parser, source, "hybrid", _PREDICTION_PATHS,
-        required=tuple(_MODEL_PATHS), check_unknown=False,
+        required=(_MODEL_DIRECTORY_KEY,), check_unknown=False,
     )
+    directory = paths.pop("model_directory")
+    paths.update({
+        name: directory / f"{name.removesuffix('_model')}.json"
+        for name in _MODEL_KEYS
+    })
+    return paths
 
 
 def load_e2e_calibration_configuration(path: str | Path) -> E2ECalibrationConfiguration:
     """Read model paths, precision and calibration settings from one INI.
 
-    Resolve model destinations in [outputs] and provider paths in [inputs]
-    relative to the INI. Read precision from [settings]. The four calibration
+    Resolve provider paths in [inputs] relative to the INI. Existing native
+    workflows can also supply model destinations in [outputs]. Read precision
+    from [settings]. The four calibration
     sections use their family names.
     Provider paths can be omitted when the workflow uses saved telemetry.
     The optional [atmosphere] records the nominal zenith profile of the
@@ -406,19 +411,13 @@ def _read_e2e_calibration_configuration(
             values = _read_prediction_paths(parser, source)
         else:
             values = _read_path_section(
-                parser, source, "outputs", _MODEL_PATHS, required=tuple(_MODEL_PATHS)
+                parser, source, "outputs", _MODEL_PATHS
             )
             inputs = _read_path_section(
                 parser,
                 source,
                 "inputs",
                 {"NGSPSFPath": "ngs_psf"},
-                additional=(
-                    "ReconstructorTelemetryPath",
-                    "CovarianceTelemetryPath",
-                    "ComaTelemetryPath",
-                    "SensingTelemetryPath",
-                ),
             )
             values.update(inputs)
         settings = parser["settings"] if parser.has_section("settings") else {}

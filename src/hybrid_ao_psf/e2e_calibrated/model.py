@@ -426,7 +426,7 @@ def load_e2e_calibrated_model(
     """Load and prepare complete calibrated LO state from a shared E2E INI.
 
     Use the requested dtype, defaulting to float32. Open only the four
-    model.json products and the NGS metric interpolator; native sections,
+    JSON manifests and the NGS metric interpolator; native sections,
     acquisition sources, science PSFs and NGS spot PSFs are not opened.
     Each fitted loader validates its schema, ranges and conventions. The result
     records the model manifests and NGS metric file as input paths.

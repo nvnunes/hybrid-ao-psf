@@ -132,8 +132,9 @@ and calibrated model file checks. `E2ECalibration` supplies common workflows wit
 distinct native reading/measurement hooks. Downstream subclasses own E2E setup,
 source compatibility/conversion, normalization, native execution and reuse
 checks. `TelemetryCalibration` reads the Hybrid HDF5 schema directly and
-uses the same fitting and saving operations. Its INI loader resolves file
-templates and reads system settings. The example runs the calibration stages.
+uses the same fitting and saving operations. Its loader discovers files in
+a telemetry directory and reads system settings from the INI. The example
+runs the calibration stages.
 
 Reusable calibration data, model building and model saving remain separate.
 Configured build methods return results without writing files; explicit save

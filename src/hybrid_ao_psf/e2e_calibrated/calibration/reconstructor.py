@@ -580,12 +580,12 @@ def build_reconstructor_calibration(
 def save_reconstructor_calibration(
     model: ReconstructorNoiseModel | ReconstructorCalibrationResult, path: str | Path
 ) -> None:
-    """Save the runtime prior at model.json, preserving accepted data on failure.
+    """Save the runtime prior to a JSON manifest, preserving accepted data on failure.
 
     Args:
         model: The fitted pre-filter reconstructor noise prior.
             Pass the calibration result to save its diagnostics with the model.
-        path: Destination model.json manifest. Create its parent directories if
+        path: Destination JSON manifest. Create its parent directories if
             needed. Store the numerical array file beside the manifest. Replace
             the manifest only after saving the array file.
 
@@ -632,7 +632,7 @@ def load_reconstructor_calibration(path: str | Path) -> ReconstructorNoiseModel:
     """Load a strict shared prior without detector metadata or native software.
 
     Args:
-        path: Path to the saved model.json manifest.
+        path: Path to the saved JSON manifest.
 
     Returns:
         The fitted pre-filter reconstructor noise prior reconstructed at its stored precision.

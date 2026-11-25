@@ -435,7 +435,7 @@ def save_coma_calibration(
     Args:
         model: The fitted primary-coma response and its measured range.
             Pass the calibration result to save its diagnostics with the model.
-        path: Destination model.json manifest. Create its parent directories if
+        path: Destination JSON manifest. Create its parent directories if
             needed. Atomically replace any existing destination.
 
     Raises:
@@ -474,7 +474,7 @@ def load_coma_calibration(path: str | Path) -> ComaResponseModel:
     """Load exactly the shared response schema; never search native output trees.
 
     Args:
-        path: Path to the saved model.json manifest.
+        path: Path to the saved JSON manifest.
 
     Returns:
         The fitted primary-coma response and its measured range reconstructed at its stored precision.

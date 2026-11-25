@@ -22,8 +22,8 @@ import h5py
 import numpy as np
 from ao_core.io.ini import (
     read_ini,
-    read_ini_array,
     read_ini_scalar,
+    resolve_ini_path,
 )
 from astropy import units as u
 
@@ -35,6 +35,9 @@ from hybrid_ao_psf import (
     load_psf_metric_interpolator,
 )
 
+ZENITH_ANGLES = (0, 20, 30, 40) * u.deg
+FIELD_RADIUS = 60 * u.arcsec
+PHOTONS_PER_FRAME_ZEROPOINT = 1e8 * u.photon
 FIELD_POSITIONS = np.array(list(product((-60, 0, 60), repeat=2))) * u.arcsec
 COMA_MAGNITUDES = (12, 14, 16, 18, 20) * u.mag
 SENSING_MAGNITUDES = (14, 16, 18) * u.mag
@@ -323,12 +326,12 @@ def _write_reconstructor(output_dir):
         checks["covariance"] = _reconstructor_covariance(flux * ee, fwhm)
 
 
-def main(ini: Path, ngs_metrics_path: Path, output_dir: Path) -> None:
+def main(ini: Path, output_dir: Path) -> None:
     """Write one reconstructor file and three telemetry files per zenith angle.
 
-    Use the INI for system and sampling settings and the NGS metric
-    interpolator for the sensing spots' EE and FWHM. Replace files with the
-    same names on subsequent runs.
+    Read the frame rate, pupil obscuration and NGS metric interpolator
+    from the example prediction INI.
+    Replace files with the same names on subsequent runs.
     """
     config = load_e2e_calibration_configuration(ini).with_overrides(
         dtype=np.float64,
@@ -340,35 +343,35 @@ def main(ini: Path, ngs_metrics_path: Path, output_dir: Path) -> None:
         },
     )
     _, sections = read_ini(config.source)
-    system = sections["system"]
-    zenith_angles = (
-        read_ini_array(system, "ZenithAngle", label="system.ZenithAngle") * u.deg
-    )
-    field_radius = system.getfloat("FieldRadius") * u.arcsec
     frame_rate_hz = read_ini_scalar(
-        system, "SensorFrameRate_LO", label="system.SensorFrameRate_LO"
+        sections["RTC"], "SensorFrameRate_LO", label="RTC.SensorFrameRate_LO"
     )
     if frame_rate_hz <= 0:
-        raise ValueError("[system] SensorFrameRate_LO must be positive.")
+        raise ValueError("[RTC] SensorFrameRate_LO must be positive.")
     photometry = CalibrationPhotometry(
-        photons_per_frame_zeropoint=(system.getfloat("NGSMagZeropoint") * u.photon),
+        photons_per_frame_zeropoint=PHOTONS_PER_FRAME_ZEROPOINT,
         dtype=config.dtype,
     )
     obscuration_ratio = read_ini_scalar(
-        system, "ObscurationRatio", label="system.ObscurationRatio"
+        sections["telescope"], "ObscurationRatio", label="telescope.ObscurationRatio"
     )
     if not 0 <= obscuration_ratio < 1:
-        raise ValueError("[system] ObscurationRatio must be in [0, 1).")
+        raise ValueError("[telescope] ObscurationRatio must be in [0, 1).")
     coords = np.linspace(-1, 1, PUPIL_RESOLUTION)
     x, y = np.meshgrid(coords, coords)
     radius_squared = x**2 + y**2
     pupil = (radius_squared <= 1) & (radius_squared >= obscuration_ratio**2)
 
+    ngs_metrics_path = resolve_ini_path(
+        sections["hybrid"]["NGSMetricsPath"],
+        source=config.source,
+        label="hybrid.NGSMetricsPath",
+    )
     ngs_metrics = load_psf_metric_interpolator(ngs_metrics_path)
     rng = np.random.default_rng(RANDOM_SEED)
     output_dir.mkdir(parents=True, exist_ok=True)
     _write_reconstructor(output_dir)
-    for plane, zenith_angle in enumerate(zenith_angles):
+    for plane, zenith_angle in enumerate(ZENITH_ANGLES):
         angle = np.format_float_positional(zenith_angle.to_value(u.deg), trim="-")
         _write_covariance(
             output_dir / f"covariance-za{angle}.h5", rng, frame_rate_hz, config.dtype
@@ -387,25 +390,19 @@ def main(ini: Path, ngs_metrics_path: Path, output_dir: Path) -> None:
             plane,
             config,
             photometry,
-            field_radius,
+            FIELD_RADIUS,
             ngs_metrics,
         )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("ini", type=Path, help="Example calibration INI.")
+    parser.add_argument("ini", type=Path, help="Example prediction INI.")
     parser.add_argument(
-        "--ngs-metrics",
-        type=Path,
-        required=True,
-        help="NGS PSF metric interpolator file.",
-    )
-    parser.add_argument(
-        "--output-dir",
+        "--output",
         type=Path,
         required=True,
         help="Directory for the generated HDF5 files.",
     )
     args = parser.parse_args()
-    main(args.ini, args.ngs_metrics, args.output_dir)
+    main(args.ini, args.output)

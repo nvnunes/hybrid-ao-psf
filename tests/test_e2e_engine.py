@@ -360,7 +360,7 @@ def configured(synthetic, tmp_path):
         ("sensing", save_sensing_calibration),
         ("reconstructor", save_reconstructor_calibration),
     ):
-        save(getattr(model, name), tmp_path / name / "model.json")
+        save(getattr(model, name), tmp_path / "models" / f"{name}.json")
     save_psf_metric_interpolator(model.ngs_metrics, tmp_path / "metrics.pkl")
     provider = Science(np.float64)
     image = provider.image
@@ -385,10 +385,10 @@ def configured(synthetic, tmp_path):
     ini.write_text(
         "[settings]\nPrecision = float64\n"
         "[inputs]\n"
-        "CovarianceModelPath = covariance/model.json\n"
-        "ComaModelPath = coma/model.json\n"
-        "SensingModelPath = sensing/model.json\n"
-        "ReconstructorModelPath = reconstructor/model.json\n"
+        "CovarianceModelPath = models/covariance.json\n"
+        "ComaModelPath = models/coma.json\n"
+        "SensingModelPath = models/sensing.json\n"
+        "ReconstructorModelPath = models/reconstructor.json\n"
         "SciencePSFPath = science.pkl\nNGSMetricsPath = metrics.pkl\n"
         "[native]\nsource = unavailable\n"
         "[telescope]\nZenithAngle = 20\n"
@@ -402,9 +402,13 @@ def configured(synthetic, tmp_path):
 def test_e2e_prediction_uses_shared_science_library(configured):
     original = load_configuration("e2e-calibrated", configured)
     settings, paths_and_observation = configured.read_text().split("[inputs]\n")
-    paths, observation = paths_and_observation.split("[native]\n")
+    _, observation = paths_and_observation.split("[native]\n")
     observation = "[native]\n" + observation
-    shared_paths = paths.replace("SciencePSFPath", "ScienceHOPSFPath")
+    shared_paths = (
+        "ScienceHOPSFPath = science.pkl\n"
+        "NGSMetricsPath = metrics.pkl\n"
+        "E2ECalibratedModelPath = models\n"
+    )
     observation = observation.replace("[sources_LO]\n", "[sources_LO]\nMagnitudeZeropoint = 1e10\n")
     configured.write_text(settings + observation.replace(
         "[hybrid]\n",
@@ -415,6 +419,7 @@ def test_e2e_prediction_uses_shared_science_library(configured):
     standalone = load_configuration("e2e-calibrated", configured)
     assert batch.science_psf_file == standalone.science_psf_file == original.science_psf_file
     assert batch.calibrated_inputs.science_psf == batch.science_psf_file
+    assert standalone.calibrated_inputs == batch.calibrated_inputs == original.calibrated_inputs
     actual = simulate_configuration(standalone)
     expected = simulate_configuration(original)
     np.testing.assert_array_equal(actual.psfs, expected.psfs)
@@ -484,7 +489,7 @@ def test_saved_configuration_builds_calibrated_model_after_original_ini_is_remov
 
 @pytest.mark.parametrize("entrypoint", ("hybrid", "lo-only"))
 def test_calibrated_model_checks_nominal_atmosphere(configured, entrypoint):
-    manifest = configured.parent / "covariance/model.json"
+    manifest = configured.parent / "models/covariance.json"
     header = json.loads(manifest.read_text())
     header["atmosphere"] = {
         "reference_wavelength": 500e-9,
@@ -542,7 +547,7 @@ def test_standalone_and_cli_are_native_free_and_analysis_is_self_contained(
         "science_ho_psf_interpolator_path": str(tmp_path / "science.pkl"),
         "ngs_ho_metric_interpolator_path": str(tmp_path / "metrics.pkl"),
         **{
-            f"{family}_model_path": str(tmp_path / family / "model.json")
+            f"{family}_model_path": str(tmp_path / "models" / f"{family}.json")
             for family in ("covariance", "coma", "sensing", "reconstructor")
         },
     }
@@ -585,7 +590,7 @@ main(['e2e-calibrated',sys.argv[1],'--output',sys.argv[2],'--diagnostics','debug
     with h5py.File(cli_result_path) as output:
         assert output["simulation/diagnostics_level"].asstr()[()] == "debug"
     np.testing.assert_array_equal(direct.psfs, loaded.psfs)
-    for path in tmp_path.rglob("model.json"):
+    for path in (tmp_path / "models").glob("*.json"):
         path.unlink()
     (tmp_path / "science.pkl").unlink()
     (tmp_path / "metrics.pkl").unlink()

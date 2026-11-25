@@ -108,56 +108,52 @@ def test_sensing_infers_draws_and_orders_shifts_from_the_file(tmp_path):
     )
 
 
-def test_ini_loader_resolves_zenith_template_relative_to_ini(tmp_path):
-    directory = tmp_path / "config"
-    telemetry_dir = directory / "captures"
-    telemetry_dir.mkdir(parents=True)
+def test_ini_loader_discovers_matching_zenith_files_and_optional_pupil(tmp_path):
+    telemetry_dir = tmp_path / "captures"
+    telemetry_dir.mkdir()
+    for name in ("reconstructor.h5", "covariance-za22.5.h5", "sensing-za22.5.h5"):
+        (telemetry_dir / name).touch()
+    pupil_path = telemetry_dir / "coma-pupil.h5"
     pupil = np.eye(5, dtype=bool)
-    with h5py.File(telemetry_dir / "pupil.h5", "w") as saved:
+    with h5py.File(pupil_path, "w") as saved:
         saved["pupil"] = pupil
-    with h5py.File(telemetry_dir / "probe-22.5.h5", "w") as telemetry:
+    with h5py.File(telemetry_dir / "coma-za22.5.h5", "w") as telemetry:
         telemetry["wavefront"] = np.broadcast_to(pupil.astype(float), (4, 5, 5))
         telemetry["coma"] = np.zeros((4, 2))
         telemetry["magnitudes"] = [14.0, 16.0]
         telemetry["tilt"] = np.ones((4, 2, 8, 2))
         telemetry["tilt_noiseless"] = np.zeros((4, 2, 2))
-    ini = directory / "calibrate.ini"
+    ini = tmp_path / "hybrid.ini"
     ini.write_text(
-        "[inputs]\n"
-        "ReconstructorTelemetryPath = captures/reconstructor.h5\n"
-        "CovarianceTelemetryPath = captures/covariance-{ZA}.h5\n"
-        "ComaTelemetryPath = captures/probe-{ZA}.h5\n"
-        "SensingTelemetryPath = captures/sensor-{ZA}.h5\n"
-        "[outputs]\n"
-        "ReconstructorModelPath = products/reconstructor/model.json\n"
-        "CovarianceModelPath = products/covariance/model.json\n"
-        "ComaModelPath = products/coma/model.json\n"
-        "SensingModelPath = products/sensing/model.json\n"
-        "[system]\n"
-        "ZenithAngle = [22.5]\n"
+        "[telescope]\n"
+        "TelescopeDiameter = 8.0\n"
+        "ObscurationRatio = 0.1625\n"
+        "TechnicalFoV = 120\n"
+        "[sources_LO]\n"
         "Wavelength = [710e-9]\n"
-        "FieldRadius = 60\n"
-        "ObscurationRatio = 0.16\n"
-        "PupilMaskPath = captures/pupil.h5\n"
+        "MagnitudeZeropoint = 1021697596.4814337\n"
+        "[RTC]\n"
         "LoopGain_LO = 0.3\n"
         "LoopDelaySteps_LO = 2\n"
         "SensorFrameRate_LO = 500\n"
-        "NGSMagZeropoint = 1e8\n"
     )
 
-    calibration = load_telemetry_calibration(ini, dtype=np.float64)
-    assert (
-        calibration.configuration.coma_model == directory / "products/coma/model.json"
-    )
+    calibration = load_telemetry_calibration(ini, telemetry_dir, dtype=np.float64)
+    assert calibration.configuration.coma_model is None
     assert calibration.configuration.dtype == np.dtype("float64")
     [measurement] = calibration.measure_coma()
     assert measurement.zenith_angle == 22.5 * u.deg
     assert measurement.sensing_wavelength == 710e-9 * u.m
     assert measurement.photometry.photons_per_frame_zeropoint == 1e8 * u.photon
-    ini.write_text(ini.read_text().replace("PupilMaskPath = captures/pupil.h5\n", ""))
-    annulus_calibration = load_telemetry_calibration(ini, dtype=np.float64)
+
+    pupil_path.unlink()
+    annulus_calibration = load_telemetry_calibration(ini, telemetry_dir, dtype=np.float64)
     with pytest.raises(ValueError, match="wavefront, coma and pupil must be aligned"):
         next(annulus_calibration.measure_coma())
+
+    (telemetry_dir / "sensing-za22.5.h5").unlink()
+    with pytest.raises(ValueError, match="zenith angles must match"):
+        load_telemetry_calibration(ini, telemetry_dir)
 
 
 @pytest.mark.parametrize(

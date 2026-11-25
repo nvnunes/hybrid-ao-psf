@@ -8,6 +8,6 @@ bin=../../.conda/bin
   --science-psfs ../interpolation/samples/science-psfs \
   --ngs-psfs ../interpolation/samples/ngs-psfs \
   --skip-ngs-metrics \
-  --output-dir products
+  --output products
 
 "$bin/hybrid-ao-psf" ho-psf-driven hybrid.ini --precision float64 --output results/hybrid.h5 --diagnostics debug --overwrite

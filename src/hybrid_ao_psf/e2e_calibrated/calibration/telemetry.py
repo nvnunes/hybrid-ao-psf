@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from itertools import combinations, product
+from math import pi
 from pathlib import Path
 
 import h5py
 import numpy as np
-from ao_core.io.ini import read_ini, read_ini_array, read_ini_scalar, resolve_ini_path
+from ao_core.io.ini import read_ini, read_ini_scalar
+from ao_core.models.config import LoopConfig, SourceConfig, TelescopeConfig
 from ao_core.models.control import FixedGainIntegrator
 from astropy import units as u
 from numpy.typing import DTypeLike
@@ -594,85 +596,114 @@ def _noise_asterisms(rows, field_radius, counts):
             )
 
 
-def _telemetry_path(
-    inputs: Mapping[str, str], key: str, source: Path, angle: u.Quantity | None = None
-) -> Path:
-    """Resolve a file path and substitute its angle in degrees when supplied."""
-    value = inputs.get(key, "")
-    if angle is not None:
-        value = value.replace(
-            "{ZA}", np.format_float_positional(angle.to_value(u.deg), trim="-")
-        )
-    return resolve_ini_path(
-        value, source=source, label=f"inputs.{key}", must_exist=False
+def _telemetry_planes(directory: Path) -> list[ZenithTelemetry]:
+    """Match the three zenith-dependent telemetry files by angle."""
+    covariance, coma, sensing = (
+        {
+            path.stem.removeprefix(f"{family}-za"): path
+            for path in directory.glob(f"{family}-za*.h5")
+            if path.is_file()
+        }
+        for family in ("covariance", "coma", "sensing")
     )
+    if not covariance:
+        raise ValueError(f"No covariance telemetry files in {directory}.")
+    if not covariance.keys() == coma.keys() == sensing.keys():
+        raise ValueError(
+            f"Covariance, coma and sensing zenith angles must match in {directory}."
+        )
+    return [
+        ZenithTelemetry(
+            zenith_angle=float(angle) * u.deg,
+            covariance_path=covariance[angle],
+            coma_path=coma[angle],
+            sensing_path=sensing[angle],
+        )
+        for angle in sorted(covariance, key=float)
+    ]
 
 
 def load_telemetry_calibration(
-    path: str | Path, *, dtype: DTypeLike | None = None
+    ini: str | Path,
+    telemetry_directory: str | Path,
+    *,
+    dtype: DTypeLike | None = None,
 ) -> TelemetryCalibration:
-    """Read an INI for calibration from Hybrid HDF5 telemetry.
+    """Prepare calibration from an AO configuration INI and an HDF5 directory.
 
-    Resolve input and output paths relative to the INI, expanding {ZA} with the
-    angle in degrees. Read the physical system settings and the counts of one-,
-    two-, and three-NGS asterisms for the noise-blur fit. Telemetry files are
-    opened by the calibration methods.
+    The directory contains ``reconstructor.h5`` and one ``covariance-za{angle}.h5``,
+    ``coma-za{angle}.h5`` and ``sensing-za{angle}.h5`` triplet per zenith angle
+    in degrees. An optional ``coma-pupil.h5`` supplies the sampled pupil.
+    The INI supplies the telescope, LO wavelength, magnitude zeropoint,
+    controller and fit settings. The sensing radius is half ``TechnicalFoV``.
 
     Args:
-        path: INI with the telemetry paths, system settings, and model destinations.
+        ini: AO system configuration and calibration settings.
+        telemetry_directory: Directory containing the HDF5 files.
         dtype: Optional float32 or float64 override of the configured precision.
 
     Returns:
-        Calibration ready to read the configured telemetry.
+        Calibration ready to read the discovered telemetry files.
 
     Raises:
-        FileNotFoundError: If the INI is missing.
-        ValueError: If the configured paths or settings are missing or invalid.
+        FileNotFoundError: If the INI, telemetry directory or reconstructor file
+            is missing.
+        NotADirectoryError: If the telemetry directory is a file.
+        ValueError: If the zenith files or physical settings are inconsistent.
     """
-    source, sections = read_ini(path)
+    source, sections = read_ini(ini)
     config = _read_e2e_calibration_configuration(sections, source)
     if dtype is not None:
         config = config.with_overrides(dtype=dtype)
-    if any(section not in sections for section in ("inputs", "system")):
-        raise ValueError("Telemetry calibration requires [inputs] and [system].")
 
-    inputs = sections["inputs"]
-    system = sections["system"]
-    angles = read_ini_array(system, "ZenithAngle", label="system.ZenithAngle") * u.deg
-    planes = [
-        ZenithTelemetry(
-            zenith_angle=angle,
-            covariance_path=_telemetry_path(
-                inputs, "CovarianceTelemetryPath", source, angle
-            ),
-            coma_path=_telemetry_path(inputs, "ComaTelemetryPath", source, angle),
-            sensing_path=_telemetry_path(inputs, "SensingTelemetryPath", source, angle),
-        )
-        for angle in angles
-    ]
+    directory = Path(telemetry_directory).expanduser().resolve(strict=True)
+    if not directory.is_dir():
+        raise NotADirectoryError(directory)
+    planes = _telemetry_planes(directory)
+    reconstructor_path = directory / "reconstructor.h5"
+    if not reconstructor_path.is_file():
+        raise FileNotFoundError(reconstructor_path)
 
-    wavelengths = read_ini_array(system, "Wavelength", label="system.Wavelength")
-    if wavelengths.size != 1:
-        raise ValueError("[system] Wavelength requires one sensing wavelength.")
-    delay = read_ini_scalar(
-        system, "LoopDelaySteps_LO", label="system.LoopDelaySteps_LO"
+    telescope = TelescopeConfig.from_ini(sections)
+    if (
+        telescope is None
+        or telescope.diameter is None
+        or telescope.obscuration_ratio is None
+    ):
+        raise ValueError("Set [telescope] TelescopeDiameter and ObscurationRatio.")
+    field_radius = (
+        read_ini_scalar(sections["telescope"], "TechnicalFoV", label="telescope.TechnicalFoV")
+        * u.arcsec
+        / 2
     )
-    if not delay.is_integer():
-        raise ValueError("[system] LoopDelaySteps_LO must be a whole number of frames.")
-    controller = FixedGainIntegrator(
-        gain=read_ini_scalar(system, "LoopGain_LO", label="system.LoopGain_LO"),
-        delay=int(delay),
-        frame_rate=read_ini_scalar(
-            system, "SensorFrameRate_LO", label="system.SensorFrameRate_LO"
+    ngs = SourceConfig.from_ini(sections, "sources_LO")
+    if ngs is None or ngs.wavelengths is None or ngs.wavelengths.size != 1:
+        raise ValueError("[sources_LO] Wavelength requires one sensing wavelength.")
+    if ngs.magnitude_zeropoint is None:
+        raise ValueError("Set [sources_LO] MagnitudeZeropoint.")
+    loop = LoopConfig.from_ini(sections, stage="LO")
+    if loop is None or any(
+        value is None for value in (loop.gain, loop.delay_frames, loop.frame_rate)
+    ):
+        raise ValueError(
+            "Telemetry calibration requires [RTC] LoopGain_LO, LoopDelaySteps_LO "
+            "and SensorFrameRate_LO."
         )
-        * u.Hz,
+    if not float(loop.delay_frames).is_integer():
+        raise ValueError("[RTC] LoopDelaySteps_LO must be a whole number of frames.")
+    controller = FixedGainIntegrator(
+        gain=loop.gain.to_value(u.one),
+        delay=int(loop.delay_frames),
+        frame_rate=loop.frame_rate,
         dtype=config.dtype,
     )
+    clear_pupil_area = (
+        pi * (telescope.diameter / 2) ** 2 * (1 - telescope.obscuration_ratio**2)
+    )
     photometry = CalibrationPhotometry(
-        photons_per_frame_zeropoint=read_ini_scalar(
-            system, "NGSMagZeropoint", label="system.NGSMagZeropoint"
-        )
-        * u.photon,
+        photons_per_frame_zeropoint=(
+            ngs.magnitude_zeropoint * clear_pupil_area / loop.frame_rate
+        ).to(u.photon),
         dtype=config.dtype,
     )
     counts = None
@@ -686,30 +717,16 @@ def load_telemetry_calibration(
                 )
             counts = tuple(sensing.getint(key) for key in keys)
 
-    pupil_mask_path = (
-        resolve_ini_path(
-            system["PupilMaskPath"],
-            source=source,
-            label="system.PupilMaskPath",
-            must_exist=False,
-        )
-        if "PupilMaskPath" in system
-        else None
-    )
+    pupil_mask_path = directory / "coma-pupil.h5"
     return TelemetryCalibration(
         config,
-        reconstructor_path=_telemetry_path(
-            inputs, "ReconstructorTelemetryPath", source
-        ),
+        reconstructor_path=reconstructor_path,
         planes=planes,
         controller=controller,
         photometry=photometry,
-        sensing_wavelength=wavelengths[0] * u.m,
-        field_radius=read_ini_scalar(system, "FieldRadius", label="system.FieldRadius")
-        * u.arcsec,
-        obscuration_ratio=read_ini_scalar(
-            system, "ObscurationRatio", label="system.ObscurationRatio"
-        ),
-        pupil_mask_path=pupil_mask_path,
+        sensing_wavelength=ngs.wavelengths[0],
+        field_radius=field_radius,
+        obscuration_ratio=telescope.obscuration_ratio.to_value(u.one),
+        pupil_mask_path=pupil_mask_path if pupil_mask_path.exists() else None,
         asterism_counts=counts,
     )

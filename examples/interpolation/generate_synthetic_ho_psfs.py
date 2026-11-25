@@ -225,9 +225,9 @@ def _moffat_halo(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "--output-dir",
+        "--output",
         required=True,
         type=Path,
         help="Output directory for the science-psfs and ngs-psfs libraries.",
     )
-    main(parser.parse_args().output_dir)
+    main(parser.parse_args().output)

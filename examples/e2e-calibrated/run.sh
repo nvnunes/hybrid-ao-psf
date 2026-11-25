@@ -8,10 +8,9 @@ bin=../../.conda/bin
   --science-psfs ../interpolation/samples/science-psfs \
   --ngs-psfs ../interpolation/samples/ngs-psfs \
   --skip-ngs-psf \
-  --output-dir products
+  --output products
 
-"$bin/python" generate_synthetic_telemetry.py calibrate.ini \
-  --ngs-metrics products/ngs-metrics.pkl --output-dir products/telemetry
-"$bin/python" calibrate.py calibrate.ini
+"$bin/python" generate_synthetic_telemetry.py hybrid.ini --output products/telemetry
+"$bin/python" calibrate.py hybrid.ini --input products/telemetry --output products/models
 
-"$bin/hybrid-ao-psf" e2e-calibrated hybrid.ini --precision float64 --output results/hybrid.h5 --diagnostics debug --overwrite
+"$bin/hybrid-ao-psf" e2e-calibrated hybrid.ini --precision float64 --output results/hybrid.h5 --overwrite --diagnostics debug

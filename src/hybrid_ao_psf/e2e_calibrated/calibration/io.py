@@ -257,7 +257,7 @@ class CalibrationModelFiles:
     """Manifest and array files for one calibrated model, with their checksums.
 
     Attributes:
-        manifest: Path and checksum of the model.json manifest.
+        manifest: Path and checksum of the JSON manifest.
         array_files: Paths and checksums of numerical files, empty for JSON-only.
 
     Runtime loaders validate each scientific schema separately. Orchestration
@@ -271,9 +271,9 @@ class CalibrationModelFiles:
     def __post_init__(self):
         if (
             not isinstance(self.manifest, CalibrationFile)
-            or self.manifest.path.name != "model.json"
+            or self.manifest.path.suffix != ".json"
         ):
-            raise ValueError("manifest must identify model.json")
+            raise ValueError("manifest must identify a JSON file")
         values = tuple(self.array_files)
         if any(not isinstance(value, CalibrationFile) for value in values):
             raise TypeError("array_files must contain CalibrationFile values")
@@ -298,7 +298,7 @@ def read_calibration_model_files(path: str | Path) -> CalibrationModelFiles:
     Changed manifest bytes during the read or mismatched array file digests raise.
 
     Args:
-        path: Path to the calibrated model's model.json manifest.
+        path: Path to the calibrated model’s JSON manifest.
 
     Returns:
         The resolved manifest and optional array file paths with their
@@ -317,12 +317,12 @@ def read_calibration_model_files(path: str | Path) -> CalibrationModelFiles:
 def _read_calibration_manifest(path: str | Path) -> tuple[dict, CalibrationModelFiles]:
     """Read manifest bytes and validate file declarations for verification or loading."""
     path = Path(path).expanduser().resolve()
-    if path.name != "model.json":
-        raise ValueError("model manifest must be model.json")
+    if path.suffix != ".json":
+        raise ValueError("model manifest must have a .json extension")
     raw = path.read_bytes()
     header = json.loads(raw)
     if not isinstance(header, dict):
-        raise TypeError("model.json must contain an object")
+        raise TypeError("model manifest must contain an object")
     if {"payload", "payload_sha256"} & header.keys():
         raise ValueError("Model manifest uses unsupported array file fields")
     array_files = ()

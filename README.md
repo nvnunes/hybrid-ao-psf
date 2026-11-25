@@ -70,7 +70,7 @@ examples use the same PSFs and three-NGS K-band observation.
 
 ```bash
 ./.conda/bin/python examples/interpolation/generate_synthetic_ho_psfs.py \
-  --output-dir examples/interpolation/samples
+  --output examples/interpolation/samples
 ./examples/ho-psf-driven/run.sh
 ./examples/e2e-calibrated/run.sh
 ```

@@ -20,30 +20,31 @@ uses the reconstructor prior, and sensing simulation uses both products.
 | Coma | Read paired wavefronts and measure their WFS response. Retain the batch means at each magnitude and zenith plane. | `build_coma_calibration()` fits a joint `ComaResponseModel`. |
 | Sensing | Measure zero and signed shifts of fixed WFS spots. Retain the paired draws. | `build_sensing_response()` fits the response and retains noise samples. Simulate command histories with `simulate_sensing_noise()`, then fit the displacement shape with `build_sensing_calibration()` to obtain `SensingModel`. |
 
-Configuration specifies where to save each fitted model. Keep the
-measurements for offline rebuilding.
+Pass a destination when saving each fitted model. Keep the measurements
+for offline rebuilding.
 
 ## Calibration From HDF5
 
-To calibrate from your own HDF5 files, copy the example's `calibrate.ini`.
-Set the four input paths, model destinations, and system values for your
-capture. Run the calibration script directly.
+To calibrate from your own HDF5 files, use the example's `hybrid.ini` as a
+starting point for your physical settings. Pass the directory containing the
+telemetry and the destination for the fitted models.
 
 ```bash
-./.conda/bin/python examples/e2e-calibrated/calibrate.py path/to/calibrate.ini
+./.conda/bin/python examples/e2e-calibrated/calibrate.py path/to/hybrid.ini \
+  --input path/to/telemetry --output path/to/models
 ```
 
-Paths resolve relative to the INI. The script uses the saved EE and FWHM
-from sensing. It needs no PSF interpolators or synthetic inputs.
-The example script explicitly uses float64. See the
-[executable example](configuration.md#executable-e2e-calibrated-example)
+The script reads the saved EE and FWHM from sensing. It needs no PSF
+interpolators or synthetic inputs. The example script explicitly uses
+float64. See the [executable example](configuration.md#executable-e2e-calibrated-example)
 for a complete run with synthetic telemetry and a prediction.
 
-`load_telemetry_calibration(ini)` opens the INI and resolves the `{ZA}`
-templates. Each read opens the files it needs. Python callers can also
-construct `TelemetryCalibration` with one `ZenithTelemetry` per angle and one
-reconstructor file for the system. Pass `dtype=np.float64` to reproduce the
-synthetic example through Python.
+`load_telemetry_calibration(ini, telemetry_directory)` discovers the matching
+zenith files and reads system settings from the INI. Each read method opens
+the telemetry it needs. Python callers can also construct
+`TelemetryCalibration` with explicit `ZenithTelemetry` records and a
+reconstructor file. Pass `dtype=np.float64` to reproduce the synthetic example
+through Python.
 
 `read_reconstructor_measurements()`, `measure_covariance()`,
 `measure_coma()`, and `read_sensing()` produce the measurements used by the
@@ -76,17 +77,19 @@ immutable backing; returned quantity views cannot mutate stored unit metadata.
 
 ## HDF5 Telemetry
 
-`TelemetryCalibration` reads the layouts below. In `calibrate.ini`,
-`[system]` `ZenithAngle` lists the zenith angles in degrees. The reader
-substitutes each angle into the three telemetry paths in `[inputs]`. Each
-angle needs a distinct file for each of the three families. The reconstructor
-path names one file for all angles. `[system]` also supplies the photometric
-convention and `FieldRadius` in arcseconds. `NGSMagZeropoint` is the incident photon count per
-WFS frame at magnitude zero.
+Place `reconstructor.h5` and one `covariance-za{angle}.h5`,
+`coma-za{angle}.h5`, and `sensing-za{angle}.h5` triplet per zenith angle in
+one directory. Use the same angle in degrees in each of the three filenames.
+`TelemetryCalibration` reads the datasets described below.
 
-`[system]` also gives the sensing `Wavelength` in metres, `SensorFrameRate_LO`
-in Hz, `LoopGain_LO`, and `LoopDelaySteps_LO` in frames. `ObscurationRatio`
-is the ratio of the central obscuration diameter to the pupil diameter.
+Set `TelescopeDiameter` in metres and `ObscurationRatio` under `[telescope]`.
+Half of `TechnicalFoV` is the calibrated sensing radius in arcseconds.
+Set one `Wavelength` in metres and `MagnitudeZeropoint` in photons per square
+metre per second under `[sources_LO]`. The loader multiplies the zeropoint by
+the clear pupil area and divides by the LO frame rate to obtain the photon
+count per WFS frame at magnitude zero. Use the zeropoint appropriate to the
+capture. Under `[RTC]`, set `SensorFrameRate_LO` in Hz, `LoopGain_LO`, and
+`LoopDelaySteps_LO` in frames.
 
 ### Covariance Telemetry
 
@@ -124,8 +127,8 @@ across all magnitudes and noise draws. Use a square wavefront grid and set
 OPD to zero outside the sampled pupil. For a grid that represents the aperture
 as an annulus spanning the grid, the reader uses axes spaced uniformly from
 −1 to 1 and takes `ObscurationRatio` as the inner radius. For an explicitly
-sampled pupil, set `[system] PupilMaskPath` to an HDF5 file with a boolean
-`pupil` dataset of shape `(y, x)`. The file is shared across zeniths.
+sampled pupil, place `coma-pupil.h5` in the telemetry directory with a
+boolean `pupil` dataset of shape `(y, x)`. The file is shared across zeniths.
 Use the same primary-coma basis and component order as in covariance telemetry.
 
 The realization and draw counts must each be divisible by four. Use one common
@@ -187,17 +190,11 @@ calibration's calculation precision applies during fitting.
 
 ## Shared Configuration
 
-Use `load_e2e_calibration_configuration()` to read the shared model
-destinations and fitting controls. `load_telemetry_calibration()` also reads
-the HDF5 paths and system settings.
+Use `load_e2e_calibration_configuration()` to read the shared fitting
+controls. `load_telemetry_calibration()` also reads the physical settings
+and discovers the files in the supplied telemetry directory.
 
 ```ini
-[outputs]
-CovarianceModelPath = products/covariance/model.json
-ComaModelPath = products/coma/model.json
-SensingModelPath = products/sensing/model.json
-ReconstructorModelPath = products/reconstructor/model.json
-
 [covariance]
 Feedback = [0.2, 0.5, 1.0, 1.5, 2.0]
 
@@ -208,9 +205,8 @@ NoiseFrames = 2048
 DiscardFrames = 384
 ```
 
-Paths are relative to the INI, and the four model destinations must be distinct.
-The loader resolves the paths without opening them. Each calibration family
-has its own section. For HDF5 noise simulation, set `OneNGSAsterisms`,
+Each calibration family has its own section. For HDF5 noise simulation,
+set `OneNGSAsterisms`,
 `TwoNGSAsterisms`, and `ThreeNGSAsterisms` in `[sensing]`. The fit requires
 single- and multi-NGS cases.
 
@@ -261,15 +257,16 @@ Configured `build_reconstructor()`, `build_covariance()`, `build_coma()` and
 `build_sensing()` apply the INI settings and return the model and diagnostics
 without writing files. Call the matching `save_reconstructor()`,
 `save_covariance()`, `save_coma()` or `save_sensing()` explicitly to save that
-result to its configured destination:
+result to a model directory.
 
 ```python
 result = calibration.build_reconstructor(measurements)
-calibration.save_reconstructor(result)
+calibration.save_reconstructor(result, output="products/models")
 ```
 
-These save methods return the absolute `model.json` path and save
-`diagnostics.json` beside it, identifying the model manifest by SHA-256.
+These methods return the absolute manifest path, such as `reconstructor.json`,
+and save a matching diagnostics file, such as `reconstructor-diagnostics.json`.
+The diagnostics identify the model manifest by SHA-256.
 An interrupted save restores both metadata files. Retained numerical
 measurements remain untouched. The standalone `save_<family>_calibration()`
 functions take an explicit destination and accept either the fitted model or
@@ -284,7 +281,7 @@ from hybrid_ao_psf import (
 
 measurements = load_reconstructor_measurements("measurements.npz")
 result = build_reconstructor_calibration(measurements)
-save_reconstructor_calibration(result.model, "products/reconstructor/model.json")
+save_reconstructor_calibration(result.model, "products/models/reconstructor.json")
 ```
 
 Covariance filters each realization independently, retains the common settled
@@ -350,7 +347,7 @@ covariance and angular pixel scale as quantities.
 
 ## Product Persistence
 
-A saved model consists of its manifest (`model.json`) and, when needed, a
+A saved model consists of a JSON manifest and, when needed, a
 separate array file (`.npz`). Coma coefficients fit entirely in the manifest.
 Each family saves its model using
 `save_<family>_calibration()` / `load_<family>_calibration()`. Models have strict

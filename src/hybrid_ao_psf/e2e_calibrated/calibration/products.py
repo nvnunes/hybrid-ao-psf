@@ -83,7 +83,7 @@ def array_file_destination(path: Path, kind: str, digest: str) -> tuple[Path, bo
 
 
 def save_product(path, kind, metadata, arrays=None, *, diagnostics=None):
-    """Save one model.json after its complete numeric array file is durable.
+    """Save the JSON manifest after its complete numeric array file is durable.
 
     Separate array file revisions keep the previously accepted manifest usable if
     writing or replacement is interrupted. Writers must be serialized. Old
@@ -91,8 +91,8 @@ def save_product(path, kind, metadata, arrays=None, *, diagnostics=None):
     Both outputs use the existing atomic writer and file-mode convention.
     """
     path = Path(path).expanduser().resolve()
-    if path.name != "model.json":
-        raise ValueError("calibration product path must name model.json")
+    if path.suffix != ".json":
+        raise ValueError("calibration product path must name a JSON manifest")
     header = {
         "schema": kind,
         "version": _PRODUCT_VERSIONS.get(kind, 2),
@@ -130,7 +130,7 @@ def save_manifest(path, header, *, diagnostics=None):
     """Replace this product's model/optional diagnostic JSON with bounded rollback.
 
     Numeric array files must already be complete. The two known metadata files are
-    backed up before writing; model.json commits last. Cancellation restores both
+    backed up before writing. The manifest is replaced last. Cancellation restores both
     old files, including when raised after rename. If restoration itself fails,
     retain the backups outside temporary cleanup and report their recovery path.
     Writers must be serialized. This is not a general transaction facility.
@@ -139,10 +139,13 @@ def save_manifest(path, header, *, diagnostics=None):
     model_text = json.dumps(header, indent=2, allow_nan=False) + "\n"
     texts = [(path, model_text)]
     if diagnostics is not None:
+        diagnostics_name = (
+            "diagnostics.json" if path.name == "model.json" else f"{path.stem}-diagnostics.json"
+        )
         texts.insert(
             0,
             (
-                path.parent / "diagnostics.json",
+                path.with_name(diagnostics_name),
                 json.dumps(
                     {
                         "model_sha256": hashlib.sha256(

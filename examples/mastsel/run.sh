@@ -8,6 +8,6 @@ bin=../../.conda/bin
   --science-psfs ../interpolation/samples/science-psfs \
   --ngs-psfs ../interpolation/samples/ngs-psfs \
   --skip-ngs-psf \
-  --output-dir products
+  --output products
 
 "$bin/hybrid-ao-psf" mastsel hybrid.ini --output results/hybrid.h5 --diagnostics debug --overwrite

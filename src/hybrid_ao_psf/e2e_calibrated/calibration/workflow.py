@@ -42,6 +42,17 @@ if TYPE_CHECKING:
     from .sensing_response import SensingResponseResult
 
 
+def _model_destination(
+    family: str, output: str | Path | None, configured_path: Path | None
+) -> Path:
+    """Resolve the manifest path for an explicit or configured destination."""
+    if output is not None:
+        return Path(output).expanduser().resolve() / f"{family}.json"
+    if configured_path is None:
+        raise ValueError("Specify an output directory when saving the model")
+    return configured_path
+
+
 class _CalibrationWorkflow:
     """Build and save calibration models from native or file-based measurements."""
 
@@ -76,20 +87,27 @@ class _CalibrationWorkflow:
             dtype=self.configuration.dtype,
         )
 
-    def save_reconstructor(self, result: ReconstructorCalibrationResult) -> Path:
-        """Save the reconstructor noise prior and diagnostics to the configured path.
+    def save_reconstructor(
+        self,
+        result: ReconstructorCalibrationResult,
+        *,
+        output: str | Path | None = None,
+    ) -> Path:
+        """Save the reconstructor noise prior and diagnostics.
 
         Create parent directories as needed. Write the model and diagnostics,
         restoring the previous metadata if saving is interrupted.
 
         Args:
             result: Model and diagnostics returned by build_reconstructor.
+            output: Model directory. If omitted, use the configured manifest path.
 
         Returns:
-            The absolute configured model.json path.
+            The absolute reconstructor manifest path.
 
         Raises:
             TypeError: If result is not a ReconstructorCalibrationResult.
+            ValueError: If neither destination is supplied.
         """
         from .reconstructor import (
             ReconstructorCalibrationResult,
@@ -98,7 +116,7 @@ class _CalibrationWorkflow:
 
         if not isinstance(result, ReconstructorCalibrationResult):
             raise TypeError("result must be ReconstructorCalibrationResult")
-        path = self.configuration.reconstructor_model
+        path = _model_destination("reconstructor", output, self.configuration.reconstructor_model)
         save_reconstructor_calibration(result, path)
         return path
 
@@ -142,20 +160,27 @@ class _CalibrationWorkflow:
             )
         return result
 
-    def save_covariance(self, result: CovarianceCalibrationResult) -> Path:
-        """Save the covariance interpolators and diagnostics to the configured path.
+    def save_covariance(
+        self,
+        result: CovarianceCalibrationResult,
+        *,
+        output: str | Path | None = None,
+    ) -> Path:
+        """Save the covariance interpolators and diagnostics.
 
         Create parent directories as needed. Write the model and diagnostics,
         restoring the previous metadata if saving is interrupted.
 
         Args:
             result: Model and diagnostics returned by build_covariance.
+            output: Model directory. If omitted, use the configured manifest path.
 
         Returns:
-            The absolute configured model.json path.
+            The absolute covariance manifest path.
 
         Raises:
             TypeError: If result is not a CovarianceCalibrationResult.
+            ValueError: If neither destination is supplied.
         """
         from .covariance import (
             CovarianceCalibrationResult,
@@ -164,7 +189,7 @@ class _CalibrationWorkflow:
 
         if not isinstance(result, CovarianceCalibrationResult):
             raise TypeError("result must be CovarianceCalibrationResult")
-        path = self.configuration.covariance_model
+        path = _model_destination("covariance", output, self.configuration.covariance_model)
         save_covariance_calibration(result, path)
         return path
 
@@ -192,20 +217,27 @@ class _CalibrationWorkflow:
             dtype=self.configuration.dtype,
         )
 
-    def save_coma(self, result: ComaCalibrationResult) -> Path:
-        """Save the joint coma response and diagnostics to the configured path.
+    def save_coma(
+        self,
+        result: ComaCalibrationResult,
+        *,
+        output: str | Path | None = None,
+    ) -> Path:
+        """Save the joint coma response and diagnostics.
 
         Create parent directories as needed. Write the model and diagnostics,
         restoring the previous metadata if saving is interrupted.
 
         Args:
             result: Model and diagnostics returned by build_coma.
+            output: Model directory. If omitted, use the configured manifest path.
 
         Returns:
-            The absolute configured model.json path.
+            The absolute coma manifest path.
 
         Raises:
             TypeError: If result is not a ComaCalibrationResult.
+            ValueError: If neither destination is supplied.
         """
         from .coma import (
             ComaCalibrationResult,
@@ -214,7 +246,7 @@ class _CalibrationWorkflow:
 
         if not isinstance(result, ComaCalibrationResult):
             raise TypeError("result must be ComaCalibrationResult")
-        path = self.configuration.coma_model
+        path = _model_destination("coma", output, self.configuration.coma_model)
         save_coma_calibration(result, path)
         return path
 
@@ -280,20 +312,27 @@ class _CalibrationWorkflow:
             response, noise_measurements, dtype=self.configuration.dtype
         )
 
-    def save_sensing(self, result: SensingCalibrationResult) -> Path:
-        """Save the sensing and blur model and diagnostics to the configured path.
+    def save_sensing(
+        self,
+        result: SensingCalibrationResult,
+        *,
+        output: str | Path | None = None,
+    ) -> Path:
+        """Save the sensing and blur model and diagnostics.
 
         Create parent directories as needed. Write the model and diagnostics,
         restoring the previous metadata if saving is interrupted.
 
         Args:
             result: Model and diagnostics returned by build_sensing.
+            output: Model directory. If omitted, use the configured manifest path.
 
         Returns:
-            The absolute configured model.json path.
+            The absolute sensing manifest path.
 
         Raises:
             TypeError: If result is not a SensingCalibrationResult.
+            ValueError: If neither destination is supplied.
         """
         from .sensing import (
             SensingCalibrationResult,
@@ -302,7 +341,7 @@ class _CalibrationWorkflow:
 
         if not isinstance(result, SensingCalibrationResult):
             raise TypeError("result must be SensingCalibrationResult")
-        path = self.configuration.sensing_model
+        path = _model_destination("sensing", output, self.configuration.sensing_model)
         save_sensing_calibration(result, path)
         return path
 

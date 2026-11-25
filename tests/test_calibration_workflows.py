@@ -177,6 +177,10 @@ def pipeline(tmp_path_factory, request):
     result = calibration.build_reconstructor(prior)
     assert not config.reconstructor_model.parent.exists()
     assert calibration.save_reconstructor(result) == config.reconstructor_model
+    output = tmp_path / "models"
+    manifest = calibration.save_reconstructor(result, output=output)
+    assert manifest == output / "reconstructor.json"
+    assert (output / "reconstructor-diagnostics.json").is_file()
     prior = result.model
     calibration.native_available = True
     covariances = list(calibration.measure_covariance())
@@ -187,6 +191,10 @@ def pipeline(tmp_path_factory, request):
     )
     assert not config.covariance_model.parent.exists()
     assert calibration.save_covariance(result) == config.covariance_model
+    output = tmp_path / "models"
+    manifest = calibration.save_covariance(result, output=output)
+    assert manifest == output / "covariance.json"
+    assert (output / "covariance-diagnostics.json").is_file()
     covariances = result.model
     calibration.native_available = True
     coma = [
@@ -201,6 +209,10 @@ def pipeline(tmp_path_factory, request):
     result = calibration.build_coma(coma)
     assert not config.coma_model.parent.exists()
     assert calibration.save_coma(result) == config.coma_model
+    output = tmp_path / "models"
+    manifest = calibration.save_coma(result, output=output)
+    assert manifest == output / "coma.json"
+    assert (output / "coma-diagnostics.json").is_file()
     coma = result.model
     calibration.native_available = True
     rows = np.array([[x, y, m] for x in (-1, 1) for y in (-1, 1) for m in (8, 10)])
@@ -281,6 +293,10 @@ def pipeline(tmp_path_factory, request):
     result = calibration.build_sensing(response, noise_measurements)
     assert not config.sensing_model.parent.exists()
     assert calibration.save_sensing(result) == config.sensing_model
+    output = tmp_path / "models"
+    manifest = calibration.save_sensing(result, output=output)
+    assert manifest == output / "sensing.json"
+    assert (output / "sensing-diagnostics.json").is_file()
     sensing = result.model
     return calibration, (prior, covariances, coma, sensing)
 

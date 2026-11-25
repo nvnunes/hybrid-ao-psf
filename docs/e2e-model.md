@@ -24,7 +24,7 @@ result = model.predict(
 )
 ```
 
-The loader opens the four `model.json` products and `ngs_metrics`. It does not
+The loader opens the four JSON manifests and `ngs_metrics`. It does not
 open `science_psf`, `ngs_psf` or native acquisition references. Missing products
 and conflicting controller or photometry settings raise. Calibration controls
 in the INI govern calibration, not reinterpretation of fitted products.

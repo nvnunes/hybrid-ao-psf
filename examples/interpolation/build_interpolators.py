@@ -95,7 +95,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--ngs-psfs", required=True, type=Path, help="Directory of NGS FITS cubes."
     )
-    parser.add_argument("--output-dir", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
     parser.add_argument(
         "--skip-ngs-psf", action="store_true", help="Skip the NGS image interpolator."
     )
@@ -106,7 +106,7 @@ if __name__ == "__main__":
     main(
         args.science_psfs,
         args.ngs_psfs,
-        args.output_dir,
+        args.output,
         build_ngs_psf=not args.skip_ngs_psf,
         build_ngs_metrics=not args.skip_ngs_metrics,
     )

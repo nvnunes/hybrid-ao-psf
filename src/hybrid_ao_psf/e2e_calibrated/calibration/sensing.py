@@ -288,7 +288,7 @@ def save_sensing_calibration(
     Args:
         model: The complete sensing response and displacement shape.
             Pass the calibration result to save its diagnostics with the model.
-        path: Destination model.json manifest. Create its parent directories if
+        path: Destination JSON manifest. Create its parent directories if
             needed. Store the numerical array file beside the manifest. Replace
             the manifest only after saving the array file.
 
@@ -328,7 +328,7 @@ def load_sensing_calibration(path: str | Path) -> SensingModel:
     """Load the exact shared runtime schema with immutable state and no native files.
 
     Args:
-        path: Path to the saved model.json manifest.
+        path: Path to the saved JSON manifest.
 
     Returns:
         The complete sensing response and displacement shape reconstructed at its stored precision.

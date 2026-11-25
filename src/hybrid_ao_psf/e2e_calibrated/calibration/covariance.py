@@ -1033,7 +1033,7 @@ def build_covariance_calibration(
 def save_covariance_calibration(
     model: CovarianceFunctions | CovarianceCalibrationResult, path: str | Path
 ) -> None:
-    """Save one combined runtime interpolator at model.json, retaining measurements.
+    """Save one combined runtime interpolator to a JSON manifest, retaining measurements.
 
     Args:
         model: Fitted covariance interpolators to save.

@@ -56,8 +56,8 @@ and reading saved PSFs.
 
 ## E2E Calibration
 
-Use `load_telemetry_calibration()` for saved HDF5 telemetry configured in an
-INI. Python callers can also construct `TelemetryCalibration` with file paths
+Use `load_telemetry_calibration(ini, telemetry_directory)` for saved HDF5
+telemetry. Python callers can also construct `TelemetryCalibration` with file paths
 and system settings. Subclass `E2ECalibration` to supply live native
 measurements. Both workflows build from reusable measurement records and
 save explicitly.
