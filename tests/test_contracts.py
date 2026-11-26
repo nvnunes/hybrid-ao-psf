@@ -132,7 +132,7 @@ def test_request_groups_ngs_inputs_after_coordinates() -> None:
 
 
 def test_request_rejects_mismatched_ngs_vectors() -> None:
-    with pytest.raises(ValueError, match="one NGS flux or magnitude per row"):
+    with pytest.raises(ValueError, match="per row of ngs_positions"):
         HybridRequest(
             science_positions=[[0.0, 0.0]] * u.arcsec,
             ngs_positions=[[1.0, 1.0], [2.0, 1.0]] * u.arcsec,
@@ -177,7 +177,7 @@ def test_request_requires_one_complete_ngs_input_path() -> None:
             ngs_magnitude=magnitude,
         )
     assert HybridRequest(**base, ngs_magnitude=magnitude).ngs_magnitude == magnitude
-    with pytest.raises(ValueError, match="one NGS flux or magnitude per row"):
+    with pytest.raises(ValueError, match="per row of ngs_positions"):
         HybridRequest(
             **base,
             ngs_magnitude=np.array([12.0, 13.0]) * u.mag,

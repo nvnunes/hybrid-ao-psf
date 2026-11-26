@@ -316,10 +316,11 @@ class HoPsfDrivenModel(BaseModel):
         *,
         science_positions: Sequence[u.Quantity],
         ngs_positions: Sequence[u.Quantity],
-        ngs_magnitude: Sequence[u.Quantity],
         wavelength: Sequence[u.Quantity],
         zenith_angle: Sequence[u.Quantity],
         atmosphere: Sequence[AtmosphereConfig | None],
+        ngs_magnitude: Sequence[u.Quantity | None] | None = None,
+        ngs_photons_per_frame: Sequence[u.Quantity | None] | None = None,
     ) -> list[HybridRequest]:
         """Build requests in observation order and prepare reusable physical state.
 
@@ -334,6 +335,7 @@ class HoPsfDrivenModel(BaseModel):
             wavelength=wavelength,
             zenith_angle=zenith_angle,
             atmosphere=atmosphere,
+            ngs_photons_per_frame=ngs_photons_per_frame,
         )
 
         zenith_degrees = (
@@ -345,8 +347,8 @@ class HoPsfDrivenModel(BaseModel):
         photons = (
             float(count)
             for request in requests
-            for count in self._photons_per_frame(
-                _quantity(request.ngs_magnitude, u.mag, "ngs_magnitude", 1, dtype=np.float64)
+            for count in self._resolve_photons_per_frame(
+                request.ngs_magnitude, request.ngs_photons_per_frame
             )
         )
         self._sensing.prepare_centroid_tables(photons)
@@ -379,7 +381,21 @@ class HoPsfDrivenModel(BaseModel):
             .astype(np.float64)
         )
 
-    def _measure_ngs(self, positions, magnitudes, zenith_angle, prior, debug):
+    def _resolve_photons_per_frame(self, ngs_magnitude, ngs_photons_per_frame):
+        """Use supplied incident photon counts or convert the NGS magnitudes."""
+        if (ngs_magnitude is None) == (ngs_photons_per_frame is None):
+            raise ValueError("Supply either ngs_magnitude or ngs_photons_per_frame.")
+        if ngs_photons_per_frame is None:
+            magnitude = _quantity(ngs_magnitude, u.mag, "ngs_magnitude", 1)
+            return self._photons_per_frame(magnitude)
+        photons = _quantity(
+            ngs_photons_per_frame, u.photon, "ngs_photons_per_frame", 1
+        ).value
+        if np.any(photons <= 0):
+            raise ValueError("ngs_photons_per_frame must be positive.")
+        return photons
+
+    def _measure_ngs(self, positions, photons, zenith_angle, prior, debug):
         if prior is not None:
             prior = _quantity(
                 prior, u.mas**2, "reconstructor_noise_covariance", 2, dtype=np.float64
@@ -422,7 +438,6 @@ class HoPsfDrivenModel(BaseModel):
                 "NGS PSFs must contain incident-photon fractions, including lost flux"
             )
         pixels = np.broadcast_to(images.pixel_scale.to_value(u.mas), (len(cube),))
-        photons = self._photons_per_frame(magnitudes)
         states = self._sensing.measure(cube, pixels, photons)
         widths = energies = None
         if debug or (prior is None and len(positions) > 1):
@@ -485,9 +500,10 @@ class HoPsfDrivenModel(BaseModel):
         self,
         *,
         ngs_positions: u.Quantity,
-        ngs_magnitude: u.Quantity,
+        ngs_magnitude: u.Quantity | None = None,
         science_positions: u.Quantity,
         zenith_angle: u.Quantity,
+        ngs_photons_per_frame: u.Quantity | None = None,
         diagnostics_level: DiagnosticsLevel | str = DiagnosticsLevel.NONE,
         reconstructor_noise_covariance: u.Quantity | None = None,
     ) -> HoPsfDrivenPrediction:
@@ -496,6 +512,8 @@ class HoPsfDrivenModel(BaseModel):
         Args:
             ngs_positions: Cartesian angular coordinates, shape (NGS,2).
             ngs_magnitude: One magnitude per NGS in the configured convention.
+            ngs_photons_per_frame: One positive incident photon count per NGS.
+                Supply either counts or magnitudes.
             science_positions: Cartesian angular query coordinates, (science,2).
             zenith_angle: Scalar observing angle in [0,90) degrees. The configured
                 atmosphere is nominal zenith input and is projected once.
@@ -522,26 +540,24 @@ class HoPsfDrivenModel(BaseModel):
         science = _quantity(
             science_positions, u.arcsec, "science_positions", 2, dtype=np.float64
         )
-        magnitude = _quantity(
-            ngs_magnitude, u.mag, "ngs_magnitude", 1, dtype=np.float64
-        )
+        photons = self._resolve_photons_per_frame(ngs_magnitude, ngs_photons_per_frame)
         zenith = _angle(zenith_angle, dtype=np.float64)
         level = DiagnosticsLevel(diagnostics_level)
         if (
-            positions.shape != (len(magnitude), 2)
+            positions.shape != (len(photons), 2)
             or not len(positions)
             or science.shape[1:] != (2,)
             or not len(science)
         ):
             raise ValueError(
-                "Positions must be nonempty angular (points,2) arrays matching NGS magnitudes"
+                "Positions must be nonempty angular (points,2) arrays matching NGS photometry"
             )
         if len(np.unique(positions.value, axis=0)) != len(positions):
             raise ValueError("NGS positions must be distinct")
 
         ngs = self._measure_ngs(
             positions,
-            magnitude,
+            photons,
             zenith,
             reconstructor_noise_covariance,
             level is DiagnosticsLevel.DEBUG,

@@ -162,6 +162,7 @@ def _prepare_requests(model, *rows):
         science_positions=[row.science_positions for row in rows],
         ngs_positions=[row.ngs_positions for row in rows],
         ngs_magnitude=[row.ngs_magnitude for row in rows],
+        ngs_photons_per_frame=[row.ngs_photons_per_frame for row in rows],
         wavelength=[row.wavelength for row in rows],
         zenith_angle=[row.zenith_angle for row in rows],
         atmosphere=[row.atmosphere for row in rows],
@@ -298,11 +299,17 @@ def test_zenith_states_share_fixed_coma_fourier_response(physical_model):
 
 
 @pytest.mark.parametrize("noise_mode", ["gaussian", "numerical"])
-def test_prediction_reuses_prepared_zenith_and_centroid_tables(physical_model, noise_mode, monkeypatch):
+@pytest.mark.parametrize("photometry", ["magnitude", "photon_counts"])
+def test_prediction_reuses_prepared_zenith_and_centroid_tables(
+    physical_model, noise_mode, photometry, monkeypatch
+):
     config, provider = physical_model
     config = replace(config, noise_model=noise_mode)
     request = replace(config.request, ngs_magnitude=[14, 15] * u.mag)
     lazy_model = HoPsfDrivenModel(config, science_psfs=provider)
+    photons = lazy_model._photons_per_frame(request.ngs_magnitude)
+    if photometry == "photon_counts":
+        request = replace(request, ngs_magnitude=None, ngs_photons_per_frame=photons * u.photon)
     expected = simulate(request, lo_model=lazy_model, diagnostics="debug")
 
     model = HoPsfDrivenModel(config, science_psfs=provider)
@@ -310,7 +317,6 @@ def test_prediction_reuses_prepared_zenith_and_centroid_tables(physical_model, n
     assert model._zenith_states.get(20.0) is None
     prepared = _prepare_requests(model, request)[0]
     assert model._zenith_states.get(20.0) is not None
-    photons = model._photons_per_frame(request.ngs_magnitude)
     assert all(model._sensing._tables.get(count) is not None for count in photons)
 
     def unexpected_build(key):
@@ -602,6 +608,29 @@ def test_ini_runs_with_standard_physical_sections_and_no_calibration_files(
     with h5py.File(result_path) as saved:
         assert saved["simulation/name"].asstr()[()] == "ho-psf-driven"
         assert saved["simulation/precision"].asstr()[()] == "float32"
+
+    photons = result.diagnostics.ho_psf_driven.diagnostics.ngs.photons_per_frame
+    ini.write_text(
+        ini.read_text()
+        .replace("Magnitude = [12, 13]\n", "")
+        .replace("[sensor_LO]\n", f"[sensor_LO]\nNumberPhotons = {photons.value.tolist()}\n")
+    )
+
+    def reject_magnitude_conversion(*args, **kwargs):
+        pytest.fail("Explicit photon counts must reach the model directly")
+
+    monkeypatch.setattr(HoPsfDrivenModel, "_photons_per_frame", reject_magnitude_conversion)
+    counted_path = tmp_path / "counts.h5"
+    counted = run_configuration("ho-psf-driven", ini, output=counted_path, diagnostics="debug")
+    loaded = load_result(counted_path)
+    np.testing.assert_array_equal(
+        loaded.diagnostics.ho_psf_driven.diagnostics.ngs.photons_per_frame.value,
+        photons.value,
+    )
+    np.testing.assert_array_equal(loaded.psfs, result.psfs)
+    np.testing.assert_array_equal(counted.jitter.value, result.jitter.value)
+    with h5py.File(counted_path) as saved:
+        np.testing.assert_allclose(saved["options/ngs_magnitude"][()], [12, 13])
 
 
 def test_asymmetric_lgs_directions_and_offsets_reach_physical_geometry_unchanged(

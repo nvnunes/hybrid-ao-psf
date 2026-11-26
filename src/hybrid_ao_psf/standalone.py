@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+from ao_core.photometry import photons_per_frame_to_magnitudes
 from numpy.typing import DTypeLike
 
 from ._coordinates import _cartesian_to_polar
@@ -112,6 +113,12 @@ def run_configuration(
     result = simulate(configuration.request, lo_model=model, diagnostics=diagnostics)
     request = _prepare_observation(configuration.request, model)
     ngs_r, ngs_theta = _cartesian_to_polar(request.ngs_positions.astype(np.float64))
+    ngs_magnitude = request.ngs_magnitude
+    if request.ngs_photons_per_frame is not None:
+        # The shared result format describes the asterism in magnitudes.
+        ngs_magnitude = photons_per_frame_to_magnitudes(
+            request.ngs_photons_per_frame, model._photometry
+        )
     setup = {}
     if configuration.ngs_magnitude_zeropoint is not None:
         setup["ngs_magnitude_zeropoint"] = configuration.ngs_magnitude_zeropoint.astype(
@@ -127,7 +134,7 @@ def run_configuration(
             "zenith_angle": request.zenith_angle,
             "ngs_r": ngs_r,
             "ngs_theta": ngs_theta,
-            "ngs_magnitude": request.ngs_magnitude,
+            "ngs_magnitude": ngs_magnitude,
         },
     )
     return result

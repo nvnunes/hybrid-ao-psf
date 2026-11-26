@@ -81,12 +81,16 @@ class BaseModel:
         *,
         science_positions: Sequence[u.Quantity],
         ngs_positions: Sequence[u.Quantity],
-        ngs_magnitude: Sequence[u.Quantity],
         wavelength: Sequence[u.Quantity],
         zenith_angle: Sequence[u.Quantity],
         atmosphere: Sequence[AtmosphereConfig | None],
+        ngs_magnitude: Sequence[u.Quantity | None] | None = None,
+        ngs_photons_per_frame: Sequence[u.Quantity | None] | None = None,
     ) -> list[HybridRequest]:
         """Build one Hybrid request per observation, in input order.
+
+        Supply magnitudes or incident photon counts for each observation.
+        Use ``None`` for unused entries when the batch uses both inputs.
 
         Args:
             science_positions: Cartesian angular science positions for each observation.
@@ -95,6 +99,8 @@ class BaseModel:
             wavelength: Science wavelength for each observation.
             zenith_angle: Zenith angle for each observation.
             atmosphere: Optional atmosphere override for each observation.
+            ngs_photons_per_frame: Incident counts in NGS position order for
+                each observation using HO PSF-Driven.
 
         Returns:
             Validated requests in the same order as the supplied sequences.
@@ -103,11 +109,17 @@ class BaseModel:
             TypeError: If an observation supplies an invalid input type.
             ValueError: If the sequences have different lengths or an input is invalid.
         """
+        if ngs_magnitude is None:
+            ngs_magnitude = [None] * len(ngs_positions)
+        if ngs_photons_per_frame is None:
+            ngs_photons_per_frame = [None] * len(ngs_positions)
+
         requests = []
         for (
             row_science_positions,
             row_ngs_positions,
             row_ngs_magnitude,
+            row_ngs_photons_per_frame,
             row_wavelength,
             row_zenith_angle,
             row_atmosphere,
@@ -115,6 +127,7 @@ class BaseModel:
             science_positions,
             ngs_positions,
             ngs_magnitude,
+            ngs_photons_per_frame,
             wavelength,
             zenith_angle,
             atmosphere,
@@ -125,6 +138,7 @@ class BaseModel:
                     science_positions=row_science_positions,
                     ngs_positions=row_ngs_positions,
                     ngs_magnitude=row_ngs_magnitude,
+                    ngs_photons_per_frame=row_ngs_photons_per_frame,
                     wavelength=row_wavelength,
                     zenith_angle=row_zenith_angle,
                     atmosphere=row_atmosphere,

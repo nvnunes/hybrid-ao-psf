@@ -69,6 +69,10 @@ def _validate_simulation_inputs(
         )
     if request.atmosphere is not None and not lo_model.accepts_observation_atmosphere:
         raise ValueError(f"{type(lo_model).__name__} does not accept a per-observation atmosphere.")
+    if request.ngs_photons_per_frame is not None:
+        if not isinstance(lo_model, HoPsfDrivenModel):
+            raise ValueError("Only HO PSF-Driven accepts ngs_photons_per_frame.")
+        return
     if isinstance(lo_model, MastselModel):
         if request.ngs_magnitude is not None and lo_model.ngs_magnitude_zeropoint is None:
             raise ValueError("MASTSEL magnitudes require ngs_magnitude_zeropoint in the model configuration.")
@@ -90,6 +94,7 @@ def _prepare_observation(request, model):
         ("ngs_positions", u.arcsec),
         ("ngs_flux", u.photon / u.s),
         ("ngs_magnitude", u.mag),
+        ("ngs_photons_per_frame", u.photon),
         ("wavelength", u.um),
         ("zenith_angle", u.deg),
     ):
@@ -294,6 +299,7 @@ def _simulate_ho_psf_driven(request, science, model, diagnostics_level):
     prediction = model.predict(
         ngs_positions=request.ngs_positions,
         ngs_magnitude=request.ngs_magnitude,
+        ngs_photons_per_frame=request.ngs_photons_per_frame,
         science_positions=request.science_positions,
         zenith_angle=request.zenith_angle,
         diagnostics_level=diagnostics_level,
@@ -720,7 +726,8 @@ def simulate(
     Args:
         request: Science field and asterism for one observation. Supply
             effective photon rates or magnitudes for MASTSEL, and magnitudes
-            in the calibrated convention for E2E-Calibrated.
+            in the calibrated convention for E2E-Calibrated. HO PSF-Driven
+            accepts magnitudes or incident photon counts per frame.
         science_psfs: Supply a provider here for a single observation when the
             model has no bound science source.
         lo_model: Configured MASTSEL, E2E-Calibrated or HO PSF-Driven model, including its NGS

@@ -615,12 +615,15 @@ def _ho_observation(configuration: HybridConfiguration) -> HybridConfiguration:
         raise ValueError(
             "HO PSF-Driven requires NGS directions and telescope.ZenithAngle"
         )
-    if ngs.magnitudes is None:
-        raise ValueError("[sources_LO] requires Magnitude for standalone prediction.")
+    detector = configuration.low_order_detector
+    photons = None if detector is None else detector.photons_per_frame
+    if ngs.magnitudes is None and photons is None:
+        raise ValueError("Supply [sources_LO] Magnitude or [sensor_LO] NumberPhotons.")
     request = HybridRequest(
         science_positions=science.directions,
         ngs_positions=ngs.directions,
         ngs_magnitude=ngs.magnitudes,
+        ngs_photons_per_frame=photons,
         wavelength=science.wavelengths[0],
         zenith_angle=telescope.zenith_angle,
     )

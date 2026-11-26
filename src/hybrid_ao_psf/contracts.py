@@ -220,11 +220,12 @@ class HybridRequest(_PhysicalRecord):
         science_positions: Angular science coordinates of shape ``(science, 2)``,
             one Cartesian (x, y) pair per row.
         ngs_positions: Angular NGS coordinates of shape ``(NGS, 2)`` in the
-            same frame, ordered to match the NGS fluxes or magnitudes.
+            same frame, ordered to match the NGS photometry.
         ngs_flux: Effective photon rate for each active guide star, as an
             alternative to ``ngs_magnitude`` for models accepting flux.
-        ngs_magnitude: Magnitude of each active guide star, when supplying
-            magnitudes instead of effective flux.
+        ngs_magnitude: Magnitude of each active guide star.
+        ngs_photons_per_frame: Incident photons per frame for each active guide
+            star in HO PSF-Driven. Supply exactly one NGS photometry input.
         wavelength: Science wavelength.
         zenith_angle: Observation zenith angle.
         atmosphere: Optional physical atmosphere for this MASTSEL observation.
@@ -236,6 +237,7 @@ class HybridRequest(_PhysicalRecord):
     ngs_positions: u.Quantity
     ngs_flux: u.Quantity | None = None
     ngs_magnitude: u.Quantity | None = None
+    ngs_photons_per_frame: u.Quantity | None = None
     wavelength: u.Quantity
     zenith_angle: u.Quantity
     atmosphere: AtmosphereConfig | None = None
@@ -250,25 +252,25 @@ class HybridRequest(_PhysicalRecord):
             if positions.shape[1] != 2:
                 raise ValueError(f"{name} must have shape (N, 2) in (x, y) order.")
             object.__setattr__(self, name, positions)
-        if (self.ngs_flux is None) == (self.ngs_magnitude is None):
-            raise ValueError("Supply exactly one of ngs_flux or ngs_magnitude.")
-        ngs_flux = None
-        ngs_magnitude = None
-        if self.ngs_flux is not None:
-            ngs_flux = _observation_quantity(
-                self.ngs_flux, u.photon / u.s, "ngs_flux", ndim=1
+        supplied_photometry = [
+            (name, unit)
+            for name, unit in (
+                ("ngs_flux", u.photon / u.s),
+                ("ngs_magnitude", u.mag),
+                ("ngs_photons_per_frame", u.photon),
             )
-            if np.any(ngs_flux.value <= 0.0):
-                raise ValueError("ngs_flux must be positive.")
-        else:
-            ngs_magnitude = _observation_quantity(
-                self.ngs_magnitude, u.mag, "ngs_magnitude", ndim=1
-            )
-        ngs_input = ngs_flux if ngs_flux is not None else ngs_magnitude
-        if len(self.ngs_positions) != len(ngs_input):
+            if getattr(self, name) is not None
+        ]
+        if len(supplied_photometry) != 1:
             raise ValueError(
-                "Supply one NGS flux or magnitude per row of ngs_positions."
+                "Supply exactly one of ngs_flux, ngs_magnitude or ngs_photons_per_frame."
             )
+        name, unit = supplied_photometry[0]
+        photometry = _observation_quantity(getattr(self, name), unit, name, ndim=1)
+        if name != "ngs_magnitude" and np.any(photometry.value <= 0.0):
+            raise ValueError(f"{name} must be positive.")
+        if len(self.ngs_positions) != len(photometry):
+            raise ValueError(f"Supply one {name} value per row of ngs_positions.")
         wavelength = _observation_quantity(self.wavelength, u.um, "wavelength", ndim=0)
         if wavelength.value <= 0:
             raise ValueError("wavelength must be positive.")
@@ -277,8 +279,7 @@ class HybridRequest(_PhysicalRecord):
         )
         if not 0.0 <= zenith_angle.to_value(u.deg) < 90.0:
             raise ValueError("zenith_angle must be in [0, 90) deg.")
-        object.__setattr__(self, "ngs_flux", ngs_flux)
-        object.__setattr__(self, "ngs_magnitude", ngs_magnitude)
+        object.__setattr__(self, name, photometry)
         object.__setattr__(self, "wavelength", wavelength)
         object.__setattr__(self, "zenith_angle", zenith_angle)
 

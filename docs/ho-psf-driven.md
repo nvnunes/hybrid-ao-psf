@@ -20,7 +20,7 @@ model = load_ho_psf_driven_model("hybrid.ini")
 The loader reads the shared physical AO sections and `[hybrid]` model settings.
 It opens the sampled pupil and NGS HO image interpolator. Observation directions,
 magnitudes, science wavelength, science PSF file and output destination are not
-required. Pass positions, NGS magnitudes and zenith angle as keyword arguments
+required. Pass positions, NGS photometry and zenith angle as keyword arguments
 to `model.predict()` for the low-order distribution. For rendered science
 PSFs, pass a `HybridRequest` to `simulate()` with a science provider. The
 loader accepts `dtype` for output precision and defaults to float32.
@@ -39,8 +39,9 @@ result = simulate(configuration.request, lo_model=model)
 The constructor takes the shared `HybridConfiguration` and an optional `dtype`
 override. It prepares pupil projections, coma orders 3/5/7, diffraction-based
 centroid calibration, and fixed tilt, coma and LGS Fourier inputs once.
-For batches, `prepare_requests()` retains the common HO correction and
-centroid quadrature for repeated zenith angles and incident photon counts.
+For batches, pass either `ngs_magnitude` or `ngs_photons_per_frame` for each
+observation to `prepare_requests()`. The model retains the common HO correction
+and centroid quadrature for repeated zenith angles and incident photon counts.
 Repetition across recent preparation calls also qualifies. Each model keeps
 up to four zenith states and 64 MiB of centroid table arrays. When space is
 needed, preparation evicts entries outside the current batch in order of the
@@ -83,7 +84,8 @@ model or changing their physical conventions.
 ## Prediction
 
 `predict()` receives angular Cartesian `ngs_positions` and `science_positions`,
-`ngs_magnitude`, and a scalar `zenith_angle`. It measures sensing gains,
+one of `ngs_magnitude` or `ngs_photons_per_frame`, and a scalar `zenith_angle`.
+It measures sensing gains,
 measurement-noise variances and per-order coma responses; solves the asterism's
 LO reconstructor and feedback; then calculates the filtered command covariances
 and assembles the residual image motion through AO Core.

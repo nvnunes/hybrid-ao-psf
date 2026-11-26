@@ -209,7 +209,10 @@ To substitute your own captured files, follow
 
 Select `ho-psf-driven` on the command line and provide standard AO Core physical sections
 for the telescope/pupil, atmosphere, HO/LO sources, detector, RTC and fitting
-field. Include the magnitudes and zeropoint in the LO source section.
+field. Supply either one `Magnitude` per NGS in `[sources_LO]` or one
+`NumberPhotons` per NGS in `[sensor_LO]`. `NumberPhotons` gives the incident
+photons per frame at the LO detector. Include `MagnitudeZeropoint` in
+`[sources_LO]` for magnitude conversion and the saved asterism metadata.
 
 ```ini
 [sources_LO]
@@ -227,14 +230,15 @@ NoiseModel = gaussian
 
 For model-only loading, call `load_ho_psf_driven_model(path, dtype=...)`.
 The shared physical AO sections, `NGSHOPSFPath` and `MagnitudeZeropoint` are
-required. Supply observation coordinates, magnitudes, science wavelength
+required. Supply observation coordinates, NGS photometry, science wavelength
 and the science PSF library when rendering science PSFs.
 The other model settings and defaults below apply to both loading routes.
-
 `MagnitudeZeropoint` is the pre-aperture zero-magnitude photon rate per square
 metre per second. AO Core applies telescope area scaling and the configured
-LO frame rate. Paths resolve relative to the INI. Shared source sections provide
-observation coordinates and wavelengths. Gaussian noise is the default.
+LO frame rate when converting magnitudes. Explicit `NumberPhotons` values
+enter the detector calculation directly. Paths resolve relative to the INI.
+Shared source sections provide observation coordinates and wavelengths.
+Gaussian noise is the default.
 
 `OneNGSDisplacements` defaults to `[0, 10, 30, 50, 70]` and
 `MultiNGSDisplacements` to `[20, 40]`, in mas. Each nonzero magnitude generates
