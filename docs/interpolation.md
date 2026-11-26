@@ -49,6 +49,47 @@ the model dtype internally without changing the caller's provider.
 Source images must follow the [coordinate and image orientation contract](architecture.md#coordinate-and-image-orientation);
 interpolation does not rotate or flip their pixels.
 
+## HDF5 PSF Libraries
+
+A PSF library serves saved images at their observing coordinates. Use the same
+file format for science and NGS images. In an INI, set `ScienceHOPSFPath` or
+`NGSHOPSFPath` to the library. Python callers can open it with `PsfLibrary(path)`
+and call `evaluate()`. A missing or ambiguous match raises an error.
+
+Write libraries with `save_psf_library(samples, path)`. Each `PsfSamples` set
+can have its own field grid. The images share dimensions, telescope diameter
+and pupil. The library retains the image flux. For NGS HO sensing, pixels are
+fractions of incident photons and the image sum can be below one.
+
+The root attributes are `kind = "psf-library"`, integer `version = 1`, and
+`grid_precision` (`float32` or `float64`) for coordinate roundoff. Each image
+and its lookup values share one row index.
+
+| Dataset | Shape | Meaning |
+| --- | --- | --- |
+| `psfs` | `(image, y, x)` | Saved pixels as float32 or float64 |
+| `x`, `y` | `(image,)` | Cartesian field coordinates in arcseconds |
+| `zenith_angle` | `(image,)` | Zenith angle in degrees |
+| `wavelength` | `(image,)` | Wavelength in micrometres |
+| `pixel_scale` | `(image,)` | Pixel scale in milliarcseconds per pixel |
+| `tel_diameter` | scalar | Telescope diameter in metres |
+| `tel_pupil` | `(y, x)` | Dimensionless pupil |
+
+Columns increase towards +x and rows towards +y. A request returns images in
+the order given and requires a common pixel scale. The reader loads the lookup
+once and reads the selected images on demand.
+
+The HO PSF-Driven example reuses the synthetic FITS cubes and runs both
+conversions before calling the standalone CLI. To convert a directory of
+FITS cubes yourself, run this from the repository root.
+
+```bash
+./.conda/bin/python examples/interpolation/build_psf_library.py \
+  examples/interpolation/samples/ngs-psfs --output examples/ho-psf-driven/products/ngs.h5
+```
+
+See [FITS cubes](#example-psf-libraries) for the input image extensions and header fields.
+
 ## PSF Files
 
 `PsfFileProvider` supplies existing PSFs through the same `PsfProvider`
@@ -154,9 +195,9 @@ metadata shared by the cube.
 | `ZENITH` | Zenith angle in degrees |
 | `TELDIAM` | Telescope diameter in metres |
 
-Within each library, the cubes share field positions, image dimensions,
-aperture diameter and pupil mask. Supply a complete rectangular field grid
-for both libraries. Science needs a cube for each zenith angle and
+The example interpolator builder expects common field positions, image
+dimensions, aperture diameter and pupil mask within each input directory.
+Supply a complete rectangular field grid for each interpolator. Science needs a cube for each zenith angle and
 wavelength combination. NGS cubes share one sensing wavelength. The
 builder writes the science and NGS image interpolators to `science.pkl`
 and `ngs.pkl` in the requested products directory. It also measures FWHM,

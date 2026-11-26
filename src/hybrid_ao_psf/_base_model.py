@@ -18,8 +18,9 @@ from .contracts import (
     PsfPrediction,
     PsfProvider,
 )
-from .interpolation import PsfInterpolator, load_psf_interpolator
+from .interpolation import PsfInterpolator
 from .psf_files import PsfFileProvider
+from .psf_library import PsfLibrary, _load_psf_source
 
 if TYPE_CHECKING:
     from ao_core.models.config import AtmosphereConfig
@@ -72,9 +73,9 @@ class BaseModel:
         return cls.load_science_psfs(configuration.science_psf_file, dtype)
 
     @staticmethod
-    def load_science_psfs(path: Path, dtype: DTypeLike) -> PsfInterpolator:
-        """Open the current science PSF file at the specified precision."""
-        return load_psf_interpolator(path, dtype=dtype)
+    def load_science_psfs(path: Path, dtype: DTypeLike) -> PsfInterpolator | PsfLibrary:
+        """Open a science PSF library or interpolator at the specified precision."""
+        return _load_psf_source(path, dtype=dtype)
 
     def prepare_requests(
         self,
@@ -158,7 +159,7 @@ class BaseModel:
             raise ValueError("Science PSFs are required for simulation.")
         if not isinstance(provider, PsfProvider):
             raise TypeError("science_psfs must implement PsfProvider.")
-        if isinstance(provider, (PsfInterpolator, PsfFileProvider)) and provider.dtype != self.dtype:
+        if isinstance(provider, (PsfInterpolator, PsfFileProvider, PsfLibrary)) and provider.dtype != self.dtype:
             provider = provider._with_dtype(self.dtype)
         science = provider.evaluate(
             zenith_angle=request.zenith_angle,

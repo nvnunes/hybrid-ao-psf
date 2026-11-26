@@ -161,6 +161,7 @@ from .interpolation import (
 from .mastsel.model import MastselModel
 from .model import load_model
 from .psf_files import PsfFileProvider
+from .psf_library import PsfLibrary, save_psf_library
 from .result_io import load_result, save_result
 from .standalone import run_configuration, simulate_configuration
 
@@ -180,6 +181,8 @@ __all__ = [  # noqa: RUF022
     "load_model",
     "PsfProvider",
     "PsfFileProvider",
+    "PsfLibrary",
+    "save_psf_library",
     "PsfMetricProvider",
     "simulate",
     "simulate_configuration",

@@ -633,6 +633,60 @@ def test_ini_runs_with_standard_physical_sections_and_no_calibration_files(
         np.testing.assert_allclose(saved["options/ngs_magnitude"][()], [12, 13])
 
 
+def test_standalone_uses_psf_libraries_for_both_image_sources(physical_ini, tmp_path):
+    from hybrid_ao_psf import (
+        load_configuration,
+        load_psf_interpolator,
+        run_configuration,
+        save_psf_library,
+    )
+
+    configuration = load_configuration("ho-psf-driven", physical_ini, dtype=np.float64)
+    request = configuration.request
+    provider = load_psf_interpolator(configuration.science_psf_file, dtype=np.float64)
+    for role, positions in (
+        ("science", request.science_positions),
+        ("ngs", request.ngs_positions),
+    ):
+        source = provider.evaluate(
+            x=positions[:, 0], y=positions[:, 1],
+            zenith_angle=request.zenith_angle, wavelength=request.wavelength,
+        )
+        save_psf_library(
+            PsfSamples(
+                x=positions[:, 0], y=positions[:, 1],
+                zenith_angle=request.zenith_angle, wavelength=request.wavelength,
+                psfs=source.psfs, pixel_scale=source.pixel_scale,
+                tel_diameter=source.metadata.tel_diameter,
+                tel_pupil=source.metadata.tel_pupil,
+            ),
+            tmp_path / f"{role}.h5",
+        )
+    expected = run_configuration(
+        "ho-psf-driven", physical_ini, output=tmp_path / "interpolated.h5",
+        dtype=np.float64, diagnostics="debug",
+    )
+    physical_ini.write_text(
+        physical_ini.read_text()
+        .replace("ScienceHOPSFPath = ngs.pkl", "ScienceHOPSFPath = science.h5")
+        .replace("NGSHOPSFPath = ngs.pkl", "NGSHOPSFPath = ngs.h5")
+    )
+    libraries = load_configuration("ho-psf-driven", physical_ini, dtype=np.float64)
+    libraries.validate_prediction_inputs()
+    assert libraries.diagnostic_fields("debug") == configuration.diagnostic_fields("debug")
+    result_file = tmp_path / "exact.h5"
+    result = run_configuration(
+        "ho-psf-driven", physical_ini, output=result_file, dtype=np.float64,
+        diagnostics="debug",
+    )
+    np.testing.assert_array_equal(result.psfs, expected.psfs)
+    np.testing.assert_array_equal(result.diagnostics.covariance.ctot, expected.diagnostics.covariance.ctot)
+    np.testing.assert_array_equal(load_result(result_file).psfs, result.psfs)
+    with h5py.File(result_file) as saved:
+        assert saved["simulation/science_ho_psf_library_path"].asstr()[()] == str(tmp_path / "science.h5")
+        assert saved["simulation/ngs_ho_psf_library_path"].asstr()[()] == str(tmp_path / "ngs.h5")
+
+
 def test_asymmetric_lgs_directions_and_offsets_reach_physical_geometry_unchanged(
     physical_model, monkeypatch
 ):

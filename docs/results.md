@@ -27,12 +27,12 @@ For an INI run, `/simulation/name` identifies the selected model and
 `base_config` text, effective `precision`, `diagnostics_level`, and MASTSEL's
 `non_psd_policy` where applicable.
 
-Resolved paths are stored as `science_ho_psf_interpolator_path` and
-`ngs_ho_metric_interpolator_path`. E2E-Calibrated also records
+Resolved science paths use `science_ho_psf_interpolator_path` or
+`science_ho_psf_library_path`, depending on the file. MASTSEL and E2E-Calibrated
+record `ngs_ho_metric_interpolator_path`. E2E-Calibrated also records
 `covariance_model_path`, `coma_model_path`, `sensing_model_path`, and
-`reconstructor_model_path`. HO PSF-Driven records
-`ngs_ho_psf_interpolator_path` and the fixed `noise_model` instead of fitted
-model paths.
+`reconstructor_model_path`. HO PSF-Driven records `noise_model` and either
+`ngs_ho_psf_library_path` or `ngs_ho_psf_interpolator_path`.
 
 INI runs record zenith angle and `ngs_r`, `ngs_theta`, and `ngs_magnitude`
 under `/options`. The zeropoint used for MASTSEL magnitudes is recorded

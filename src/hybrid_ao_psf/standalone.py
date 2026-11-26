@@ -17,6 +17,7 @@ from .engine import _prepare_observation, simulate
 from .ho_psf_driven.model import HoPsfDrivenModel
 from .mastsel.model import MastselModel
 from .model import load_model
+from .psf_library import PsfLibrary
 from .result_io import _save_result
 
 
@@ -29,7 +30,7 @@ def simulate_configuration(
 
     Args:
         configuration: Parsed Hybrid configuration with a model-specific
-            request and paths for the required trusted interpolation files.
+            request and paths to its PSF providers.
         diagnostics: Optional data to retain. Use "none", "validation" or "debug".
 
     Returns:
@@ -63,10 +64,12 @@ def _simulation_settings(
         "version": __version__,
         "base_config": configuration.base_config,
         "diagnostics_level": diagnostics.value,
-        "science_ho_psf_interpolator_path": str(configuration.science_psf_file),
     }
+    science_kind = "library" if isinstance(model.science_psfs, PsfLibrary) else "interpolator"
+    settings[f"science_ho_psf_{science_kind}_path"] = str(configuration.science_psf_file)
     if isinstance(model, HoPsfDrivenModel):
-        settings["ngs_ho_psf_interpolator_path"] = str(configuration.ngs_psf_file)
+        ngs_kind = "library" if isinstance(model._ngs_psfs, PsfLibrary) else "interpolator"
+        settings[f"ngs_ho_psf_{ngs_kind}_path"] = str(configuration.ngs_psf_file)
         settings["noise_model"] = configuration.noise_model
         return settings
     settings["ngs_ho_metric_interpolator_path"] = model._input_files["ngs_metrics"]

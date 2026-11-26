@@ -68,12 +68,12 @@ The public contract names are `HybridRequest`, `PsfProvider`,
 `PsfMetricProvider`, `HybridResult`, and `HybridDiagnostics`. The `LowOrderModel`
 enum identifies the model in configuration and results. `LowOrderDistribution`
 records the applied centred Gaussian mixture in angular x/y coordinates. Provider
-predictions use `PsfPrediction` and `PsfMetricPrediction`. The
-read-only concrete provider types are
-`PsfInterpolator` and `PsfMetricInterpolator`. `PsfFileProvider` reads
+predictions use `PsfPrediction` and `PsfMetricPrediction`. `PsfInterpolator`
+and `PsfMetricInterpolator` evaluate interpolation files. `PsfLibrary`
+reads exact images from Hybrid's HDF5 library, and `PsfFileProvider` reads
 existing images using a caller-supplied reader returning `PsfSamples`.
-The provider owns file access and matches saved coordinates. The stateless
-engine accepts either through `science_psfs`. Built and loaded interpolators
+The provider owns file access and coordinate selection. The stateless engine
+accepts image providers through `science_psfs`. Built and loaded interpolators
 are validated, ready to evaluate and reusable. Coordinate checks run inside
 evaluation; validation helpers are private. Public comparison operations measure
 interpolation errors against reference samples. The engine converts built-in

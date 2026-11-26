@@ -233,6 +233,10 @@ The shared physical AO sections, `NGSHOPSFPath` and `MagnitudeZeropoint` are
 required. Supply observation coordinates, NGS photometry, science wavelength
 and the science PSF library when rendering science PSFs.
 The other model settings and defaults below apply to both loading routes.
+Both PSF paths accept an interpolator or an
+[HDF5 PSF library](interpolation.md#hdf5-psf-libraries). With a library,
+the requested positions, wavelength and zenith angle must be stored in the file.
+
 `MagnitudeZeropoint` is the pre-aperture zero-magnitude photon rate per square
 metre per second. AO Core applies telescope area scaling and the configured
 LO frame rate when converting magnitudes. Explicit `NumberPhotons` values

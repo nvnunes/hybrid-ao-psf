@@ -1,7 +1,7 @@
 # Hybrid AO PSF
 
 Hybrid AO PSF is a standalone Python engine for producing adaptive-optics
-science PSFs by combining interpolated high-order PSFs with MASTSEL,
+science PSFs by combining saved or interpolated high-order PSFs with MASTSEL,
 E2E-Calibrated or HO PSF-Driven low-order motion. Researchers can run one simulation directly
 from an INI file or use the typed Python API from a larger orchestration system.
 
@@ -44,7 +44,7 @@ print(result.psfs.shape)
 ```
 
 The call also writes the result to HDF5. For callers that
-already manage loaded interpolation providers, `simulate()` is the lower-level
+already manage loaded PSF providers, `simulate()` is the lower-level
 stateless operation. See
 [Calibrated prediction](docs/e2e-model.md) for the calibrated model and
 [HO PSF-Driven prediction](docs/ho-psf-driven.md) for the calculated model, and
@@ -66,7 +66,7 @@ strict mode, and builds the package.
 
 Generate synthetic J-, H-, and K-band science PSFs and single-wavelength
 NGS PSFs from the repository root. The HO PSF-Driven and E2E-Calibrated
-examples use the same PSFs and three-NGS K-band observation.
+examples use these samples for three-NGS K-band observations.
 
 ```bash
 ./.conda/bin/python examples/interpolation/generate_synthetic_ho_psfs.py \
@@ -75,8 +75,9 @@ examples use the same PSFs and three-NGS K-band observation.
 ./examples/e2e-calibrated/run.sh
 ```
 
-The HO PSF-Driven runner builds the science and NGS image interpolators and
-predicts with Gaussian noise blur. Set `NoiseModel = numerical` in
+The HO PSF-Driven runner converts the FITS cubes to
+[HDF5 PSF libraries](docs/interpolation.md#hdf5-psf-libraries) and predicts at
+saved field positions using Gaussian noise blur. Set `NoiseModel = numerical` in
 `examples/ho-psf-driven/hybrid.ini` to use numerical noise blur. See
 [HO PSF-Driven configuration](docs/configuration.md#ho-psf-driven-configuration)
 for the physical inputs.

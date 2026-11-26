@@ -18,7 +18,7 @@ model = load_ho_psf_driven_model("hybrid.ini")
 ```
 
 The loader reads the shared physical AO sections and `[hybrid]` model settings.
-It opens the sampled pupil and NGS HO image interpolator. Observation directions,
+It opens the sampled pupil and NGS HO PSF library or interpolator. Observation directions,
 magnitudes, science wavelength, science PSF file and output destination are not
 required. Pass positions, NGS photometry and zenith angle as keyword arguments
 to `model.predict()` for the low-order distribution. For rendered science

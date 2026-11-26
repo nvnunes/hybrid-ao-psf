@@ -35,6 +35,8 @@ def test_package_root_exports_supported_contracts() -> None:
         "PsfMetricProvider",
         "PsfProvider",
         "PsfFileProvider",
+        "PsfLibrary",
+        "save_psf_library",
         "__version__",
         "apply_finite_fov_otfs",
         "blur_psfs_with_ctot",

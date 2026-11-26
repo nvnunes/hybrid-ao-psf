@@ -16,6 +16,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
+import h5py
 import numpy as np
 from ao_core.models.atmosphere import project_atmosphere
 from ao_core.models.control import FixedGainIntegrator, TipTiltControl
@@ -42,6 +43,7 @@ from ..contracts import (
     PsfProvider,
 )
 from ..interpolation import load_psf_interpolator
+from ..psf_library import PsfLibrary
 from ._preparation_cache import _PreparationCache
 from .covariance import (
     _AtmosphericCovariances,
@@ -194,7 +196,7 @@ class HoPsfDrivenModel(BaseModel):
             LGS/fitting geometry, separate HO/LO loop timing, LO detector,
             NGS sensing wavelength and photometry, and NGSHOPSFPath. Standalone
             observation, science PSF and output fields may be absent. Paths
-            identify trusted PSF interpolation files. The default noise mode
+            identify HDF5 PSF libraries or trusted PSF interpolation files. The default noise mode
             is Gaussian. This version requires square NGS/science images,
             positive read noise and a full-aperture centroid for each NGS.
         science_psfs: Optional science HO image source for simulation.
@@ -210,7 +212,7 @@ class HoPsfDrivenModel(BaseModel):
     Physical calculations and reusable state retain float64/complex128.
     Completed displacement covariances convert to output precision; debug
     diagnostics retain the physical calculation precision.
-    Construction loads the NGS interpolator but runs no calibration or native
+    Construction loads the NGS PSF source but runs no calibration or native
     simulation. Invalid inputs fail explicitly; no model fallback is used.
     """
 
@@ -254,11 +256,13 @@ class HoPsfDrivenModel(BaseModel):
         object.__setattr__(self, "_optical", optical)
         object.__setattr__(self, "_controller", controller)
         object.__setattr__(self, "_photometry", photometry)
-        object.__setattr__(
-            self,
-            "_ngs_psfs",
-            load_psf_interpolator(configuration.ngs_psf_file, dtype=np.float64),
+        ngs_path = configuration.ngs_psf_file
+        ngs_psfs = (
+            PsfLibrary(ngs_path, dtype=np.float64)
+            if h5py.is_hdf5(ngs_path)
+            else load_psf_interpolator(ngs_path, dtype=np.float64)
         )
+        object.__setattr__(self, "_ngs_psfs", ngs_psfs)
         object.__setattr__(
             self,
             "_sensing",

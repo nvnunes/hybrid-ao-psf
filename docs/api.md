@@ -47,9 +47,10 @@ The source of the data belongs to the implementation. Both contracts expose
 `evaluate()` for requested coordinates. Build or load an interpolator, then
 evaluate it directly or pass it to `simulate()`.
 
-`PsfInterpolator` supplies interpolated images. `PsfFileProvider` supplies
-existing images through a caller-supplied reader. Both return `PsfPrediction`
-with the images' pixel scale and physical metadata.
+`PsfInterpolator` supplies interpolated images. `PsfLibrary` supplies exact
+images from an HDF5 library. `PsfFileProvider` supplies saved images through a
+caller-supplied reader. All return `PsfPrediction` with pixel scale and physical
+metadata.
 `PsfMetricInterpolator` returns `PsfMetricPrediction`.
 See [Interpolation products](interpolation.md) for building interpolators
 and reading saved PSFs.

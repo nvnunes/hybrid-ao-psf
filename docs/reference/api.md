@@ -2,6 +2,8 @@
 
 - Build [PSF image interpolators](#hybrid_ao_psf.build_psf_interpolator) and
   [PSF metric interpolators](#hybrid_ao_psf.build_psf_metric_interpolator_from_psfs).
+- Save [PSF libraries](#hybrid_ao_psf.save_psf_library) and read exact images
+  with [PsfLibrary](#hybrid_ao_psf.PsfLibrary).
 - Read existing [PSF files](#hybrid_ao_psf.PsfFileProvider) with a supplied reader.
 - Build the [four fitted products](../calibration.md#calibration-workflow)
   from [saved HDF5 telemetry](#hybrid_ao_psf.load_telemetry_calibration) or from

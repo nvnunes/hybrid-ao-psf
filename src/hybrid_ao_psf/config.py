@@ -42,7 +42,8 @@ from .e2e_calibrated.calibration.config import (
 )
 from .e2e_calibrated.calibration.io import read_calibration_model_files
 from .ho_psf_driven.noise import _noise_frames
-from .interpolation import load_psf_interpolator, load_psf_metric_interpolator
+from .interpolation import load_psf_metric_interpolator
+from .psf_library import _load_psf_source
 
 _HYBRID_SECTION = "hybrid"
 _HO_PSF_DRIVEN_SETTINGS = frozenset({
@@ -79,7 +80,7 @@ class HybridConfiguration(Configuration):
         base_config: Source INI text.
         ngs_magnitude_zeropoint: MASTSEL/HO PSF-Driven zero-magnitude flux
             before WFS area scaling, in photon per square metre per second.
-        ngs_psf_file: NGS image interpolator path for HO PSF-Driven; None otherwise.
+        ngs_psf_file: NGS PSF library or interpolator path for HO PSF-Driven.
         noise_model: HO PSF-Driven blur mode, gaussian by default or numerical.
         one_ngs_displacements: Signed-axis displacement magnitudes in mas for
             measuring sensing responses with one NGS; a configured zero appears once.
@@ -145,7 +146,7 @@ class HybridConfiguration(Configuration):
             case LowOrderModel.MASTSEL | LowOrderModel.E2E_CALIBRATED:
                 load_psf_metric_interpolator(self.ngs_metric_file)
             case LowOrderModel.HO_PSF_DRIVEN:
-                load_psf_interpolator(self.ngs_psf_file, dtype=np.float64)
+                _load_psf_source(self.ngs_psf_file, dtype=np.float64)
             case _:
                 raise ValueError(f"Unknown Hybrid model: {self.lo_model!r}")
 
@@ -189,7 +190,7 @@ class HybridConfiguration(Configuration):
             self._check_prediction_paths()
             science_shape = BaseModel.load_science_psfs(self.science_psf_file, self.dtype).psf_shape
             if self.lo_model is LowOrderModel.HO_PSF_DRIVEN:
-                ngs_shape = load_psf_interpolator(self.ngs_psf_file, dtype=np.float64).psf_shape
+                ngs_shape = _load_psf_source(self.ngs_psf_file, dtype=np.float64).psf_shape
                 if self.noise_model == "numerical":
                     frames = _noise_frames()
         return diagnostic_fields(
