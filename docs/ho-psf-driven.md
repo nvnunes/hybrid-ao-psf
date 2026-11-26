@@ -49,6 +49,12 @@ oldest request during preparation. Prediction uses the prepared entries and
 computes any misses for the current observation. Standalone callers can use `prepare_requests()` to reuse
 these calculations across repeated observations.
 
+Pass `cache_dir` to `load_model()` to reuse prepared zenith state and solved
+low-order state across processes. Models with Gaussian and numerical noise
+can share that directory. Cache keys use the physical inputs, including the
+evaluated NGS spots for each low-order solution. Debug predictions calculate
+the low-order terms for their full diagnostics.
+
 Physical calculations and cached state use float64/complex128. Completed
 displacement covariances convert to the selected output precision; debug
 diagnostics retain float64 calculation values.

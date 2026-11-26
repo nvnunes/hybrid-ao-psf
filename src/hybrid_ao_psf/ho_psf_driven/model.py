@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING
@@ -44,9 +44,11 @@ from ..contracts import (
 )
 from ..interpolation import load_psf_interpolator
 from ..psf_library import PsfLibrary
+from ._disk_cache import _cache_key, _read_cache, _write_cache
 from ._preparation_cache import _PreparationCache
 from .covariance import (
     _AtmosphericCovariances,
+    _ComaLayer,
     _prepare_coma_fourier_response,
     _tilt_pupil_response,
 )
@@ -60,7 +62,12 @@ from .prediction import (
     _HoNgsDiagnostics,
     _HoOpticalDiagnostics,
 )
-from .sensing import _calculate_noise_prior, _SensingCalculator, _spot_metrics
+from .sensing import (
+    _calculate_noise_prior,
+    _SensingCalculator,
+    _SensorState,
+    _spot_metrics,
+)
 
 if TYPE_CHECKING:
     from ao_core.models.config import AtmosphereConfig
@@ -84,6 +91,88 @@ class _MeasuredNgs:
     prior_multiplier: float
     widths: np.ndarray | None
     energies: np.ndarray | None
+
+
+@dataclass(frozen=True)
+class _LowOrderSolution:
+    """Residual covariance and the solved loop used for either blur."""
+
+    noiseless: u.Quantity
+    command_noise: u.Quantity
+    control: TipTiltControl
+    sensors: tuple[_SensorState, ...]
+
+    def save(self, path):
+        sensor_arrays = {
+            field.name: np.stack([getattr(sensor, field.name) for sensor in self.sensors])
+            for field in fields(_SensorState)
+        }
+        _write_cache(
+            path,
+            noiseless=self.noiseless.to_value(u.mas**2),
+            command_noise=self.command_noise.to_value(u.mas**2),
+            reconstructor=self.control.reconstructor.value,
+            gains=self.control.sensing_gains.value,
+            **sensor_arrays,
+        )
+
+    @classmethod
+    def restore(cls, arrays, controller):
+        sensors = tuple(
+            _SensorState(*values)
+            for values in zip(*(arrays[field.name] for field in fields(_SensorState)), strict=True)
+        )
+        return cls(
+            noiseless=arrays["noiseless"] * u.mas**2,
+            command_noise=arrays["command_noise"] * u.mas**2,
+            control=TipTiltControl(
+                reconstructor=arrays["reconstructor"] * u.one,
+                sensing_gains=arrays["gains"] * u.one,
+                controller=controller,
+            ),
+            sensors=sensors,
+        )
+
+
+def _zenith_configuration_key(configuration):
+    atmosphere = configuration.atmosphere
+    lgs = configuration.high_order_sources
+    lenslets = configuration.high_order_lenslets
+    fitting = configuration.fitting
+    loop = configuration.high_order_loop
+    return _cache_key(
+        *(getattr(atmosphere, field.name) for field in fields(atmosphere)),
+        configuration.telescope.diameter,
+        configuration.pupil.amplitude,
+        configuration.pupil.pitch,
+        lgs.directions,
+        lgs.height,
+        None if lenslets is None else lenslets.grid_offsets,
+        fitting.directions,
+        fitting.weights,
+        loop.gain,
+        loop.frame_rate,
+        loop.delay_frames,
+    )
+
+
+def _low_order_configuration_key(configuration):
+    loop = configuration.low_order_loop
+    detector = configuration.low_order_detector
+    return _cache_key(
+        loop.gain,
+        loop.frame_rate,
+        loop.delay_frames,
+        configuration.lo_actuation_gain,
+        configuration.low_order_sources.wavelengths[0],
+        detector.pixel_scale,
+        detector.field_of_view,
+        detector.read_noise,
+        detector.threshold,
+        configuration.one_ngs_displacements,
+        configuration.multi_ngs_displacements,
+        configuration.reconstructor_noise_variance_multiplier,
+    )
 
 
 def _require(record, name, *fields):
@@ -202,6 +291,7 @@ class HoPsfDrivenModel(BaseModel):
         science_psfs: Optional science HO image source for simulation.
         dtype: Optional float32/float64 output precision override. None uses
             configuration precision. The physical calculation remains float64.
+        cache_dir: Optional directory for prepared zenith and solved low-order state.
 
     Attributes:
         configuration: Physical settings and resolved model options.
@@ -223,12 +313,22 @@ class HoPsfDrivenModel(BaseModel):
     def __init__(
         self, configuration: HybridConfiguration, *, dtype: DTypeLike | None = None,
         science_psfs: PsfProvider | None = None,
+        cache_dir: str | Path | None = None,
     ):
         if not isinstance(configuration, HybridConfiguration):
             raise TypeError("configuration must be a HybridConfiguration")
         _validate_configuration(configuration)
         super().__init__(science_psfs=science_psfs, dtype=configuration.dtype if dtype is None else dtype)
         object.__setattr__(self, "configuration", configuration)
+        if cache_dir is not None:
+            cache_dir = Path(cache_dir).resolve()
+            object.__setattr__(
+                self, "_zenith_configuration_key", _zenith_configuration_key(configuration)
+            )
+            object.__setattr__(
+                self, "_low_order_configuration_key", _low_order_configuration_key(configuration)
+            )
+        object.__setattr__(self, "_cache_dir", cache_dir)
         phase_wavelength = configuration.atmosphere.reference_wavelength
         pupil = _prepare_pupil_modes(
             configuration.pupil, configuration.telescope.diameter, phase_wavelength
@@ -287,9 +387,17 @@ class HoPsfDrivenModel(BaseModel):
         )
 
     @classmethod
-    def from_configuration(cls, configuration: HybridConfiguration, *, dtype: DTypeLike) -> HoPsfDrivenModel:
+    def from_configuration(
+        cls, configuration: HybridConfiguration, *, dtype: DTypeLike,
+        cache_dir: str | Path | None = None,
+    ) -> HoPsfDrivenModel:
         """Prepare the optical model and bind the optional science PSF library."""
-        return cls(configuration, dtype=dtype, science_psfs=cls._configured_science_psfs(configuration, dtype))
+        return cls(
+            configuration,
+            dtype=dtype,
+            science_psfs=cls._configured_science_psfs(configuration, dtype),
+            cache_dir=cache_dir,
+        )
 
     @property
     def fixed_ngs_magnitude_zeropoint(self) -> u.Quantity:
@@ -365,9 +473,34 @@ class HoPsfDrivenModel(BaseModel):
         state = self._zenith_states.get(key)
         return self._build_zenith_state(key) if state is None else state
 
+    def _zenith_key(self, degrees):
+        return _cache_key(self._zenith_configuration_key, degrees)
+
     def _build_zenith_state(self, degrees: float) -> _AtmosphericCovariances:
-        atmosphere, airmass = project_atmosphere(self.configuration.atmosphere, degrees * u.deg)
-        return _AtmosphericCovariances(
+        nominal = self.configuration.atmosphere
+        cache_path = None
+        layers = None
+        if self._cache_dir is not None:
+            cache_path = self._cache_dir / f"zenith-{self._zenith_key(degrees)}.npz"
+            arrays = _read_cache(cache_path)
+            if arrays is not None:
+                atmosphere = replace(
+                    nominal,
+                    fried_parameter=arrays["fried_parameter"] * u.m,
+                    layer_heights=arrays["layer_heights"] * u.m,
+                )
+                layers = tuple(
+                    _ComaLayer(float(height), frequency, weight, correction)
+                    for height, (frequency, _), weight, correction in zip(
+                        arrays["layer_heights"], self._coma_fourier.wind_response,
+                        arrays["weights"], arrays["corrections"], strict=True,
+                    )
+                )
+        if layers is None:
+            atmosphere, airmass = project_atmosphere(nominal, degrees * u.deg)
+        else:
+            airmass = None
+        state = _AtmosphericCovariances(
             self._pupil,
             atmosphere,
             self.configuration,
@@ -375,7 +508,17 @@ class HoPsfDrivenModel(BaseModel):
             self._controller,
             self._tilt_response,
             self._coma_fourier,
+            prepared_layers=layers,
         )
+        if cache_path is not None and layers is None:
+            _write_cache(
+                cache_path,
+                fried_parameter=atmosphere.fried_parameter.to_value(u.m),
+                layer_heights=atmosphere.layer_heights.to_value(u.m),
+                weights=np.stack([layer.weight for layer in state.coma.layers]),
+                corrections=np.stack([layer.correction for layer in state.coma.layers]),
+            )
+        return state
 
     def _photons_per_frame(self, magnitudes: u.Quantity) -> np.ndarray:
         """Convert magnitudes to the exact photon counts used by the detector."""
@@ -399,7 +542,8 @@ class HoPsfDrivenModel(BaseModel):
             raise ValueError("ngs_photons_per_frame must be positive.")
         return photons
 
-    def _measure_ngs(self, positions, photons, zenith_angle, prior, debug):
+    @staticmethod
+    def _validate_noise_prior(prior, positions):
         if prior is not None:
             prior = _quantity(
                 prior, u.mas**2, "reconstructor_noise_covariance", 2, dtype=np.float64
@@ -412,6 +556,9 @@ class HoPsfDrivenModel(BaseModel):
                 raise ValueError(
                     "Reconstructor noise covariance must be positive semidefinite"
                 )
+        return prior
+
+    def _read_ngs_psfs(self, positions, zenith_angle):
         images = self._ngs_psfs.evaluate(
             zenith_angle=zenith_angle,
             wavelength=self.configuration.low_order_sources.wavelengths[0],
@@ -441,6 +588,10 @@ class HoPsfDrivenModel(BaseModel):
             raise ValueError(
                 "NGS PSFs must contain incident-photon fractions, including lost flux"
             )
+        return images
+
+    def _measure_ngs(self, images, positions, photons, prior, debug):
+        cube = images.psfs
         pixels = np.broadcast_to(images.pixel_scale.to_value(u.mas), (len(cube),))
         states = self._sensing.measure(cube, pixels, photons)
         widths = energies = None
@@ -559,13 +710,57 @@ class HoPsfDrivenModel(BaseModel):
         if len(np.unique(positions.value, axis=0)) != len(positions):
             raise ValueError("NGS positions must be distinct")
 
-        ngs = self._measure_ngs(
-            positions,
-            photons,
-            zenith,
-            reconstructor_noise_covariance,
-            level is DiagnosticsLevel.DEBUG,
+        prior = self._validate_noise_prior(reconstructor_noise_covariance, positions)
+        images = self._read_ngs_psfs(positions, zenith)
+        solution, diagnostics = self._low_order_solution(
+            images, positions, photons, science, zenith, prior,
+            debug=level is DiagnosticsLevel.DEBUG,
         )
+        if self.configuration.noise_model == "gaussian":
+            distribution = LowOrderDistribution(
+                weights=np.ones(1, dtype=self.dtype),
+                covariances=(solution.noiseless + solution.command_noise)[:, None],
+                dtype=self.dtype,
+            )
+        else:
+            displacements = _sample_noise_displacements(
+                solution.sensors,
+                solution.control,
+                self._optical,
+                self.configuration.low_order_detector,
+            )
+            distribution = NumericalLowOrderDistribution(
+                noiseless_covariance=solution.noiseless,
+                noise_displacements=displacements * u.mas,
+                noise_covariance=solution.command_noise,
+                dtype=self.dtype,
+            )
+        return HoPsfDrivenPrediction(
+            displacement_distribution=distribution, diagnostics=diagnostics
+        )
+
+    def _low_order_solution(self, images, positions, photons, science, zenith, prior, *, debug):
+        cache_path = None
+        if self._cache_dir is not None and not debug:
+            key = _cache_key(
+                self._zenith_key(float(zenith.to_value(u.deg))),
+                self._low_order_configuration_key,
+                positions.value, photons, science.value, prior,
+                images.pixel_scale.to_value(u.mas), images.psfs,
+            )
+            cache_path = self._cache_dir / f"low-order-{key}.npz"
+            arrays = _read_cache(cache_path)
+            if arrays is not None:
+                return _LowOrderSolution.restore(arrays, self._controller), None
+        solution, diagnostics = self._solve_low_order(
+            images, positions, photons, science, zenith, prior, debug=debug
+        )
+        if cache_path is not None:
+            solution.save(cache_path)
+        return solution, diagnostics
+
+    def _solve_low_order(self, images, positions, photons, science, zenith, prior, *, debug):
+        ngs = self._measure_ngs(images, positions, photons, prior, debug)
         state = self._at_zenith(zenith)
         control = self._solve_control(state, positions.value, ngs)
         terms = state.command_covariances(
@@ -576,35 +771,12 @@ class HoPsfDrivenModel(BaseModel):
             command_noise=control.command_noise_covariance(ngs.variances * u.mas**2),
         )
         _check_prediction_covariances(terms, residual)
-        if np.linalg.eigvalsh(residual.noiseless.value).min() <= 0:
+        noiseless = residual.noiseless
+        if np.linalg.eigvalsh(noiseless.value).min() <= 0:
             raise ValueError("Nonpositive noiseless covariance")
-        if self.configuration.noise_model == "gaussian":
-            distribution = LowOrderDistribution(
-                weights=np.ones(1, dtype=self.dtype),
-                covariances=residual.total[:, None],
-                dtype=self.dtype,
-            )
-        else:
-            displacements = _sample_noise_displacements(
-                ngs.states,
-                control,
-                self._optical,
-                self.configuration.low_order_detector,
-            )
-            distribution = NumericalLowOrderDistribution(
-                noiseless_covariance=residual.noiseless,
-                noise_displacements=displacements * u.mas,
-                noise_covariance=residual.command_noise,
-                dtype=self.dtype,
-            )
-        diagnostics = (
-            self._build_diagnostics(ngs, control, terms, residual)
-            if level is DiagnosticsLevel.DEBUG
-            else None
-        )
-        return HoPsfDrivenPrediction(
-            displacement_distribution=distribution, diagnostics=diagnostics
-        )
+        solution = _LowOrderSolution(noiseless, residual.command_noise, control, ngs.states)
+        diagnostics = self._build_diagnostics(ngs, control, terms, residual) if debug else None
+        return solution, diagnostics
 
     def _build_diagnostics(self, ngs, control, terms, residual):
         def q(values, unit):

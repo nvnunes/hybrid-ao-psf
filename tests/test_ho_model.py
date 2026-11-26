@@ -335,6 +335,36 @@ def test_prediction_reuses_prepared_zenith_and_centroid_tables(
         np.testing.assert_array_equal(actual_values[name], value, err_msg=name)
 
 
+def test_disk_cache_reuses_preparation_and_solution_across_noise_modes(
+    physical_model, tmp_path, monkeypatch
+):
+    from hybrid_ao_psf.ho_psf_driven.covariance import _ResidualComa
+
+    config, provider = physical_model
+    request = config.request
+    cache = tmp_path / "cache"
+    gaussian = HoPsfDrivenModel(config, science_psfs=provider, cache_dir=cache)
+    simulate(request, lo_model=gaussian)
+    assert len(list(cache.glob("zenith-*.npz"))) == 1
+    assert len(list(cache.glob("low-order-*.npz"))) == 1
+
+    numerical = replace(config, noise_model="numerical")
+    reference = simulate(
+        request, lo_model=HoPsfDrivenModel(numerical, science_psfs=provider)
+    )
+
+    def unexpected_calculation(*args, **kwargs):
+        pytest.fail("The calculation should have been loaded from the cache.")
+
+    monkeypatch.setattr(_ResidualComa, "_prepare_layers", unexpected_calculation)
+    monkeypatch.setattr(HoPsfDrivenModel, "_solve_low_order", unexpected_calculation)
+    model = HoPsfDrivenModel(numerical, science_psfs=provider, cache_dir=cache)
+    prepared = _prepare_requests(model, request, request)
+    cached = simulate(prepared[0], lo_model=model)
+    np.testing.assert_array_equal(cached.psfs, reference.psfs)
+    np.testing.assert_array_equal(cached.jitter, reference.jitter)
+
+
 def test_prepare_cache_preserves_reused_keys_in_mixed_batches():
     cache = _PreparationCache[float](2)
     built = []

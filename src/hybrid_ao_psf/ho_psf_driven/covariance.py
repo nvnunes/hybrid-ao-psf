@@ -177,11 +177,23 @@ class _ResidualComa:
         airmass: float,
         controller: FixedGainIntegrator,
         fourier: _ComaFourierResponse,
+        *,
+        prepared_layers: tuple[_ComaLayer, ...] | None = None,
     ):
         # Preserve the reference calculation precision, including cached state.
-        self.dtype = dtype = np.dtype(np.float64)
-        complex_dtype = np.complex128
+        self.dtype = np.dtype(np.float64)
         self.controller = controller
+        self.kx, self.ky = fourier.kx, fourier.ky
+        self.tilt, self.coma = fourier.tilt, fourier.coma
+        self.layers = (
+            prepared_layers
+            if prepared_layers is not None
+            else self._prepare_layers(pupil, atmosphere, configuration, airmass, fourier)
+        )
+
+    def _prepare_layers(self, pupil, atmosphere, configuration, airmass, fourier):
+        dtype = self.dtype
+        complex_dtype = np.complex128
         sources, fitting = configuration.high_order_sources, configuration.fitting
         lasers = sources.directions.to_value(u.rad)
         beacon = float(sources.height.to_value(u.m)) * airmass
@@ -204,8 +216,6 @@ class _ResidualComa:
         )
         if np.any(weights < 0) or not np.isclose(np.sum(weights), 1):
             raise ValueError("Fitting weights must be nonnegative and sum to one")
-        self.kx, self.ky = fourier.kx, fourier.ky
-        self.tilt, self.coma = fourier.tilt, fourier.coma
         modes = fourier.lgs_modes
         size, width = _COMA_GRID_SIDE, _COMA_GRID_WIDTH
         density = von_karman_spectrum(
@@ -258,13 +268,13 @@ class _ResidualComa:
             layers.append((float(height), cone, phase, frequency, transfer, weight))
         inverse, _ = factor_modal_covariance((measured + measured.T) / 2)
         reconstruction = (target @ inverse).astype(dtype)
-        self.layers = []
+        prepared = []
         for height, cone, phase, frequency, transfer, weight in layers:
             kernels = reconstruction.reshape(6, nlaser, nm)
             correction = sum(
                 kernels[:, g] @ projections[cone] * phase[g] for g in range(nlaser)
             )
-            self.layers.append(
+            prepared.append(
                 _ComaLayer(
                     height,
                     frequency,
@@ -272,6 +282,7 @@ class _ResidualComa:
                     (correction * transfer).astype(complex_dtype),
                 )
             )
+        return tuple(prepared)
 
     def command_covariances(self, stars, science, control, responses):
         """Return HO command, science/HO and atmospheric/HO cross covariances."""
@@ -338,7 +349,8 @@ class _AtmosphericCovariances:
     """Reusable projected profile and common-HO state at one zenith angle."""
 
     def __init__(
-        self, pupil, atmosphere, configuration, airmass, controller, response, coma_fourier
+        self, pupil, atmosphere, configuration, airmass, controller, response, coma_fourier,
+        *, prepared_layers: tuple[_ComaLayer, ...] | None = None,
     ):
         self.atmosphere, self.controller, self.response, self.dtype = (
             atmosphere,
@@ -347,7 +359,8 @@ class _AtmosphericCovariances:
             np.dtype(np.float64),
         )
         self.coma = _ResidualComa(
-            pupil, atmosphere, configuration, airmass, controller, coma_fourier
+            pupil, atmosphere, configuration, airmass, controller, coma_fourier,
+            prepared_layers=prepared_layers,
         )
 
     def joint_tilt(self, positions, strengths):
