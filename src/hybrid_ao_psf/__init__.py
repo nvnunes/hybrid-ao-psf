@@ -25,6 +25,7 @@ from .contracts import (
     LowOrderModel,
     MastselDiagnostics,
     NonPsdPolicy,
+    NumericalLowOrderDistribution,
     PsfMetricPrediction,
     PsfMetricProvider,
     PsfPrediction,
@@ -137,7 +138,6 @@ from .ho_psf_driven.model import HoPsfDrivenModel, load_ho_psf_driven_model
 from .ho_psf_driven.prediction import (
     HoPsfDrivenDiagnostics,
     HoPsfDrivenPrediction,
-    NumericalLowOrderDistribution,
 )
 from .interpolation import (
     PsfComparisonSummary,

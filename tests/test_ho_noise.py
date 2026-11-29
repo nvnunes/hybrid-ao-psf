@@ -10,11 +10,14 @@ from astropy import units as u
 from hybrid_ao_psf import (
     HoPsfDrivenModel,
     LowOrderDistribution,
+    NoiseBlurModel,
     NumericalLowOrderDistribution,
     load_result,
     save_result,
     simulate,
 )
+from hybrid_ao_psf._lo_model import _build_gaussian_blur
+from hybrid_ao_psf.contracts import _displacement_psd_mask
 from hybrid_ao_psf.engine import (
     _apply_displacement_mixture,
     _apply_numerical_displacements,
@@ -121,3 +124,80 @@ def test_numerical_blur_retains_shape_at_equal_total_covariance(side):
     np.testing.assert_allclose(
         numerical[0], expected, rtol=0, atol=expected.max() * 2e-14
     )
+
+
+@pytest.mark.parametrize("ngs_count", [1, 3])
+def test_dual_gaussian_scales_noise_and_preserves_total_covariance(ngs_count):
+    # Use the calibrated model's coefficients with a rank-one noiseless term.
+    noiseless = np.array([[[4, 2], [2, 1]]]) * u.mas**2
+    noise = np.array([[7, -2], [-2, 3]]) * u.mas**2
+    blur = NoiseBlurModel(0.4, 0.3, 1.0, dtype=np.float64)
+    weights = (blur.mixture_weight, 1 - blur.mixture_weight)
+    scales = blur.compute_covariance_scales(ngs_count)
+    single = _build_gaussian_blur(noiseless, noise, dtype=np.float64)
+    dual = _build_gaussian_blur(
+        noiseless, noise, weights=weights, noise_scales=scales, dtype=np.float64
+    )
+    for index, scale in enumerate(scales):
+        np.testing.assert_array_equal(
+            dual.covariances[:, index], noiseless + scale * noise
+        )
+    np.testing.assert_allclose(dual.covariance, single.covariance, atol=1e-14)
+    if ngs_count == 3:
+        image = np.zeros((1, 21, 21))
+        image[0, 10, 10] = 1
+        single_psf, dual_psf = image.copy(), image.copy()
+        _apply_displacement_mixture(single_psf, single, 1 * u.mas, np.dtype("float64"))
+        _apply_displacement_mixture(dual_psf, dual, 1 * u.mas, np.dtype("float64"))
+        np.testing.assert_allclose(dual_psf, single_psf, atol=1e-15)
+
+
+def test_numerical_blur_accepts_singular_noiseless_and_requires_full_rank_noise():
+    noiseless = np.array([[[4, 2], [2, 1]]]) * u.mas**2
+    noise = np.array([[7, -2], [-2, 3]]) * u.mas**2
+    samples = np.random.default_rng(41).normal(size=(64, 2))
+    distribution = NumericalLowOrderDistribution(
+        noiseless_covariance=noiseless,
+        noise_covariance=noise,
+        noise_displacements=samples * u.mas,
+        dtype=np.float64,
+    )
+    image = np.zeros((1, 21, 21))
+    image[0, 10, 10] = 1
+    _apply_numerical_displacements(image, distribution, 1 * u.mas)
+    assert np.isfinite(image).all()
+    assert 0 < image.max() < 1
+    # The rotated rank-one target can return a small positive eigenvalue.
+    rank_one_target = np.array([[1, 3], [3, 9]]) * u.mas**2
+    with pytest.raises(ValueError, match="noise_covariance must be positive definite"):
+        replace(distribution, noise_covariance=rank_one_target)
+    with pytest.raises(ValueError, match="noiseless_covariance must be positive semidefinite"):
+        replace(distribution, noiseless_covariance=np.array([np.diag([4, -1e-12])]) * u.mas**2)
+    # Either both histories or just one of the internal halves can be singular.
+    shifts = np.random.default_rng(0).integers(-50, 51, size=len(samples))
+    for count in (len(samples), len(samples) // 2):
+        rank_one = samples.copy()
+        rank_one[:count] = np.column_stack((shifts[:count], 2 * shifts[:count]))
+        with pytest.raises(ValueError, match="empirical noise covariance must be positive definite"):
+            _apply_numerical_displacements(
+                image,
+                replace(distribution, noise_displacements=rank_one * u.mas),
+                1 * u.mas,
+            )
+
+
+@pytest.mark.parametrize("scales", [(1.0,), (0.5, 1.5)])
+def test_gaussian_blur_renders_singular_noiseless_covariance_in_float32(scales):
+    tilt = np.array([5.22, 6.31])
+    noiseless = np.outer(tilt, tilt)[None] * u.mas**2
+    noise = (1e-10 * np.eye(2)) * u.mas**2
+    blur = _build_gaussian_blur(
+        noiseless, noise, weights=np.full(len(scales), 1 / len(scales)),
+        noise_scales=scales, dtype=np.float32,
+    )
+    np.testing.assert_array_equal(_displacement_psd_mask(blur.covariance), [True])
+    image = np.zeros((1, 21, 21), dtype=np.float32)
+    image[0, 10, 10] = 1
+    _apply_displacement_mixture(image, blur, 1 * u.mas, np.dtype("float32"))
+    assert np.isfinite(image).all()
+    assert 0 < image.max() < 1

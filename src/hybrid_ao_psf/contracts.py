@@ -15,7 +15,12 @@ from astropy import units as u
 from numpy.typing import DTypeLike
 
 from ._units import _PhysicalRecord
-from ._validation import validate_psf_dtype
+from ._validation import (
+    _gaussian_covariance_tolerance,
+    _require_full_rank_noise_covariance,
+    _validated_gaussian_covariance,
+    validate_psf_dtype,
+)
 
 if TYPE_CHECKING:
     from .e2e_calibrated.prediction import E2ELowOrderPrediction
@@ -632,7 +637,7 @@ class LowOrderDistribution(_PhysicalRecord):
         covariance = _readonly_quantity(
             self.covariances, u.mas**2, "mixture covariances", ndim=4, dtype=dtype
         )
-        if covariance.shape[1:] != (len(weights), 2, 2):
+        if not len(covariance) or covariance.shape[1:] != (len(weights), 2, 2):
             raise ValueError(
                 "mixture covariances must have shape (science,components,2,2)"
             )
@@ -640,10 +645,8 @@ class LowOrderDistribution(_PhysicalRecord):
             weights.sum(), 1, rtol=8 * np.finfo(dtype).eps, atol=0
         ):
             raise ValueError("positive mixture weights must sum to one")
-        if not np.allclose(covariance.value, covariance.value.swapaxes(-1, -2)):
-            raise ValueError("mixture covariances must be symmetric")
-        if np.linalg.eigvalsh(covariance.value).min() < -1e-8:
-            raise ValueError("mixture covariances must be positive semidefinite")
+        for component in covariance.value.reshape(-1, 2, 2):
+            _validated_gaussian_covariance(component, dtype, label="mixture covariances")
         object.__setattr__(self, "dtype", dtype)
         object.__setattr__(self, "weights", weights)
         object.__setattr__(self, "covariances", covariance)
@@ -652,6 +655,82 @@ class LowOrderDistribution(_PhysicalRecord):
     def covariance(self) -> u.Quantity:
         """Return the weighted (science,2,2) covariance in mas squared."""
         return np.einsum("c,scab->sab", self.weights, self.covariances.value) * u.mas**2
+
+
+@dataclass(frozen=True, kw_only=True, eq=False)
+class NumericalLowOrderDistribution(_PhysicalRecord):
+    """Noiseless Gaussian motion plus a sampled angular noise distribution.
+
+    Attributes:
+        noiseless_covariance: Physical float64 (science,2,2) angular-squared
+            covariance of the noiseless motion. The science axis must be nonempty; each
+            matrix must be symmetric and positive semidefinite.
+        noise_displacements: Retained float64 (frames,2) angular noise samples,
+            with at least six finite samples.
+            The record and each contiguous half must have full-rank covariance.
+            Science-grid rendering centres and matches them to noise_covariance
+            using the reference covariance-matching/empirical-OTF calculation.
+        noise_covariance: Analytical float64 (2,2) Lyapunov covariance shared
+            across the field, in angular-squared units. It must be symmetric
+            and strictly positive definite.
+        dtype: Completed total-covariance/output precision, float32 or float64.
+
+    Arrays are immutable. This record retains the applied blur independently
+    of the model inputs and science image sampling.
+    """
+
+    noiseless_covariance: u.Quantity
+    noise_displacements: u.Quantity
+    noise_covariance: u.Quantity
+    dtype: DTypeLike = np.float32
+
+    def __post_init__(self):
+        dtype = validate_psf_dtype(self.dtype)
+        for name, unit, ndim in (
+            ("noiseless_covariance", u.mas**2, 3),
+            ("noise_displacements", u.mas, 2),
+            ("noise_covariance", u.mas**2, 2),
+        ):
+            object.__setattr__(
+                self,
+                name,
+                _readonly_quantity(
+                    getattr(self, name), unit, name, ndim=ndim, dtype=np.float64
+                ),
+            )
+        if (
+            self.noiseless_covariance.shape[-2:] != (2, 2)
+            or not len(self.noiseless_covariance)
+            or self.noise_covariance.shape != (2, 2)
+            or self.noise_displacements.shape[1] != 2
+            or len(self.noise_displacements) < 6
+        ):
+            raise ValueError(
+                "Numerical distribution requires (science,2,2), (frames,2) and (2,2) arrays"
+            )
+        for covariance in self.noiseless_covariance.value:
+            _validated_gaussian_covariance(
+                covariance, covariance.dtype, label="noiseless_covariance"
+            )
+        noise = self.noise_covariance.value
+        if not np.allclose(noise, noise.T, rtol=1e-10, atol=1e-12 * np.max(np.abs(noise))):
+            raise ValueError("noise_covariance must be symmetric")
+        _require_full_rank_noise_covariance(noise, label="noise_covariance")
+        samples = self.noise_displacements.value
+        for record in (samples, *np.array_split(samples, 2)):
+            _require_full_rank_noise_covariance(
+                np.cov(record, rowvar=False, bias=True), label="empirical noise covariance"
+            )
+        object.__setattr__(self, "dtype", dtype)
+
+    @property
+    def covariance(self) -> u.Quantity:
+        """Return completed (science,2,2) total covariance in output precision."""
+        return u.Quantity(
+            self.noiseless_covariance.value + self.noise_covariance.value,
+            u.mas**2,
+            dtype=self.dtype,
+        )
 
 
 @dataclass(frozen=True)
@@ -842,7 +921,8 @@ def _displacement_psd_mask(
     """Check MASTSEL in native units and calibrated covariance in angular units."""
     if ctot_wavefront is not None:
         return _psd_valid_mask(ctot_wavefront)
-    return _psd_valid_mask(ctot, unit=u.mas**2, tolerance=1e-8)
+    tolerance = np.maximum(1e-8, _gaussian_covariance_tolerance(ctot.to_value(u.mas**2)))
+    return _psd_valid_mask(ctot, unit=u.mas**2, tolerance=tolerance[:, None])
 
 
 def _readonly_metadata(

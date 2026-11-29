@@ -11,6 +11,7 @@ from astropy import units as u
 from numpy.typing import NDArray
 
 from .._lo_model import (
+    _check_noise_scales,
     _check_psd_covariance,
     _ControlSolution,
     _LowOrderCovariances,
@@ -174,13 +175,6 @@ def _copy_covariances(
             covariances.noise_command, u.mas**2, "noise_command", 2, dtype=dtype
         ),
     )
-
-
-def _check_noise_scales(weights: NDArray, scales: NDArray) -> None:
-    """Require the narrow and broad noise components to preserve variance."""
-    tolerance = max(1e-10, 32 * np.finfo(scales.dtype).eps)
-    if np.any(scales <= 0) or not np.isclose(weights @ scales, 1, rtol=tolerance):
-        raise ValueError("noise mixture must preserve covariance")
 
 
 def _check_saved_prediction(prediction: E2ELowOrderPrediction) -> None:

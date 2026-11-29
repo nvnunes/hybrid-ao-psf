@@ -25,6 +25,7 @@ from numpy.typing import DTypeLike, NDArray
 
 from .._base_model import BaseModel
 from .._lo_model import (
+    _check_noise_scales,
     _check_prediction_covariances,
     _check_psd_covariance,
     _ControlSolution,
@@ -57,7 +58,6 @@ from .calibration.sensing import SensingModel, load_sensing_calibration
 from .prediction import (
     E2ELowOrderDiagnostics,
     E2ELowOrderPrediction,
-    _check_noise_scales,
     _NgsDiagnostics,
 )
 

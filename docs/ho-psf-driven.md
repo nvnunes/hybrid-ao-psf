@@ -91,10 +91,11 @@ model or changing their physical conventions.
 
 `predict()` receives angular Cartesian `ngs_positions` and `science_positions`,
 one of `ngs_magnitude` or `ngs_photons_per_frame`, and a scalar `zenith_angle`.
-It measures sensing gains,
-measurement-noise variances and per-order coma responses; solves the asterism's
-LO reconstructor and feedback; then calculates the filtered command covariances
-and assembles the residual image motion through AO Core.
+It measures sensing gains, measurement-noise variances and per-order coma
+responses. The LO calculation solves the reconstructor and feedback. The model
+evaluates the tilt and order-resolved coma covariances at the resulting scalar
+feedback strengths. The LO calculation weights those covariances, assembles
+the residual image motion, and builds the selected displacement distribution.
 
 The reconstructor design prior is separate from actual WFS noise. Its default
 uses a centred Gaussian spot prescription with the supplied spot FWHM, EE and
@@ -105,7 +106,7 @@ semidefinite, with interleaved x/y axes for each NGS. Instability and invalid re
 
 The returned `HoPsfDrivenPrediction.displacement_distribution` contains the
 applied angular distribution. Gaussian mode has one covariance per science
-position. Prediction requires no science-image dimensions or pixel scale;
+position. The noiseless covariance can be singular in both blur modes.
 `simulate()` renders the distribution on the supplied science grid.
 
 ## Numerical Noise
@@ -126,7 +127,9 @@ configuration; prediction does not switch it dynamically.
 
 Rendering centres the retained noise and matches its covariance to the
 Lyapunov result through AO Core's existing covariance-matched empirical OTF,
-then combines it with the noiseless Gaussian motion. Gaussian mode skips this
+then combines it with the noiseless Gaussian motion. The target noise covariance
+must be positive definite. The empirical covariance of the record and each half
+must be full rank. Gaussian mode skips this
 sampling. The sampled shape is retained; replacing it with a Gaussian of the
 same covariance is not equivalent.
 

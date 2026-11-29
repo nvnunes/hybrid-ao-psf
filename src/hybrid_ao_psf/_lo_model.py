@@ -1,17 +1,29 @@
-"""Control preparation and covariance diagnostics for low-order prediction."""
+"""Shared control, covariance assembly and blur for low-order prediction."""
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 import numpy as np
-from ao_core.models.control import FixedGainIntegrator, ScalarFeedback, TipTiltControl
+from ao_core.models.control import (
+    FixedGainIntegrator,
+    ScalarFeedback,
+    TipTiltControl,
+    filter_input,
+    integrator_transition,
+)
 from ao_core.models.reconstruction import lo_reconstructor
-from ao_core.models.residual import TiltCommandCovariances, TiltResidualCovariances
+from ao_core.models.residual import (
+    TiltCommandCovariances,
+    TiltResidualCovariances,
+    assemble_tilt_residual_covariances,
+)
 from astropy import units as u
-from numpy.typing import DTypeLike, NDArray
+from numpy.typing import ArrayLike, DTypeLike, NDArray
 
 from ._units import _PhysicalRecord
+from .contracts import LowOrderDistribution, NumericalLowOrderDistribution
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -25,6 +37,24 @@ class _ReconstructorCovariances:
     ngs_covariance: u.Quantity
     centre_ngs_covariance: u.Quantity
     noise_prior: u.Quantity
+
+
+@dataclass(frozen=True, kw_only=True, eq=False)
+class _FilteredCovariances:
+    """The six LO covariance families evaluated at the requested directions.
+
+    Science tilt is (science, 2, 2) in mas². The cross blocks flatten
+    unfiltered science tilt as (science, x/y) and filtered NGS signals as
+    (star, feedback strength, [coma order,] x/y). Tilt is in mas and coma
+    coefficients are in nm OPD. Blocks carry the product of those units.
+    """
+
+    science_tilt: NDArray
+    filtered_tilt: NDArray
+    science_filtered_tilt: NDArray
+    filtered_coma: NDArray
+    filtered_tilt_coma: NDArray
+    science_filtered_coma: NDArray
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -118,6 +148,44 @@ def _solve_control(
     )
 
 
+def _assemble_prediction_covariances(
+    covariance: _FilteredCovariances,
+    control: TipTiltControl,
+    coma_responses: NDArray,
+    sensing_variances: u.Quantity,
+) -> tuple[TiltCommandCovariances, TiltResidualCovariances]:
+    """Contract the filtered signals and propagate measurement noise."""
+    projectors = control.scalar_feedback.projectors
+    reconstructors = control.reconstructor_blocks
+    projected = projectors[None] @ reconstructors[:, None]
+    tilt = (
+        control.sensing_gains.value[:, None, None, None] * projectors[None]
+    ) @ reconstructors[:, None]
+    coma = projected[:, :, None] * coma_responses[:, None, :, None, None]
+    tilt = tilt.transpose(2, 0, 1, 3).reshape(2, -1)
+    coma = coma.transpose(3, 0, 1, 2, 4).reshape(2, -1)
+
+    terms = TiltCommandCovariances(
+        science_tilt=covariance.science_tilt * u.mas**2,
+        atmospheric_command=(tilt @ covariance.filtered_tilt @ tilt.T) * u.mas**2,
+        science_atmospheric_command=(
+            covariance.science_filtered_tilt @ tilt.T
+        ).reshape(-1, 2, 2) * u.mas**2,
+        ho_command=(coma @ covariance.filtered_coma @ coma.T) * u.mas**2,
+        atmospheric_ho_command=(
+            tilt @ covariance.filtered_tilt_coma @ coma.T
+        ) * u.mas**2,
+        science_ho_command=(
+            covariance.science_filtered_coma @ coma.T
+        ).reshape(-1, 2, 2) * u.mas**2,
+    )
+    residual = assemble_tilt_residual_covariances(
+        terms, command_noise=control.command_noise_covariance(sensing_variances)
+    )
+    _check_prediction_covariances(terms, residual)
+    return terms, residual
+
+
 def _check_prediction_covariances(
     terms: TiltCommandCovariances, residual: TiltResidualCovariances
 ) -> None:
@@ -130,6 +198,69 @@ def _check_prediction_covariances(
     ):
         _check_psd_covariance(covariance.value, name)
     if np.linalg.eigvalsh(residual.noiseless.value).min() < -1e-8:
-        raise ValueError("calibrated noiseless covariance is not positive semidefinite")
+        raise ValueError("noiseless covariance is not positive semidefinite")
     _check_psd_covariance(residual.command_noise.value, "noise_command_covariance")
     _check_psd_covariance(residual.total.value, "total_covariance")
+
+
+def _check_noise_scales(weights: NDArray, scales: NDArray) -> None:
+    """Require positive noise covariance scales whose weighted mean is one."""
+    tolerance = max(1e-10, 32 * np.finfo(scales.dtype).eps)
+    if np.any(scales <= 0) or not np.isclose(weights @ scales, 1, rtol=tolerance):
+        raise ValueError("noise mixture must preserve covariance")
+
+
+def _build_gaussian_blur(
+    noiseless: u.Quantity,
+    command_noise: u.Quantity,
+    *,
+    dtype: DTypeLike,
+    weights: ArrayLike = (1.0,),
+    noise_scales: ArrayLike = (1.0,),
+) -> LowOrderDistribution:
+    """Use one Gaussian by default or apply supplied noise mixture coefficients."""
+    weights = np.asarray(weights, dtype=dtype)
+    scales = np.asarray(noise_scales, dtype=dtype)
+    _check_noise_scales(weights, scales)
+    return LowOrderDistribution(
+        weights=weights,
+        covariances=noiseless[:, None] + scales[None, :, None, None] * command_noise,
+        dtype=dtype,
+    )
+
+
+def _build_numerical_blur(
+    noiseless: u.Quantity,
+    command_noise: u.Quantity,
+    control: TipTiltControl,
+    centroid_noise: Callable[[int], Iterable[NDArray]],
+    *,
+    frames: int,
+    dtype: DTypeLike,
+) -> NumericalLowOrderDistribution:
+    """Propagate one angular centroid error history per NGS through the loop.
+
+    Request the retained frames plus the initial settling interval. Use the
+    actual feedback matrix and discard the initial zero-history transient.
+    """
+    controller = control.controller
+    transition = integrator_transition(
+        control.feedback, controller.gain, controller.delay
+    )
+    discard = 512
+    while np.linalg.norm(np.linalg.matrix_power(transition, discard), 2) > 1e-10:
+        discard *= 2
+    driving = np.zeros((frames + discard, 2))
+    for block, error in zip(
+        control.reconstructor_blocks, centroid_noise(len(driving)), strict=True
+    ):
+        driving += error @ block.T
+    displacements = -filter_input(
+        driving.T[:, None], control.feedback, controller.gain, controller.delay
+    )[:, 0, discard:].T
+    return NumericalLowOrderDistribution(
+        noiseless_covariance=noiseless,
+        noise_displacements=displacements * u.mas,
+        noise_covariance=command_noise,
+        dtype=dtype,
+    )

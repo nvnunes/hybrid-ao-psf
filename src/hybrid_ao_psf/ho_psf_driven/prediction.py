@@ -6,12 +6,15 @@ from dataclasses import dataclass, fields, replace
 
 import numpy as np
 from astropy import units as u
-from numpy.typing import DTypeLike
 
 from .._lo_model import _ControlSolution, _LowOrderCovariances
 from .._units import _PhysicalRecord
-from .._validation import validate_psf_dtype
-from ..contracts import LowOrderDistribution, _readonly_array, _readonly_quantity
+from ..contracts import (
+    LowOrderDistribution,
+    NumericalLowOrderDistribution,
+    _readonly_array,
+    _readonly_quantity,
+)
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -206,74 +209,6 @@ class HoPsfDrivenDiagnostics:
                     if field.name != "terms"
                 },
             ),
-        )
-
-
-@dataclass(frozen=True, kw_only=True, eq=False)
-class NumericalLowOrderDistribution(_PhysicalRecord):
-    """Noiseless Gaussian motion plus a sampled angular noise distribution.
-
-    Attributes:
-        noiseless_covariance: Physical float64 (science,2,2) angular-squared
-            covariance of the noiseless motion. The science axis must be nonempty; each
-            matrix must be symmetric and strictly positive definite.
-        noise_displacements: Retained float64 (frames,2) angular noise samples,
-            with at least six finite samples.
-            Science-grid rendering centres and matches them to noise_covariance
-            using the reference covariance-matching/empirical-OTF calculation.
-        noise_covariance: Analytical float64 (2,2) Lyapunov covariance shared
-            across the field, in angular-squared units. It must be symmetric
-            and strictly positive definite.
-        dtype: Completed total-covariance/output precision, float32 or float64.
-
-    Arrays are immutable. This record retains the applied blur independently
-    of the model inputs and science image sampling.
-    """
-
-    noiseless_covariance: u.Quantity
-    noise_displacements: u.Quantity
-    noise_covariance: u.Quantity
-    dtype: DTypeLike = np.float32
-
-    def __post_init__(self):
-        dtype = validate_psf_dtype(self.dtype)
-        for name, unit, ndim in (
-            ("noiseless_covariance", u.mas**2, 3),
-            ("noise_displacements", u.mas, 2),
-            ("noise_covariance", u.mas**2, 2),
-        ):
-            object.__setattr__(
-                self,
-                name,
-                _readonly_quantity(
-                    getattr(self, name), unit, name, ndim=ndim, dtype=np.float64
-                ),
-            )
-        if (
-            self.noiseless_covariance.shape[-2:] != (2, 2)
-            or not len(self.noiseless_covariance)
-            or self.noise_covariance.shape != (2, 2)
-            or self.noise_displacements.shape[1] != 2
-            or len(self.noise_displacements) < 6
-        ):
-            raise ValueError(
-                "Numerical distribution requires (science,2,2), (frames,2) and (2,2) arrays"
-            )
-        for name in ("noiseless_covariance", "noise_covariance"):
-            values = getattr(self, name).value
-            if not np.allclose(values, values.swapaxes(-1, -2), rtol=1e-10, atol=1e-10):
-                raise ValueError(f"{name} must be symmetric")
-            if np.min(np.linalg.eigvalsh(values)) <= 0:
-                raise ValueError(f"{name} must be positive definite")
-        object.__setattr__(self, "dtype", dtype)
-
-    @property
-    def covariance(self) -> u.Quantity:
-        """Return completed (science,2,2) total covariance in output precision."""
-        return u.Quantity(
-            self.noiseless_covariance.value + self.noise_covariance.value,
-            u.mas**2,
-            dtype=self.dtype,
         )
 
 

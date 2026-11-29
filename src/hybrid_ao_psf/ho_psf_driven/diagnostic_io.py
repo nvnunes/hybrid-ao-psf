@@ -11,11 +11,10 @@ from ao_core.models.residual import (
 from astropy import units as u
 
 from .._lo_model import _LowOrderCovariances
-from ..contracts import LowOrderDistribution
+from ..contracts import LowOrderDistribution, NumericalLowOrderDistribution
 from .prediction import (
     HoPsfDrivenDiagnostics,
     HoPsfDrivenPrediction,
-    NumericalLowOrderDistribution,
     _HoControlDiagnostics,
     _HoNgsDiagnostics,
     _HoOpticalDiagnostics,

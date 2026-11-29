@@ -204,14 +204,26 @@ See [Result files](results.md) for the layout and validation contract.
 ## Calculated LO Model
 
 `HoPsfDrivenModel` owns physical pupil preparation, NGS spot response evaluation
-and per-zenith common-HO state. AO Core supplies profile projection, spectral
-primitives, reconstruction, control and residual assembly. This path loads
-NGS image interpolation files and uses no fitted E2E products or MASTSEL.
+and per-zenith common-HO state. It supplies reconstructor inputs, sensing
+statistics and atmospheric tilt and order-resolved coma covariances. It evaluates
+the filtered covariances at the feedback strengths returned by the LO solve.
+The shared LO calculation applies the reconstruction weights and feedback
+projectors, assembles residual covariances and constructs the displacement
+distribution. AO Core supplies projection, spectral integration, reconstruction,
+control and residual covariance primitives. The calculated path uses NGS HO images.
+
+The internal LO calculation builds one- or two-component Gaussian blurs or a
+numerical noise blur. Two Gaussian components use the same noiseless covariance
+and scale only the noise covariance propagated through the closed loop.
+HO PSF-Driven uses these builders for Single Gaussian and Numerical Noise,
+and supplies detector noise samples for the latter. E2E-Calibrated builds its
+Gaussian mixture from fitted coefficients in its own prediction path.
+
 `load_ho_psf_driven_model()` reads model settings independently of observation
 inputs and the science PSF path, following the calibrated model's loading
 boundary. Its model-only configuration leaves the standalone fields absent.
 Standalone loading adds the request and science PSF path using the same
 model-settings decoder; one `HybridConfiguration` covers both workflows.
 Physical calculation and cached state retain float64/complex128; completed
-prediction arrays convert to requested output precision. Existing calibrated/MASTSEL ownership is unchanged.
+prediction arrays convert to requested output precision.
 See [HO PSF-Driven prediction](ho-psf-driven.md).

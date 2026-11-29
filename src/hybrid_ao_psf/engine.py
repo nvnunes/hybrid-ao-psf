@@ -18,7 +18,7 @@ from numpy.typing import DTypeLike
 from scipy.fft import fft2, ifft2
 
 from ._units import quantity_value
-from ._validation import validate_psf_dtype
+from ._validation import _validated_gaussian_covariance, validate_psf_dtype
 from .contracts import (
     CTOT_PSD_TOLERANCE_NM2,
     CovarianceDiagnostics,
@@ -31,6 +31,7 @@ from .contracts import (
     LowOrderDistribution,
     MastselDiagnostics,
     NonPsdPolicy,
+    NumericalLowOrderDistribution,
     PsfMetricPrediction,
     PsfPrediction,
     PsfProvider,
@@ -41,7 +42,6 @@ from .contracts import (
 )
 from .e2e_calibrated.model import E2ECalibratedModel
 from .ho_psf_driven.model import HoPsfDrivenModel
-from .ho_psf_driven.prediction import NumericalLowOrderDistribution
 from .mastsel.model import (
     MastselModel,
     _capture_mastsel,
@@ -477,28 +477,6 @@ def apply_ctot_blur(
         apply_finite_fov_otfs(psfs_array[index : index + 1], otf[None])
 
 
-def _validated_otf_covariance(values: np.ndarray, dtype: np.dtype) -> np.ndarray:
-    """Accept a physically valid pixel covariance with dtype-scale round-off."""
-    covariance = np.asarray(values)
-    if covariance.shape != (2, 2) or covariance.dtype.kind not in "fiu":
-        raise ValueError("covariance_pix2 must be a finite real 2 x 2 matrix.")
-    covariance = covariance.astype(dtype, copy=False)
-    if not np.all(np.isfinite(covariance)):
-        raise ValueError("covariance_pix2 must be a finite real 2 x 2 matrix.")
-    scale = float(np.max(np.abs(covariance)))
-    tolerance = 8 * np.finfo(dtype).eps * scale
-    if not np.allclose(covariance, covariance.T, rtol=0, atol=tolerance):
-        raise ValueError("covariance_pix2 must be symmetric.")
-    covariance = 0.5 * (covariance + covariance.T)
-    eigenvalues = np.linalg.eigvalsh(covariance)
-    if eigenvalues[0] < -tolerance:
-        raise ValueError("covariance_pix2 must be positive semidefinite.")
-    if eigenvalues[0] < 0:
-        eigenvalues, eigenvectors = np.linalg.eigh(covariance)
-        covariance = (eigenvectors * np.maximum(eigenvalues, 0)) @ eigenvectors.T
-    return covariance
-
-
 def _centered_pad(psf: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
     source_y, source_x = psf.shape
     target_y, target_x = shape
@@ -584,7 +562,7 @@ def image_plane_gaussian_otf(
             are invalid.
     """
     dtype = validate_psf_dtype(dtype)
-    covariance = _validated_otf_covariance(covariance_pix2, dtype)
+    covariance = _validated_gaussian_covariance(covariance_pix2, dtype, label="covariance_pix2")
     if len(shape) != 2 or any(int(size) != size or size < 1 for size in shape):
         raise ValueError(f"shape must contain two positive integers; got {shape}.")
     mean = (

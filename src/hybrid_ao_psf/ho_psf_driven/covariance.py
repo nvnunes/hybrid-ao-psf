@@ -2,7 +2,7 @@
 
 Physical pupil coordinates and configured LGS footprints feed the reference
 spectral calculation. Preparation is independent of the NGS asterism; the
-solved LO response enters only when contracting command covariances.
+solved LO feedback strengths enter when evaluating filtered covariances.
 """
 
 from __future__ import annotations
@@ -23,11 +23,12 @@ from ao_core.models.reconstruction import (
     factor_modal_covariance,
     modal_covariance_blocks,
 )
-from ao_core.models.residual import TiltCommandCovariances, wind_aligned_tilt_covariance
+from ao_core.models.residual import wind_aligned_tilt_covariance
 from ao_core.models.sensing import lgs_footprint_phase, modal_lgs_response
 from astropy import units as u
 from scipy.fft import rfft2
 
+from .._lo_model import _FilteredCovariances
 from .optics import _PupilModes
 
 _LGS_MAX_RADIAL_ORDER = 9
@@ -167,7 +168,7 @@ def _prepare_coma_fourier_response(
 
 
 class _ResidualComa:
-    """Prepare the common-HO correction and contract its joint coma statistics."""
+    """Prepare common-HO correction and evaluate order-resolved coma covariances."""
 
     def __init__(
         self,
@@ -284,18 +285,13 @@ class _ResidualComa:
             )
         return tuple(prepared)
 
-    def command_covariances(self, stars, science, control, responses):
-        """Return HO command, science/HO and atmospheric/HO cross covariances."""
-        blocks = control.reconstructor_blocks
-        feedback = control.scalar_feedback
-        sensing = np.zeros((len(stars), 2, 6), dtype=self.dtype)
-        for n in range(3):
-            sensing[:, :, 2 * n : 2 * n + 2] = responses[:, n, None, None] * np.eye(
-                2, dtype=self.dtype
-            )
-        command = np.zeros((2, 2), dtype=self.dtype)
-        science_cross = np.zeros((len(science), 2, 2), dtype=self.dtype)
-        atmospheric_cross = np.zeros((2, 2), dtype=self.dtype)
+    def filtered_covariances(self, stars, science, strengths):
+        """Integrate filtered coma against coma, science tilt and filtered tilt."""
+        tilt_axes = 2 * len(stars) * len(strengths)
+        coma_axes = 6 * len(stars) * len(strengths)
+        science_axes = 2 * len(science)
+        coma_covariance = np.zeros((coma_axes, coma_axes), dtype=self.dtype)
+        cross_covariance = np.zeros((science_axes + tilt_axes, coma_axes), dtype=self.dtype)
 
         def phase(points, height):
             return np.exp(
@@ -319,30 +315,22 @@ class _ResidualComa:
                     scalar_integrator_transfer(
                         z, b, self.controller.gain, self.controller.delay
                     )
-                    for b in feedback.strengths
+                    for b in strengths
                 ]
             )
-            tau = np.einsum("pab,pf->abf", feedback.projectors, scalar)
-            ua = np.einsum(
-                "abf,bf->af",
-                tau,
-                np.einsum("g,gab,gbf->af", control.sensing_gains.value, blocks, t),
+            filtered_tilt = (t[:, None] * scalar[None, :, None]).reshape(
+                tilt_axes, -1
             )
-            uh = np.einsum(
-                "abf,bf->af",
-                tau,
-                np.einsum("gab,gbf->af", blocks, np.einsum("gaj,gjf->gaf", sensing, c)),
+            filtered_coma = (c[:, None] * scalar[None, :, None]).reshape(
+                coma_axes, -1
             )
-            command += np.einsum(
-                "af,bf,f->ab", uh, uh.conj(), layer.weight
-            ).real.astype(self.dtype)
-            science_cross += np.einsum(
-                "saf,bf,f->sab", ts, uh.conj(), layer.weight
-            ).real.astype(self.dtype)
-            atmospheric_cross += np.einsum(
-                "af,bf,f->ab", ua, uh.conj(), layer.weight
-            ).real.astype(self.dtype)
-        return command, science_cross, atmospheric_cross
+            targets = np.vstack((ts.reshape(science_axes, -1), filtered_tilt))
+            coma, cross = modal_covariance_blocks(
+                filtered_coma, targets, layer.weight, real_contraction=True
+            )
+            coma_covariance += coma
+            cross_covariance += cross
+        return coma_covariance, cross_covariance[:science_axes], cross_covariance[science_axes:]
 
 
 class _AtmosphericCovariances:
@@ -375,38 +363,21 @@ class _AtmosphericCovariances:
             transverse_limit=_TILT_TRANSVERSE_LIMIT,
         ).value.astype(self.dtype)
 
-    def command_covariances(self, stars, science, control, responses):
-        """Assemble physical command terms using the solved actual LO response."""
-        strengths, projectors = (
-            control.scalar_feedback.strengths,
-            control.scalar_feedback.projectors,
-        )
+    def filtered_covariances(self, stars, science, strengths):
+        """Return tilt and coma covariance blocks at the solved feedback strengths."""
         points = np.vstack([science, stars])
         joint = self.joint_tilt(points, strengths)
-        ids = np.arange(len(points) * 6).reshape(len(points), 3, 2)
-        command = np.zeros((2, len(joint)), dtype=self.dtype)
-        for g in range(len(stars)):
-            for p in range(2):
-                command[:, ids[len(science) + g, p + 1]] += (
-                    control.sensing_gains.value[g]
-                    * projectors[p]
-                    @ control.reconstructor_blocks[g]
-                )
-        cu = command @ joint @ command.T
-        cross = (joint[ids[: len(science), 0].ravel()] @ command.T).reshape(
-            len(science), 2, 2
+        ids = np.arange(len(joint)).reshape(len(points), 1 + len(strengths), 2)
+        science_ids = ids[: len(science), 0]
+        filtered_ids = ids[len(science) :, 1:].ravel()
+        coma, science_coma, tilt_coma = self.coma.filtered_covariances(
+            stars, science, strengths
         )
-        ctt = np.stack(
-            [joint[np.ix_(ids[j, 0], ids[j, 0])] for j in range(len(science))]
-        )
-        ho, science_ho, atmospheric_ho = self.coma.command_covariances(
-            stars, science, control, responses
-        )
-        return TiltCommandCovariances(
-            science_tilt=ctt * u.mas**2,
-            atmospheric_command=cu * u.mas**2,
-            science_atmospheric_command=cross * u.mas**2,
-            ho_command=ho * u.mas**2,
-            atmospheric_ho_command=atmospheric_ho * u.mas**2,
-            science_ho_command=science_ho * u.mas**2,
+        return _FilteredCovariances(
+            science_tilt=joint[science_ids[:, :, None], science_ids[:, None, :]],
+            filtered_tilt=joint[np.ix_(filtered_ids, filtered_ids)],
+            science_filtered_tilt=joint[np.ix_(science_ids.ravel(), filtered_ids)],
+            filtered_coma=coma,
+            filtered_tilt_coma=tilt_coma,
+            science_filtered_coma=science_coma,
         )

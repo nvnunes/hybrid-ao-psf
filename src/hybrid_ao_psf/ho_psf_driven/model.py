@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from copy import copy
 from dataclasses import dataclass, fields, replace
+from functools import partial
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING
@@ -20,16 +21,18 @@ import h5py
 import numpy as np
 from ao_core.models.atmosphere import project_atmosphere
 from ao_core.models.control import FixedGainIntegrator, TipTiltControl
-from ao_core.models.reconstruction import solve_lo_reconstructor
-from ao_core.models.residual import assemble_tilt_residual_covariances
 from ao_core.photometry import WFSPhotometryConfig, magnitudes_to_photons_per_frame
 from astropy import units as u
 from numpy.typing import DTypeLike
 
 from .._base_model import BaseModel
 from .._lo_model import (
-    _check_prediction_covariances,
+    _assemble_prediction_covariances,
+    _build_gaussian_blur,
+    _build_numerical_blur,
     _LowOrderCovariances,
+    _ReconstructorCovariances,
+    _solve_control,
 )
 from .._units import _angle, _quantity
 from .._validation import validate_psf_dtype
@@ -37,7 +40,6 @@ from ..config import HybridConfiguration, _load_ho_model_configuration
 from ..contracts import (
     DiagnosticsLevel,
     HybridRequest,
-    LowOrderDistribution,
     LowOrderModel,
     PsfPrediction,
     PsfProvider,
@@ -52,12 +54,11 @@ from .covariance import (
     _prepare_coma_fourier_response,
     _tilt_pupil_response,
 )
-from .noise import _sample_noise_displacements
+from .noise import _noise_frames, _sample_centroid_noise
 from .optics import _prepare_optical_calibration, _prepare_pupil_modes
 from .prediction import (
     HoPsfDrivenDiagnostics,
     HoPsfDrivenPrediction,
-    NumericalLowOrderDistribution,
     _HoControlDiagnostics,
     _HoNgsDiagnostics,
     _HoOpticalDiagnostics,
@@ -631,24 +632,14 @@ class HoPsfDrivenModel(BaseModel):
             energies,
         )
 
-    def _solve_control(self, state, positions, ngs):
+    def _reconstructor_covariances(self, state, positions, prior):
         if len(positions) == 1:
-            return TipTiltControl(
-                reconstructor=np.eye(2, dtype=np.float64) * u.one,
-                sensing_gains=ngs.gains * u.one,
-                controller=self._controller,
-            )
+            return None
         design = state.joint_tilt(np.vstack([[0.0, 0.0], positions]), [])
-        reconstructor = solve_lo_reconstructor(
-            design[2:, 2:] * u.mas**2,
-            design[:2, 2:] * u.mas**2,
-            ngs.prior * u.mas**2,
-            dtype=np.float64,
-        )
-        return TipTiltControl(
-            reconstructor=reconstructor,
-            sensing_gains=ngs.gains * u.one,
-            controller=self._controller,
+        return _ReconstructorCovariances(
+            ngs_covariance=design[2:, 2:] * u.mas**2,
+            centre_ngs_covariance=design[:2, 2:] * u.mas**2,
+            noise_prior=prior * u.mas**2,
         )
 
     def predict(
@@ -717,22 +708,22 @@ class HoPsfDrivenModel(BaseModel):
             debug=level is DiagnosticsLevel.DEBUG,
         )
         if self.configuration.noise_model == "gaussian":
-            distribution = LowOrderDistribution(
-                weights=np.ones(1, dtype=self.dtype),
-                covariances=(solution.noiseless + solution.command_noise)[:, None],
+            distribution = _build_gaussian_blur(
+                solution.noiseless, solution.command_noise,
                 dtype=self.dtype,
             )
         else:
-            displacements = _sample_noise_displacements(
-                solution.sensors,
+            distribution = _build_numerical_blur(
+                solution.noiseless,
+                solution.command_noise,
                 solution.control,
-                self._optical,
-                self.configuration.low_order_detector,
-            )
-            distribution = NumericalLowOrderDistribution(
-                noiseless_covariance=solution.noiseless,
-                noise_displacements=displacements * u.mas,
-                noise_covariance=solution.command_noise,
+                partial(
+                    _sample_centroid_noise,
+                    solution.sensors,
+                    self._optical,
+                    self.configuration.low_order_detector,
+                ),
+                frames=_noise_frames(len(solution.sensors)),
                 dtype=self.dtype,
             )
         return HoPsfDrivenPrediction(
@@ -762,18 +753,21 @@ class HoPsfDrivenModel(BaseModel):
     def _solve_low_order(self, images, positions, photons, science, zenith, prior, *, debug):
         ngs = self._measure_ngs(images, positions, photons, prior, debug)
         state = self._at_zenith(zenith)
-        control = self._solve_control(state, positions.value, ngs)
-        terms = state.command_covariances(
-            positions.value, science.value, control, ngs.responses
+        control = _solve_control(
+            reconstruction_covariances=self._reconstructor_covariances(
+                state, positions.value, ngs.prior
+            ),
+            sensing_gains=ngs.gains * u.one,
+            controller=self._controller,
+            dtype=np.float64,
         )
-        residual = assemble_tilt_residual_covariances(
-            terms,
-            command_noise=control.command_noise_covariance(ngs.variances * u.mas**2),
+        covariance = state.filtered_covariances(
+            positions.value, science.value, control.scalar_feedback.strengths
         )
-        _check_prediction_covariances(terms, residual)
+        terms, residual = _assemble_prediction_covariances(
+            covariance, control, ngs.responses, ngs.variances * u.mas**2
+        )
         noiseless = residual.noiseless
-        if np.linalg.eigvalsh(noiseless.value).min() <= 0:
-            raise ValueError("Nonpositive noiseless covariance")
         solution = _LowOrderSolution(noiseless, residual.command_noise, control, ngs.states)
         diagnostics = self._build_diagnostics(ngs, control, terms, residual) if debug else None
         return solution, diagnostics
