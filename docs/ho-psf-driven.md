@@ -1,10 +1,10 @@
 # Analytical Low-Order Prediction
 
-The analytical provider calculates atmospheric and residual-coma covariances from
-physical AO configuration and measures WFS responses from supplied NGS HO
-PSFs. The common-HO calculation uses ideal LGS modal sensing through radial
-order 9 and a field-optimized minimum-variance correction; residual coma retains
-orders 3, 5 and 7.
+The analytical provider resolves the physical AO configuration and NGS HO
+PSFs. AO Core calculates the tilt and residual-coma covariances and the WFS
+responses. The common HO calculation uses ideal LGS modal sensing through
+radial order 9 and a field-optimized minimum-variance correction. Residual
+coma retains orders 3, 5 and 7.
 
 ## Construction And Reuse
 
@@ -87,12 +87,12 @@ model or changing their physical conventions.
 
 `predict()` receives angular Cartesian `ngs_positions` and `science_positions`,
 one of `ngs_magnitude` or `ngs_photons_per_frame`, and a scalar `zenith_angle`.
-The provider measures sensing gains, measurement-noise variances and per-order
-coma responses. The [closed-loop model](architecture.md#shared-low-order-prediction)
-solves the reconstructor and feedback. The provider evaluates the tilt and
-order-resolved coma covariances at the resulting scalar feedback strengths.
-The model weights those covariances, assembles the residual image motion
-and builds the selected displacement distribution.
+The provider calls AO Core for sensing gains, measurement-noise variances
+and per-order coma responses. The closed-loop model calls AO Core to solve
+the reconstructor and feedback. The provider then evaluates the AO Core tilt
+and residual-coma models at the solved feedback strengths. AO Core uses
+the returned blocks to calculate the residual image motion and the
+selected displacement distribution. [Closed-loop model](architecture.md#shared-low-order-prediction)
 
 The reconstructor design prior is separate from actual WFS noise. Its default
 uses a centred Gaussian spot prescription with the supplied spot FWHM, EE and

@@ -17,6 +17,7 @@ from ao_core.models.config import (
     SourceConfig,
     TelescopeConfig,
 )
+from ao_core.models.lo._optics import prepare_pupil_modes
 from astropy import units as u
 
 from hybrid_ao_psf import (
@@ -35,7 +36,6 @@ from hybrid_ao_psf import (
 )
 from hybrid_ao_psf.closed_loop.analytical import AnalyticalInputs
 from hybrid_ao_psf.ho_psf_driven._preparation_cache import _PreparationCache
-from hybrid_ao_psf.ho_psf_driven.optics import _prepare_pupil_modes
 
 
 def analytical_model(configuration, *, dtype=None, science_psfs=None, cache_dir=None):
@@ -56,7 +56,7 @@ def load_analytical_model(path, *, dtype=None):
 def physical_model(tmp_path, monkeypatch):
     # Resolve the same physical integrals on a smaller numerical grid. No native
     # modes, telemetry, model coefficients or software enter this fixture.
-    from hybrid_ao_psf.ho_psf_driven import covariance
+    from ao_core.models.lo import _covariance as covariance
 
     monkeypatch.setattr(covariance, "_COMA_GRID_SIDE", 128)
     monkeypatch.setattr(covariance, "_COMA_GRID_WIDTH", 32.0)
@@ -219,7 +219,7 @@ def test_prediction_is_physical_and_self_contained(
         np.testing.assert_array_equal(diagnostic.control.reconstructor, np.eye(2))
     assert model.inputs._zenith_states.get(20.0) is None
     photons = model.inputs._photons_per_frame(request.ngs_magnitude)
-    assert all(model.inputs._sensing._tables.get(count) is None for count in photons)
+    assert all(model.inputs._centroid_tables.get(count) is None for count in photons)
     path = tmp_path / "result.h5"
     save_result(path, result)
     config.ngs_psf_file.unlink()
@@ -236,7 +236,7 @@ def test_prediction_is_physical_and_self_contained(
 def test_physical_calculation_and_cached_state_retain_reference_precision(
     physical_model, monkeypatch
 ):
-    from hybrid_ao_psf.ho_psf_driven import covariance
+    from ao_core.models.lo import _covariance as covariance
 
     config, _ = physical_model
     solve = covariance.factor_modal_covariance
@@ -266,7 +266,7 @@ def test_physical_calculation_and_cached_state_retain_reference_precision(
 )
 def test_unsupported_pupils_are_rejected(amplitude, match):
     with pytest.raises(ValueError, match=match):
-        _prepare_pupil_modes(
+        prepare_pupil_modes(
             Pupil(amplitude=amplitude, pitch=(8 / 24) * u.m), 8 * u.m, 500 * u.nm
         )
 
@@ -309,7 +309,7 @@ def test_zenith_states_share_fixed_coma_fourier_response(physical_model):
     assert za20.coma.coma is za30.coma.coma
     assert za20.coma.layers[1].frequency is za30.coma.layers[1].frequency
     assert za20.coma.layers[1].height != za30.coma.layers[1].height
-    assert za20.atmosphere.fried_parameter != za30.atmosphere.fried_parameter
+    assert za20.tilt.atmosphere.fried_parameter != za30.tilt.atmosphere.fried_parameter
     assert model.inputs._at_zenith(20 * u.deg) is za20
 
 
@@ -332,13 +332,13 @@ def test_prediction_reuses_prepared_zenith_and_centroid_tables(
     assert model.inputs._zenith_states.get(20.0) is None
     prepared = _prepare_requests(model, request)[0]
     assert model.inputs._zenith_states.get(20.0) is not None
-    assert all(model.inputs._sensing._tables.get(count) is not None for count in photons)
+    assert all(model.inputs._centroid_tables.get(count) is not None for count in photons)
 
     def unexpected_build(key):
         pytest.fail(f"Prediction rebuilt the prepared entry for {key}.")
 
     monkeypatch.setattr(AnalyticalInputs, "_build_zenith_state", lambda _, key: unexpected_build(key))
-    monkeypatch.setattr(model.inputs._sensing, "_build_centroid_table", unexpected_build)
+    monkeypatch.setattr(model.inputs._sensing, "prepare_centroid_table", unexpected_build)
     actual = simulate(prepared, lo_model=model, diagnostics="debug")
 
     np.testing.assert_array_equal(actual.psfs, expected.psfs)
@@ -353,7 +353,7 @@ def test_prediction_reuses_prepared_zenith_and_centroid_tables(
 def test_disk_cache_reuses_preparation_and_solution_across_noise_modes(
     physical_model, tmp_path, monkeypatch
 ):
-    from hybrid_ao_psf.ho_psf_driven.covariance import _ResidualComa
+    from ao_core.models.lo import ResidualComaCovarianceModel
 
     config, provider = physical_model
     request = config.request
@@ -371,7 +371,7 @@ def test_disk_cache_reuses_preparation_and_solution_across_noise_modes(
     def unexpected_calculation(*args, **kwargs):
         pytest.fail("The calculation should have been loaded from the cache.")
 
-    monkeypatch.setattr(_ResidualComa, "_prepare_layers", unexpected_calculation)
+    monkeypatch.setattr(ResidualComaCovarianceModel, "_prepare_layers", unexpected_calculation)
     monkeypatch.setattr(AnalyticalInputs, "_measure_ngs", unexpected_calculation)
     model = analytical_model(numerical, science_psfs=provider, cache_dir=cache)
     prepared = _prepare_requests(model, request, request)
@@ -427,16 +427,19 @@ def test_preparation_skips_a_centroid_table_larger_than_its_cache(physical_model
     def unexpected_build(count):
         pytest.fail(f"Preparation tried to build an oversized table for {count} photons.")
 
-    monkeypatch.setattr(model.inputs._sensing, "_build_centroid_table", unexpected_build)
-    model.inputs._sensing.prepare_centroid_tables([photons, photons])
-    assert model.inputs._sensing._tables.get(photons) is None
+    monkeypatch.setattr(model.inputs._sensing, "prepare_centroid_table", unexpected_build)
+    model.inputs._centroid_tables.prepare(
+        [photons, photons], model.inputs._sensing.prepare_centroid_table,
+        size=model.inputs._sensing.centroid_table_bytes,
+    )
+    assert model.inputs._centroid_tables.get(photons) is None
 
 
 def test_centroid_table_budget_matches_retained_arrays(physical_model):
     config, _ = physical_model
     sensing = analytical_model(config).inputs._sensing
     photons = 300.0
-    table = sensing._build_centroid_table(photons)
+    table = sensing.prepare_centroid_table(photons)
     buffers = {}
     for array in (
         table.conversion, table.coordinates, table.times, table.weights,
@@ -445,7 +448,7 @@ def test_centroid_table_budget_matches_retained_arrays(physical_model):
         while isinstance(array.base, np.ndarray):
             array = array.base
         buffers[id(array)] = array.nbytes
-    assert sensing._centroid_table_bytes(photons) == sum(buffers.values())
+    assert sensing.centroid_table_bytes(photons) == sum(buffers.values())
 
 
 def test_actuation_gain_changes_controller_once_and_leaves_optical_sensing_unchanged(
@@ -735,7 +738,7 @@ def test_standalone_uses_psf_libraries_for_both_image_sources(physical_ini, tmp_
 def test_asymmetric_lgs_directions_and_offsets_reach_physical_geometry_unchanged(
     physical_model, monkeypatch
 ):
-    from hybrid_ao_psf.ho_psf_driven import covariance
+    from ao_core.models.lo import _covariance as covariance
 
     config, _ = physical_model
     original = covariance.lgs_footprint_phase
@@ -750,7 +753,7 @@ def test_asymmetric_lgs_directions_and_offsets_reach_physical_geometry_unchanged
     state = model.inputs._at_zenith(20 * u.deg)
     airmass = 1 / np.cos((20 * u.deg).to_value(u.rad))
     for (height, directions, cone, offsets), expected_height in zip(
-        calls, state.atmosphere.layer_heights.value, strict=True
+        calls, state.tilt.atmosphere.layer_heights.value, strict=True
     ):
         np.testing.assert_array_equal(
             directions, config.high_order_sources.directions.to_value(u.rad)

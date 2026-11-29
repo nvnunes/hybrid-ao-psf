@@ -52,38 +52,3 @@ def snap_coordinate_range(value, axis, *, dtype, label):
     # Sample-point roundoff scales locally, including axes spanning orders of magnitude.
     tolerance = epsilon * np.maximum(1.0, np.abs(axis[nearest]))
     return np.where(np.abs(result - axis[nearest]) <= tolerance, axis[nearest], result)
-
-
-def _gaussian_covariance_tolerance(values: np.ndarray):
-    """Return the dtype-scale roundoff per two-axis covariance matrix."""
-    return 8 * np.finfo(values.dtype).eps * np.max(np.abs(values), axis=(-2, -1))
-
-
-def _validated_gaussian_covariance(
-    values: np.ndarray, dtype: np.dtype, *, label: str
-) -> np.ndarray:
-    """Return a symmetric Gaussian covariance, clipping only dtype-scale roundoff."""
-    covariance = np.asarray(values)
-    if covariance.shape != (2, 2) or covariance.dtype.kind not in "fiu":
-        raise ValueError(f"{label} must be a finite real 2 x 2 matrix.")
-    covariance = covariance.astype(dtype, copy=False)
-    if not np.all(np.isfinite(covariance)):
-        raise ValueError(f"{label} must be a finite real 2 x 2 matrix.")
-    tolerance = _gaussian_covariance_tolerance(covariance)
-    if not np.allclose(covariance, covariance.T, rtol=0, atol=tolerance):
-        raise ValueError(f"{label} must be symmetric.")
-    covariance = 0.5 * (covariance + covariance.T)
-    eigenvalues = np.linalg.eigvalsh(covariance)
-    if eigenvalues[0] < -tolerance:
-        raise ValueError(f"{label} must be positive semidefinite.")
-    if eigenvalues[0] < 0:
-        eigenvalues, eigenvectors = np.linalg.eigh(covariance)
-        covariance = (eigenvectors * np.maximum(eigenvalues, 0)) @ eigenvectors.T
-    return covariance
-
-
-def _require_full_rank_noise_covariance(covariance: np.ndarray, *, label: str) -> None:
-    """Reject rank loss within the roundoff of a two-axis noise covariance."""
-    smallest, largest = np.linalg.eigvalsh(covariance)
-    if not smallest > 2 * np.finfo(covariance.dtype).eps * largest:
-        raise ValueError(f"{label} must be positive definite")

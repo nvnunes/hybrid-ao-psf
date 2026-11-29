@@ -12,11 +12,21 @@ import h5py
 import numpy as np
 from ao_core.models.atmosphere import project_atmosphere
 from ao_core.models.control import FixedGainIntegrator, TipTiltControl
+from ao_core.models.lo import (
+    AtmosphericTiltCovarianceModel,
+    GaussianBlurModel,
+    LoBlurModel,
+    NgsSensingModel,
+    NumericalBlurModel,
+    ResidualComaCovarianceModel,
+    prepare_pupil_modes,
+)
+from ao_core.models.sensing import DirectCentroid
 from ao_core.photometry import WFSPhotometryConfig, magnitudes_to_photons_per_frame
 from astropy import units as u
 from numpy.typing import DTypeLike
 
-from .._lo_model import _LowOrderCovariances, _ReconstructorCovariances
+from .._lo_model import _LowOrderCovariances
 from .._units import _angle, _quantity
 from .._validation import validate_psf_dtype
 from ..config import HybridConfiguration
@@ -27,14 +37,7 @@ from ..contracts import (
 )
 from ..ho_psf_driven._disk_cache import _cache_key, _read_cache, _write_cache
 from ..ho_psf_driven._preparation_cache import _PreparationCache
-from ..ho_psf_driven.covariance import (
-    _AtmosphericCovariances,
-    _ComaLayer,
-    _prepare_coma_fourier_response,
-    _tilt_pupil_response,
-)
 from ..ho_psf_driven.noise import _noise_frames, _sample_centroid_noise
-from ..ho_psf_driven.optics import _prepare_optical_calibration, _prepare_pupil_modes
 from ..ho_psf_driven.prediction import (
     HoPsfDrivenDiagnostics,
     HoPsfDrivenPrediction,
@@ -42,17 +45,42 @@ from ..ho_psf_driven.prediction import (
     _HoNgsDiagnostics,
     _HoOpticalDiagnostics,
 )
-from ..ho_psf_driven.sensing import (
-    _calculate_noise_prior,
-    _SensingCalculator,
-    _SensorState,
-    _spot_metrics,
-)
 from ..interpolation import load_psf_interpolator
 from ..psf_library import PsfLibrary
-from .model import _AsterismInputs, _CachedAsterism, _GaussianBlur, _NumericalBlur
+from .model import _AsterismInputs, _CachedAsterism
 
 _ZENITH_CACHE_CAPACITY = 4
+_CENTROID_CACHE_CAPACITY = 64 * 2**20
+_SENSOR_CACHE_FIELDS = (
+    "photons", "gain", "variance", "coma_response", "fractions", "means", "coordinates",
+)
+
+
+@dataclass(frozen=True)
+class _ZenithState:
+    """Analytical inputs prepared for one zenith angle."""
+
+    tilt: AtmosphericTiltCovarianceModel
+    coma: ResidualComaCovarianceModel
+
+    def filtered_covariances(self, stars, science, strengths):
+        """Return tilt and coma covariance blocks at the solved feedback strengths."""
+        points = np.vstack([science, stars])
+        joint = self.tilt.joint_tilt(points, strengths)
+        ids = np.arange(len(joint)).reshape(len(points), 1 + len(strengths), 2)
+        science_ids = ids[: len(science), 0]
+        filtered_ids = ids[len(science) :, 1:].ravel()
+        coma, science_coma, tilt_coma = self.coma.filtered_covariances(
+            stars, science, strengths
+        )
+        return LoBlurModel.CovarianceBlocks(
+            science_tilt=joint[science_ids[:, :, None], science_ids[:, None, :]],
+            filtered_tilt=joint[np.ix_(filtered_ids, filtered_ids)],
+            science_filtered_tilt=joint[np.ix_(science_ids.ravel(), filtered_ids)],
+            filtered_coma=coma,
+            filtered_tilt_coma=tilt_coma,
+            science_filtered_coma=science_coma,
+        )
 
 
 @dataclass(frozen=True)
@@ -62,7 +90,7 @@ class _MeasuredNgs:
     images: PsfPrediction
     pixels: np.ndarray
     photons: np.ndarray
-    states: tuple
+    states: tuple[NgsSensingModel.Measurement, ...]
     gains: np.ndarray
     variances: np.ndarray
     responses: np.ndarray
@@ -79,12 +107,12 @@ class _LowOrderSolution:
     noiseless: u.Quantity
     command_noise: u.Quantity
     control: TipTiltControl
-    sensors: tuple[_SensorState, ...]
+    sensors: tuple[NgsSensingModel.Measurement, ...]
 
     def save(self, path):
         sensor_arrays = {
-            field.name: np.stack([getattr(sensor, field.name) for sensor in self.sensors])
-            for field in fields(_SensorState)
+            name: np.stack([getattr(sensor, name) for sensor in self.sensors])
+            for name in _SENSOR_CACHE_FIELDS
         }
         _write_cache(
             path,
@@ -97,9 +125,10 @@ class _LowOrderSolution:
 
     @classmethod
     def restore(cls, arrays, controller):
+        sensor_rows = zip(*(arrays[name] for name in _SENSOR_CACHE_FIELDS), strict=True)
         sensors = tuple(
-            _SensorState(*values)
-            for values in zip(*(arrays[field.name] for field in fields(_SensorState)), strict=True)
+            NgsSensingModel.Measurement(**dict(zip(_SENSOR_CACHE_FIELDS, values, strict=True)))
+            for values in sensor_rows
         )
         return cls(
             noiseless=arrays["noiseless"] * u.mas**2,
@@ -286,14 +315,8 @@ class AnalyticalInputs:
             )
         object.__setattr__(self, "_cache_dir", cache_dir)
         phase_wavelength = configuration.atmosphere.reference_wavelength
-        pupil = _prepare_pupil_modes(
+        pupil = prepare_pupil_modes(
             configuration.pupil, configuration.telescope.diameter, phase_wavelength
-        )
-        optical = _prepare_optical_calibration(
-            pupil,
-            configuration.low_order_sources.wavelengths[0],
-            configuration.low_order_detector.pixel_scale,
-            int(configuration.low_order_detector.field_of_view.value),
         )
         loop = configuration.low_order_loop
         controller = FixedGainIntegrator(
@@ -309,7 +332,6 @@ class AnalyticalInputs:
             zeropoint=configuration.ngs_magnitude_zeropoint.copy(),
         )
         object.__setattr__(self, "_pupil", pupil)
-        object.__setattr__(self, "_optical", optical)
         object.__setattr__(self, "_controller", controller)
         object.__setattr__(self, "_photometry", photometry)
         ngs_path = configuration.ngs_psf_file
@@ -322,19 +344,25 @@ class AnalyticalInputs:
         object.__setattr__(
             self,
             "_sensing",
-            _SensingCalculator(
-                optical,
+            NgsSensingModel(
+                pupil,
+                configuration.low_order_sources.wavelengths[0],
                 configuration.low_order_detector,
                 configuration.one_ngs_displacements,
                 configuration.multi_ngs_displacements,
             ),
         )
-        object.__setattr__(self, "_tilt_response", _tilt_pupil_response(pupil))
         object.__setattr__(
-            self, "_coma_fourier", _prepare_coma_fourier_response(pupil, configuration)
+            self, "_centroid_tables", _PreparationCache[DirectCentroid](_CENTROID_CACHE_CAPACITY)
         )
         object.__setattr__(
-            self, "_zenith_states", _PreparationCache[_AtmosphericCovariances](_ZENITH_CACHE_CAPACITY)
+            self, "_tilt_response", AtmosphericTiltCovarianceModel.prepare_response(pupil)
+        )
+        object.__setattr__(
+            self, "_coma_fourier", ResidualComaCovarianceModel.prepare_response(pupil, configuration)
+        )
+        object.__setattr__(
+            self, "_zenith_states", _PreparationCache[_ZenithState](_ZENITH_CACHE_CAPACITY)
         )
 
     @property
@@ -370,9 +398,11 @@ class AnalyticalInputs:
                 request.ngs_magnitude, request.ngs_photons_per_frame
             )
         )
-        self._sensing.prepare_centroid_tables(photons)
+        self._centroid_tables.prepare(
+            photons, self._sensing.prepare_centroid_table, size=self._sensing.centroid_table_bytes,
+        )
 
-    def _at_zenith(self, zenith_angle: u.Quantity) -> _AtmosphericCovariances:
+    def _at_zenith(self, zenith_angle: u.Quantity) -> _ZenithState:
         """Use prepared zenith state or calculate it for this prediction."""
         key = float(zenith_angle.to_value(u.deg))
         state = self._zenith_states.get(key)
@@ -381,49 +411,38 @@ class AnalyticalInputs:
     def _zenith_key(self, degrees):
         return _cache_key(self._zenith_configuration_key, degrees)
 
-    def _build_zenith_state(self, degrees: float) -> _AtmosphericCovariances:
+    def _build_zenith_state(self, degrees: float) -> _ZenithState:
         nominal = self.configuration.atmosphere
         cache_path = None
-        layers = None
+        arrays = None
         if self._cache_dir is not None:
             cache_path = self._cache_dir / f"zenith-{self._zenith_key(degrees)}.npz"
             arrays = _read_cache(cache_path)
-            if arrays is not None:
-                atmosphere = replace(
-                    nominal,
-                    fried_parameter=arrays["fried_parameter"] * u.m,
-                    layer_heights=arrays["layer_heights"] * u.m,
-                )
-                layers = tuple(
-                    _ComaLayer(float(height), frequency, weight, correction)
-                    for height, (frequency, _), weight, correction in zip(
-                        arrays["layer_heights"], self._coma_fourier.wind_response,
-                        arrays["weights"], arrays["corrections"], strict=True,
-                    )
-                )
-        if layers is None:
+        if arrays is None:
             atmosphere, airmass = project_atmosphere(nominal, degrees * u.deg)
+            prepared = {}
         else:
+            atmosphere = replace(
+                nominal,
+                fried_parameter=arrays["fried_parameter"] * u.m,
+                layer_heights=arrays["layer_heights"] * u.m,
+            )
             airmass = None
-        state = _AtmosphericCovariances(
-            self._pupil,
-            atmosphere,
-            self.configuration,
-            airmass,
-            self._controller,
-            self._tilt_response,
-            self._coma_fourier,
-            prepared_layers=layers,
+            prepared = {"weights": arrays["weights"], "corrections": arrays["corrections"]}
+        tilt = AtmosphericTiltCovarianceModel(atmosphere, self._controller, self._tilt_response)
+        coma = ResidualComaCovarianceModel(
+            self._pupil, atmosphere, self.configuration, airmass,
+            self._controller, self._coma_fourier, **prepared,
         )
-        if cache_path is not None and layers is None:
+        if cache_path is not None and arrays is None:
             _write_cache(
                 cache_path,
                 fried_parameter=atmosphere.fried_parameter.to_value(u.m),
                 layer_heights=atmosphere.layer_heights.to_value(u.m),
-                weights=np.stack([layer.weight for layer in state.coma.layers]),
-                corrections=np.stack([layer.correction for layer in state.coma.layers]),
+                weights=np.stack([layer.weight for layer in coma.layers]),
+                corrections=np.stack([layer.correction for layer in coma.layers]),
             )
-        return state
+        return _ZenithState(tilt=tilt, coma=coma)
 
     def _photons_per_frame(self, magnitudes: u.Quantity) -> np.ndarray:
         """Convert magnitudes to the exact photon counts used by the detector."""
@@ -498,10 +517,13 @@ class AnalyticalInputs:
     def _measure_ngs(self, images, positions, photons, prior, debug):
         cube = images.psfs
         pixels = np.broadcast_to(images.pixel_scale.to_value(u.mas), (len(cube),))
-        states = self._sensing.measure(cube, pixels, photons)
+        states = self._sensing.measure(
+            cube, pixels, photons,
+            centroid_tables=[self._centroid_tables.get(count) for count in photons],
+        )
         widths = energies = None
         if debug or (prior is None and len(positions) > 1):
-            widths, energies = _spot_metrics(cube, pixels)
+            widths, energies = self._sensing.spot_metrics(cube, pixels)
         prior_multiplier = 1.0
         if prior is None:
             prior_multiplier = (
@@ -510,13 +532,7 @@ class AnalyticalInputs:
             prior = (
                 np.zeros((2, 2))
                 if len(positions) == 1
-                else _calculate_noise_prior(
-                    photons,
-                    widths,
-                    energies,
-                    self._optical,
-                    self.configuration.low_order_detector,
-                )
+                else self._sensing.reconstructor_noise_prior(photons, widths, energies)
             )
             prior = prior * prior_multiplier
         gains = np.array([state.gain for state in states], dtype=np.float64)
@@ -539,8 +555,8 @@ class AnalyticalInputs:
     def _reconstructor_covariances(self, state, positions, prior):
         if len(positions) == 1:
             return None
-        design = state.joint_tilt(np.vstack([[0.0, 0.0], positions]), [])
-        return _ReconstructorCovariances(
+        design = state.tilt.joint_tilt(np.vstack([[0.0, 0.0], positions]), [])
+        return LoBlurModel.ReconstructorCovariances(
             ngs_covariance=design[2:, 2:] * u.mas**2,
             centre_ngs_covariance=design[:2, 2:] * u.mas**2,
             noise_prior=prior * u.mas**2,
@@ -607,7 +623,7 @@ class AnalyticalInputs:
                     control=solution.control,
                     noiseless=solution.noiseless,
                     command_noise=solution.command_noise,
-                    blur=self._blur_inputs(solution.sensors),
+                    blur_model=self._blur_model(solution.sensors),
                 )
 
         ngs = self._measure_ngs(images, positions, photons, prior, debug)
@@ -620,10 +636,10 @@ class AnalyticalInputs:
             sensing_variances=ngs.variances * u.mas**2,
             coma_responses=ngs.responses,
             controller=self._controller,
-            filtered_covariances=partial(
+            covariance_blocks=partial(
                 state.filtered_covariances, positions.value, science.value
             ),
-            blur=self._blur_inputs(ngs.states),
+            blur_model=self._blur_model(ngs.states),
             diagnostics=partial(self._build_diagnostics, ngs) if debug else None,
             save_solution=(
                 partial(self._save_solution, cache_path, ngs.states)
@@ -631,15 +647,15 @@ class AnalyticalInputs:
             ),
         )
 
-    def _blur_inputs(self, sensors: tuple[_SensorState, ...]) -> _GaussianBlur | _NumericalBlur:
+    def _blur_model(self, sensors: tuple[NgsSensingModel.Measurement, ...]) -> LoBlurModel:
         if self.configuration.noise_model == "gaussian":
-            return _GaussianBlur()
-        return _NumericalBlur(
+            return GaussianBlurModel(dtype=self.dtype)
+        return NumericalBlurModel(
+            dtype=self.dtype,
             sample_noise=partial(
                 _sample_centroid_noise,
                 sensors,
-                self._optical,
-                self.configuration.low_order_detector,
+                self._sensing,
             ),
             frames=_noise_frames(len(sensors)),
         )
@@ -654,7 +670,7 @@ class AnalyticalInputs:
 
         return HoPsfDrivenDiagnostics(
             optical=_HoOpticalDiagnostics(
-                centroid_scale=q(self._optical.centroid_scale, u.mas / u.pix),
+                centroid_scale=q(self._sensing.centroid_scale, u.mas / u.pix),
                 reconstructor_noise_variance_multiplier=ngs.prior_multiplier,
             ),
             ngs=_HoNgsDiagnostics(

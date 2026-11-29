@@ -23,12 +23,14 @@ For MASTSEL, one call:
 7. constructs the science result and any requested diagnostics from the
    calculated covariance.
 
-`ClosedLoopModel.predict()` solves the LO loop and returns its residual
-displacement distribution at the requested science positions. The
+`ClosedLoopModel.predict()` uses AO Core for the control solve and
+displacement distribution at the requested science positions. Hybrid
+evaluates the covariance blocks between the two calculations. The
 [precomputed path](e2e-model.md) uses the fitted Gaussian mixture. The
 [analytical path](ho-psf-driven.md) uses Single Gaussian or combines noiseless
-Gaussian motion with covariance-matched Numerical Noise samples. The engine
-renders the distribution at the science pixel scale. Its covariance supplies
+Gaussian motion with covariance-matched Numerical Noise samples.
+AO Core's `FullPsfModel` renders the distribution at the science pixel scale.
+Its covariance supplies
 Ctot and jitter.
 
 All paths use the provider-owned pixel scale, physical x/y axes and the same

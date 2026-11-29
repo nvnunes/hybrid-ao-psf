@@ -6,13 +6,12 @@ from dataclasses import dataclass, fields, replace
 
 import numpy as np
 from ao_core.models.control import tip_tilt_feedback
+from ao_core.models.lo import DualGaussianBlurModel, LoBlurModel
 from ao_core.models.residual import assemble_tilt_residual_covariances
 from astropy import units as u
 from numpy.typing import NDArray
 
 from .._lo_model import (
-    _check_noise_scales,
-    _check_psd_covariance,
     _ControlSolution,
     _LowOrderCovariances,
 )
@@ -210,7 +209,7 @@ def _check_saved_prediction(prediction: E2ELowOrderPrediction) -> None:
         ("noise_command_covariance", covariances.noise_command),
         ("total_covariance", covariances.total),
     ):
-        _check_psd_covariance(covariance.value, name)
+        LoBlurModel.validate_covariance(covariance.value, name)
     residual = assemble_tilt_residual_covariances(
         terms, command_noise=covariances.noise_command
     )
@@ -241,7 +240,7 @@ def _check_saved_prediction(prediction: E2ELowOrderPrediction) -> None:
         raise ValueError("positive photon counts and primary coma response required")
 
     scales = diagnostics.noise_covariance_scales
-    _check_noise_scales(distribution.weights, scales)
+    DualGaussianBlurModel.validate_noise_scales(distribution.weights, scales)
     expected_mixture = (
         covariances.noiseless.value[:, None]
         + scales[None, :, None, None] * covariances.noise_command.value

@@ -1,8 +1,6 @@
 """Reference detector-noise sampling for HO PSF-Driven prediction."""
 
 import numpy as np
-from ao_core.models.sensing import sample_centroid_errors
-from astropy import units as u
 
 _ONE_NGS_NOISE_FRAMES = 2**20
 _MULTI_NGS_NOISE_FRAMES = 2**18
@@ -17,19 +15,10 @@ def _noise_frames(num_ngs=None):
     return _ONE_NGS_NOISE_FRAMES if num_ngs == 1 else _MULTI_NGS_NOISE_FRAMES
 
 
-def _sample_centroid_noise(states, optical, detector, frames):
+def _sample_centroid_noise(states, sensing, frames):
     """Yield one history of seeded angular centroid errors per guide star."""
     for g, state in enumerate(states):
         rng = np.random.default_rng(
             np.random.SeedSequence([_NOISE_SEED_NAMESPACE, _NOISE_SEED, g])
         )
-        yield sample_centroid_errors(
-            rng,
-            state.photons * state.fractions,
-            state.means,
-            state.coordinates,
-            np.eye(2) * optical.centroid_scale,
-            detector.read_noise.to_value(u.electron),
-            detector.threshold.to_value(u.electron),
-            frames,
-        )
+        yield sensing.sample_noise(state, rng, frames)

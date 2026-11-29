@@ -9,9 +9,9 @@ Hybrid AO PSF owns:
 
 - PSF image and metric interpolation products;
 - translation of Hybrid inputs into MASTSEL configuration;
-- MASTSEL and closed-loop low-order prediction;
+- MASTSEL execution and selection of closed-loop low-order inputs and blur;
 - a downstream field-wide Ctot hook with transient runtime/statistics context;
-- finite-field Gaussian/mixture blur, jitter, and engine-level diagnostics;
+- jitter, engine-level diagnostics, and final result assembly;
 - standalone combined-INI and versioned HDF5 result contracts; and
 - common E2E calibration and noise-blur kernels, immutable calibrated
   products and the Hybrid controller and reconstructor interfaces.
@@ -29,8 +29,8 @@ measurements and fits that produce Calibrated products.
 
 ## Dependencies
 
-The package uses `ao_core.models` for shared AO configuration, reconstruction,
-tip–tilt control and residual covariance assembly. Hybrid keeps its controller and reconstructor
+The package uses `ao_core.models` for shared AO configuration, analytical
+LO calculations, the closed-loop solve, and PSF composition. Hybrid keeps its controller and reconstructor
 entry points and their float32 defaults. `ao_core.stats` provides PSF metadata
 and measurements. `ao_core.photometry` converts magnitudes to effective rates. The low-order
 engine supports a tested range of MASTSEL
@@ -124,13 +124,15 @@ provide pixel-space covariance or precomputed OTFs directly.
 
 ## Shared Low-Order Prediction
 
-`ClosedLoopModel` owns the reconstructor, feedback solve, residual covariance
-and displacement distribution. Each provider supplies the controller,
-reconstructor inputs, WFS gains, coma responses and sensing variances. After
-solving feedback, the model queries the provider for unfiltered science tilt
-and the five filtered covariance families at the solved scalar feedback
-strengths. The model assembles the atmospheric and HO residual covariances and
-propagates measurement noise.
+`ClosedLoopModel` obtains the controller, reconstructor inputs, WFS gains,
+coma responses and sensing variances from its provider. AO Core's
+`LoBlurModel.solve_control()` returns the reconstructor and scalar feedback
+strengths. Hybrid then evaluates unfiltered science tilt and the five
+filtered covariance families at those strengths. AO Core's
+`compute_blur()` evaluates the residual covariance and forms the angular
+displacement distribution. `FullPsfModel.apply_blur()` applies it to the
+science HO images. Hybrid assembles the result, diagnostics and cache
+records.
 
 [Analytical inputs](ho-psf-driven.md#prediction) come from NGS HO images,
 atmosphere and system configuration. The provider supplies Single Gaussian
@@ -213,9 +215,9 @@ See [Result files](results.md) for the layout and validation contract.
 
 ## Analytical Inputs
 
-`AnalyticalInputs` owns pupil preparation, NGS spot response and per-zenith
-common-HO state. It uses AO Core's atmospheric projection and calculates tilt
-and order-resolved coma covariances for the closed-loop model. Physical
-calculation and cached state use float64 and complex128. Completed prediction
-arrays use the selected output precision.
+`AnalyticalInputs` resolves NGS images and photometry and manages reuse of
+prepared zenith and centroid state. AO Core supplies the pupil preparation,
+NGS sensing response, and tilt and order-resolved residual coma covariances.
+Physical calculation and cached state use float64 and complex128. Completed
+prediction arrays use the selected output precision.
 [Analytical prediction](ho-psf-driven.md)

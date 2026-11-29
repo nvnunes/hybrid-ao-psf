@@ -2,23 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from ao_core.models.control import FixedGainIntegrator, TipTiltControl
+from ao_core.models.lo import LoBlurModel
 from ao_core.models.residual import TiltCommandCovariances, TiltResidualCovariances
 from astropy import units as u
-from numpy.typing import ArrayLike, DTypeLike, NDArray
+from numpy.typing import DTypeLike, NDArray
 
 from .._base_model import BaseModel
-from .._lo_model import (
-    _build_gaussian_blur,
-    _build_numerical_blur,
-    _FilteredCovariances,
-    _ReconstructorCovariances,
-    _solve_low_order,
-)
 from .._validation import validate_psf_dtype
 from ..contracts import DiagnosticsLevel, HybridRequest, LowOrderModel
 from ..e2e_calibrated.prediction import E2ELowOrderDiagnostics, E2ELowOrderPrediction
@@ -31,33 +25,17 @@ if TYPE_CHECKING:
     from .precomputed import PrecomputedInputs
 
 
-@dataclass(frozen=True)
-class _GaussianBlur:
-    """Weights and noise covariance scales of the Gaussian components."""
-
-    weights: ArrayLike = (1.0,)
-    scales: ArrayLike = (1.0,)
-
-
-@dataclass(frozen=True)
-class _NumericalBlur:
-    """Centroid-noise sampler and number of retained frames."""
-
-    sample_noise: Callable[[int], Iterable[NDArray]]
-    frames: int
-
-
 @dataclass(frozen=True, kw_only=True)
 class _AsterismInputs:
     """Inputs for the loop solve and the queries that depend on its feedback."""
 
-    reconstruction_covariances: _ReconstructorCovariances | None
+    reconstruction_covariances: LoBlurModel.ReconstructorCovariances | None
     sensing_gains: u.Quantity
     sensing_variances: u.Quantity
     coma_responses: NDArray
     controller: FixedGainIntegrator
-    filtered_covariances: Callable[[NDArray], _FilteredCovariances]
-    blur: _GaussianBlur | _NumericalBlur
+    covariance_blocks: Callable[[NDArray], LoBlurModel.CovarianceBlocks]
+    blur_model: LoBlurModel
     diagnostics: Callable[
         [TipTiltControl, TiltCommandCovariances, TiltResidualCovariances],
         E2ELowOrderDiagnostics | HoPsfDrivenDiagnostics,
@@ -72,7 +50,7 @@ class _CachedAsterism:
     control: TipTiltControl
     noiseless: u.Quantity
     command_noise: u.Quantity
-    blur: _GaussianBlur | _NumericalBlur
+    blur_model: LoBlurModel
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -80,9 +58,10 @@ class ClosedLoopModel(BaseModel):
     """Predict residual low-order displacement from a prepared input provider.
 
     Use the public model loader to construct a configured instance. The
-    provider supplies physical inputs, including the covariance functions.
-    This model solves the reconstructor and feedback, assembles the residual
-    covariance and applies the chosen displacement model.
+    provider supplies the physical inputs and evaluates the covariance
+    blocks at the feedback strengths returned by AO Core. This model
+    coordinates the AO Core control solve and blur calculation and
+    assembles Hybrid's prediction and diagnostics.
 
     Attributes:
         inputs: Analytical calculations or fitted inputs for the loop solve.
@@ -178,37 +157,30 @@ class ClosedLoopModel(BaseModel):
             debug=DiagnosticsLevel(diagnostics_level) is DiagnosticsLevel.DEBUG,
         )
         diagnostics = None
+        blur_model = asterism.blur_model
         if isinstance(asterism, _CachedAsterism):
-            control = asterism.control
-            noiseless = asterism.noiseless
-            command_noise = asterism.command_noise
+            distribution = blur_model.displacement_distribution(
+                asterism.control, asterism.noiseless, asterism.command_noise
+            )
         else:
-            control, terms, residual = _solve_low_order(
-                reconstruction_covariances=asterism.reconstruction_covariances,
+            control = blur_model.solve_control(
+                controller=asterism.controller,
+                reconstructor_covariances=asterism.reconstruction_covariances,
                 sensing_gains=asterism.sensing_gains,
+            )
+            covariance_blocks = asterism.covariance_blocks(control.scalar_feedback.strengths)
+            lo_blur = blur_model.compute_blur(
+                control=control,
+                covariance_blocks=covariance_blocks,
                 sensing_variances=asterism.sensing_variances,
                 coma_responses=asterism.coma_responses,
-                controller=asterism.controller,
-                evaluate_covariances=asterism.filtered_covariances,
-                dtype=self.inputs.calculation_dtype,
             )
-            noiseless = residual.noiseless
-            command_noise = residual.command_noise
+            residual = lo_blur.residual_covariance
+            distribution = lo_blur.displacement_distribution
             if asterism.save_solution is not None:
                 asterism.save_solution(control, residual)
             if asterism.diagnostics is not None:
-                diagnostics = asterism.diagnostics(control, terms, residual)
-        blur = asterism.blur
-        if isinstance(blur, _NumericalBlur):
-            distribution = _build_numerical_blur(
-                noiseless, command_noise, control, blur.sample_noise,
-                frames=blur.frames, dtype=self.dtype,
-            )
-        else:
-            distribution = _build_gaussian_blur(
-                noiseless, command_noise, dtype=self.dtype,
-                weights=blur.weights, noise_scales=blur.scales,
-            )
+                diagnostics = asterism.diagnostics(control, lo_blur.terms, residual)
         return self.inputs.prediction_type(
             displacement_distribution=distribution, diagnostics=diagnostics,
         )

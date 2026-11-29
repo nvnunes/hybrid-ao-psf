@@ -9,6 +9,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 from ao_core.models.control import TipTiltControl
+from ao_core.models.lo import LoBlurModel
 from astropy import units as u
 
 from hybrid_ao_psf import (
@@ -40,7 +41,6 @@ from hybrid_ao_psf import (
     save_reconstructor_calibration,
     save_sensing_calibration,
 )
-from hybrid_ao_psf._lo_model import _ReconstructorCovariances, _solve_control
 from hybrid_ao_psf.closed_loop.precomputed import PrecomputedInputs
 
 
@@ -353,15 +353,14 @@ def test_control_solve_rejects_reconstruction_for_wrong_ngs_count(synthetic):
     model, _ = synthetic
     one_ngs_covariance = np.eye(2) * u.mas**2
     with pytest.raises(ValueError, match="two axes per NGS"):
-        _solve_control(
-            reconstruction_covariances=_ReconstructorCovariances(
+        LoBlurModel.solve_control(
+            reconstructor_covariances=LoBlurModel.ReconstructorCovariances(
                 ngs_covariance=one_ngs_covariance,
                 centre_ngs_covariance=one_ngs_covariance,
                 noise_prior=one_ngs_covariance,
             ),
             sensing_gains=[0.4, 0.6] * u.one,
             controller=model.inputs.covariance.controller,
-            dtype=model.dtype,
         )
 
 
@@ -791,7 +790,7 @@ def test_unsupported_spatial_and_zenith_queries_are_rejected(synthetic):
 def test_complex_feedback_interpolation_uses_symmetric_part_but_noise_uses_actual(
     synthetic, monkeypatch
 ):
-    import hybrid_ao_psf._lo_model as implementation
+    from ao_core.models.lo import _blur as implementation
 
     model, record = synthetic
     indices = [0, 8]
@@ -876,7 +875,7 @@ def test_complex_feedback_interpolation_uses_symmetric_part_but_noise_uses_actua
     ],
 )
 def test_model_rejects_unsupported_feedback(synthetic, monkeypatch, feedback, error):
-    import hybrid_ao_psf._lo_model as implementation
+    from ao_core.models.lo import _blur as implementation
 
     model, record = synthetic
     positions = record.positions[[0, 8]]

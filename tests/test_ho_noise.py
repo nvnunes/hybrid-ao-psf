@@ -4,6 +4,8 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from ao_core.models import FullPsfModel
+from ao_core.models.lo import DualGaussianBlurModel, GaussianBlurModel
 from ao_core.models.optics import covariance_matched_displacement_otfs
 from astropy import units as u
 
@@ -15,12 +17,7 @@ from hybrid_ao_psf import (
     save_result,
     simulate,
 )
-from hybrid_ao_psf._lo_model import _build_gaussian_blur
 from hybrid_ao_psf.contracts import _displacement_psd_mask
-from hybrid_ao_psf.engine import (
-    _apply_displacement_mixture,
-    _apply_numerical_displacements,
-)
 
 from .test_ho_model import analytical_model
 from .test_ho_model import physical_model as _physical_model
@@ -76,9 +73,12 @@ def test_numerical_noise_is_repeatable_and_saved_without_inputs(
     )
     np.testing.assert_array_equal(restored.psfs, result.psfs)
     # The retained distribution can render the same result without model files.
-    ho = restored.diagnostics.psfs_ho.copy()
-    _apply_numerical_displacements(ho, saved, restored.metadata.pixel_scale)
-    np.testing.assert_array_equal(ho, result.psfs)
+    psfs = FullPsfModel.apply_blur(
+        ho_psfs=restored.diagnostics.psfs_ho,
+        pixel_scale=restored.metadata.pixel_scale,
+        displacement_distribution=saved,
+    )
+    np.testing.assert_array_equal(psfs, result.psfs)
 
 
 @pytest.mark.parametrize("side", [21, 22])
@@ -97,16 +97,14 @@ def test_numerical_blur_retains_shape_at_equal_total_covariance(side):
     y, x = np.mgrid[:side, :side] - (side - 1) / 2
     image = np.exp(-(x * x + y * y) / 3)[None]
     image /= image.sum()
-    numerical = image.copy()
-    gaussian = image.copy()
-    _apply_numerical_displacements(numerical, distribution, 1 * u.mas)
-    _apply_displacement_mixture(
-        gaussian,
-        LowOrderDistribution(
+    numerical = FullPsfModel.apply_blur(
+        ho_psfs=image, pixel_scale=1 * u.mas, displacement_distribution=distribution,
+    )
+    gaussian = FullPsfModel.apply_blur(
+        ho_psfs=image, pixel_scale=1 * u.mas,
+        displacement_distribution=LowOrderDistribution(
             weights=[1], covariances=distribution.covariance[:, None], dtype=np.float64
         ),
-        1 * u.mas,
-        np.dtype("float64"),
     )
     assert np.max(abs(numerical - gaussian)) / gaussian.max() > 0.1
     # Independent composition on the padded grid uses the reference noise OTF.
@@ -134,10 +132,10 @@ def test_dual_gaussian_scales_noise_and_preserves_total_covariance(ngs_count):
     blur = NoiseBlurModel(0.4, 0.3, 1.0, dtype=np.float64)
     weights = (blur.mixture_weight, 1 - blur.mixture_weight)
     scales = blur.compute_covariance_scales(ngs_count)
-    single = _build_gaussian_blur(noiseless, noise, dtype=np.float64)
-    dual = _build_gaussian_blur(
-        noiseless, noise, weights=weights, noise_scales=scales, dtype=np.float64
-    )
+    single = GaussianBlurModel(dtype=np.float64).displacement_distribution(None, noiseless, noise)
+    dual = DualGaussianBlurModel(
+        weights=weights, noise_scales=scales, dtype=np.float64,
+    ).displacement_distribution(None, noiseless, noise)
     for index, scale in enumerate(scales):
         np.testing.assert_array_equal(
             dual.covariances[:, index], noiseless + scale * noise
@@ -146,9 +144,12 @@ def test_dual_gaussian_scales_noise_and_preserves_total_covariance(ngs_count):
     if ngs_count == 3:
         image = np.zeros((1, 21, 21))
         image[0, 10, 10] = 1
-        single_psf, dual_psf = image.copy(), image.copy()
-        _apply_displacement_mixture(single_psf, single, 1 * u.mas, np.dtype("float64"))
-        _apply_displacement_mixture(dual_psf, dual, 1 * u.mas, np.dtype("float64"))
+        single_psf = FullPsfModel.apply_blur(
+            ho_psfs=image, pixel_scale=1 * u.mas, displacement_distribution=single,
+        )
+        dual_psf = FullPsfModel.apply_blur(
+            ho_psfs=image, pixel_scale=1 * u.mas, displacement_distribution=dual,
+        )
         np.testing.assert_allclose(dual_psf, single_psf, atol=1e-15)
 
 
@@ -164,7 +165,9 @@ def test_numerical_blur_accepts_singular_noiseless_and_requires_full_rank_noise(
     )
     image = np.zeros((1, 21, 21))
     image[0, 10, 10] = 1
-    _apply_numerical_displacements(image, distribution, 1 * u.mas)
+    image = FullPsfModel.apply_blur(
+        ho_psfs=image, pixel_scale=1 * u.mas, displacement_distribution=distribution,
+    )
     assert np.isfinite(image).all()
     assert 0 < image.max() < 1
     # The rotated rank-one target can return a small positive eigenvalue.
@@ -179,11 +182,7 @@ def test_numerical_blur_accepts_singular_noiseless_and_requires_full_rank_noise(
         rank_one = samples.copy()
         rank_one[:count] = np.column_stack((shifts[:count], 2 * shifts[:count]))
         with pytest.raises(ValueError, match="empirical noise covariance must be positive definite"):
-            _apply_numerical_displacements(
-                image,
-                replace(distribution, noise_displacements=rank_one * u.mas),
-                1 * u.mas,
-            )
+            replace(distribution, noise_displacements=rank_one * u.mas)
 
 
 @pytest.mark.parametrize("scales", [(1.0,), (0.5, 1.5)])
@@ -191,13 +190,19 @@ def test_gaussian_blur_renders_singular_noiseless_covariance_in_float32(scales):
     tilt = np.array([5.22, 6.31])
     noiseless = np.outer(tilt, tilt)[None] * u.mas**2
     noise = (1e-10 * np.eye(2)) * u.mas**2
-    blur = _build_gaussian_blur(
-        noiseless, noise, weights=np.full(len(scales), 1 / len(scales)),
-        noise_scales=scales, dtype=np.float32,
+    model = (
+        GaussianBlurModel(dtype=np.float32)
+        if len(scales) == 1
+        else DualGaussianBlurModel(
+            weights=(0.5, 0.5), noise_scales=scales, dtype=np.float32,
+        )
     )
+    blur = model.displacement_distribution(None, noiseless, noise)
     np.testing.assert_array_equal(_displacement_psd_mask(blur.covariance), [True])
     image = np.zeros((1, 21, 21), dtype=np.float32)
     image[0, 10, 10] = 1
-    _apply_displacement_mixture(image, blur, 1 * u.mas, np.dtype("float32"))
+    image = FullPsfModel.apply_blur(
+        ho_psfs=image, pixel_scale=1 * u.mas, displacement_distribution=blur,
+    )
     assert np.isfinite(image).all()
     assert 0 < image.max() < 1

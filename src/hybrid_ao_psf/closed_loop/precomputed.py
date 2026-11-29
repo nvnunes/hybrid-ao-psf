@@ -9,15 +9,13 @@ from functools import partial
 
 import numpy as np
 from ao_core.models.config import AtmosphereConfig
+from ao_core.models.lo import DualGaussianBlurModel, LoBlurModel
 from astropy import units as u
 from numpy.typing import DTypeLike, NDArray
 
 from .._lo_model import (
-    _check_psd_covariance,
     _ControlSolution,
-    _FilteredCovariances,
     _LowOrderCovariances,
-    _ReconstructorCovariances,
 )
 from .._units import _angle, _quantity
 from .._validation import validate_psf_dtype
@@ -46,7 +44,7 @@ from ..e2e_calibrated.prediction import (
     _NgsDiagnostics,
 )
 from ..interpolation import PsfMetricInterpolator, load_psf_metric_interpolator
-from .model import _AsterismInputs, _GaussianBlur
+from .model import _AsterismInputs
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -204,7 +202,7 @@ class PrecomputedInputs:
         )
         if np.any(photons_per_frame.value <= 0):
             raise ValueError("positive photon counts required")
-        _check_psd_covariance(
+        LoBlurModel.validate_covariance(
             reconstructor_noise_prior.value, "reconstructor_noise_covariance"
         )
         reconstruction_covariances = None
@@ -212,7 +210,7 @@ class PrecomputedInputs:
             ngs_covariance, centre_ngs_covariance = _evaluate_reconstructor_covariances(
                 self.covariance, ngs_positions, zenith_angle
             )
-            reconstruction_covariances = _ReconstructorCovariances(
+            reconstruction_covariances = LoBlurModel.ReconstructorCovariances(
                 ngs_covariance=ngs_covariance,
                 centre_ngs_covariance=centre_ngs_covariance,
                 noise_prior=reconstructor_noise_prior,
@@ -237,14 +235,16 @@ class PrecomputedInputs:
             sensing_variances=sensing.variance,
             coma_responses=coma_responses.value.reshape(len(ngs_positions), -1),
             controller=self.covariance.controller,
-            filtered_covariances=partial(
+            covariance_blocks=partial(
                 _evaluate_filtered_covariances,
                 self.covariance,
                 ngs_positions,
                 science_positions,
                 zenith_angle,
             ),
-            blur=_GaussianBlur(weights=(weight, 1 - weight), scales=noise_covariance_scales),
+            blur_model=DualGaussianBlurModel(
+                weights=(weight, 1 - weight), noise_scales=noise_covariance_scales, dtype=dtype,
+            ),
             diagnostics=(
                 partial(self._build_diagnostics, ngs, noise_covariance_scales)
                 if ngs is not None else None
@@ -277,7 +277,7 @@ def _evaluate_filtered_covariances(
     science_positions: u.Quantity,
     zenith_angle: u.Quantity,
     strengths: NDArray,
-) -> _FilteredCovariances:
+) -> LoBlurModel.CovarianceBlocks:
     """Evaluate the six fitted blocks in star, feedback strength, then axis order."""
     ngs_x, ngs_y = np.repeat(ngs_positions, len(strengths), axis=0).T
     feedback = np.tile(strengths, len(ngs_positions))
@@ -299,7 +299,7 @@ def _evaluate_filtered_covariances(
             left * left_axes, right * right_axes
         )
 
-    return _FilteredCovariances(
+    return LoBlurModel.CovarianceBlocks(
         science_tilt=covariance.C_t_t(
             science_x, science_y, science_x, science_y, zenith_angle=zenith_angle
         ).value,
