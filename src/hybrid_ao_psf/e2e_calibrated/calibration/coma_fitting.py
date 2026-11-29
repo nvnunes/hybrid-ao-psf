@@ -86,6 +86,45 @@ def response_law(parameters, airmass, magnitudes):
     )
 
 
+def fit_order_resolved_response(response: _ResponseArrays, *, bootstrap_seed: int) -> dict:
+    """Fit one scalar per coma pair using paired axes and wavefront resampling."""
+    coma = response.coma.reshape(len(response.coma), 3, 2)
+    tilt = response.tilt_mean
+
+    def fit(indices):
+        modal, measured = coma[indices], tilt[indices]
+        design = (modal - modal.mean(axis=0)).transpose(0, 2, 1).reshape(-1, 3)
+        values = (measured - measured.mean(axis=0)).transpose(0, 2, 1)
+        coefficients, _, rank, _ = np.linalg.lstsq(
+            design, values.reshape(len(design), -1),
+            rcond=max(design.shape) * np.finfo(design.dtype).eps,
+        )
+        return coefficients.T, rank
+
+    indices = np.arange(len(coma))
+    coefficients, rank = fit(indices)
+    if rank != 3:
+        raise ValueError("coma orders must vary independently in the response fit")
+    rng = np.random.RandomState(5489 if bootstrap_seed == 0 else bootstrap_seed)
+    samples = []
+    for _ in range(200):
+        estimate, rank = fit(_resample(rng, coma))
+        if rank == 3:
+            samples.append(estimate)
+    if len(samples) < 2:
+        raise ValueError("too few full-rank resamples for coma response uncertainty")
+    halves = []
+    for half in np.array_split(indices, 2):
+        estimate, rank = fit(half)
+        halves.append(estimate if rank == 3 else np.full_like(coefficients, np.nan))
+    return {
+        "h": coefficients,
+        "standardError": np.std(samples, axis=0, ddof=1),
+        "halves": np.stack(halves),
+        "bootstrapReplicates": len(samples),
+    }
+
+
 def fit_response(
     response: _ResponseArrays,
     *,
@@ -286,6 +325,7 @@ def fit_airmass(
         and excess < 0.1
     )
     result = {
+        "converged": converged,
         "parameters": parameters,
         "measured": measured,
         "standardError": error,

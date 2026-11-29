@@ -50,6 +50,11 @@ evaluate. When needed, the interpolation uses the symmetric approximation
 to the feedback matrix. The discrete Lyapunov calculation uses the actual
 feedback matrix to propagate WFS noise.
 
+For a three-order calibration, Hybrid applies separate responses for coma
+orders 3, 5, and 7. The HO correction includes covariance between orders and
+each order's cross-covariance with atmospheric tilt. Covariance and response
+products must supply the same orders.
+
 The atmospheric residual and HO correction add to the noiseless covariance.
 The displacement mixture adds a scaled noise-command covariance to each
 Gaussian component. A noiseless eigenvalue below `-1e-8 mas2` raises.
@@ -64,7 +69,8 @@ for the weighted total image-displacement covariance.
 With `diagnostics_level="debug"`, the prediction also retains:
 
 - `diagnostics.ngs` with photon counts, spot metrics, coma coefficients, sensing
-  gain and variance, and the reconstructor noise prior.
+  gain and variance, and the reconstructor noise prior. The coma coefficient
+  array is `(NGS,)` for primary coma or `(NGS, 3)` for orders 3, 5, 7.
 - `diagnostics.control` with the reconstructor, actual feedback and
   `scalar_feedback`. The latter contains the effective feedback, strengths and
   projectors used for covariance interpolation.

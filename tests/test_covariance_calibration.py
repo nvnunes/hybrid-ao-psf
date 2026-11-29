@@ -14,9 +14,11 @@ from hybrid_ao_psf import (
     CovarianceTelemetry,
     FixedGainIntegrator,
     build_covariance_calibration,
+    load_calibration_data,
     load_covariance_calibration,
     load_covariance_measurements,
     measure_covariance_calibration,
+    save_calibration_data,
     save_covariance_calibration,
     save_covariance_measurements,
 )
@@ -79,7 +81,9 @@ def independent_tables(record, settings, cut):
     ft = ft.transpose(3, 2, 4, 0, 1).reshape(
         len(record.positions), len(settings.feedback), 2, -1
     )
-    fc = fc.transpose(3, 2, 4, 0, 1).reshape(ft.shape)
+    fc = fc.transpose(3, 2, 4, 0, 1).reshape(
+        len(record.positions), len(settings.feedback), record.coma.shape[-1], -1
+    )
     t -= t.mean(-1, keepdims=True)
     ft -= ft.mean(-1, keepdims=True)
     fc -= fc.mean(-1, keepdims=True)
@@ -238,3 +242,31 @@ def test_rectangular_corner_fill_uses_angular_distance():
     ix, iy = np.searchsorted(x, 10), np.searchsorted(y, 1)
     assert not measured[ix, iy]
     np.testing.assert_array_equal(positions[nearest[ix, iy]], [10, 2])
+
+
+def test_order_resolved_covariances_match_independent_recurrence_and_round_trip(tmp_path):
+    primary = telemetry()
+    c3 = primary.coma.to_value(u.nm)
+    c5 = 0.3 * c3 - 0.1 * np.roll(c3, 1, axis=1)
+    c7 = 0.2 * c3 + 0.5 * np.roll(c3, 1, axis=2)
+    record = replace(primary, coma=np.concatenate((c3, c5, c7), axis=-1) * u.nm)
+    record_path = tmp_path / "covariance-telemetry.npz"
+    save_calibration_data(record, record_path)
+    np.testing.assert_array_equal(load_calibration_data(record_path).coma, record.coma)
+    controller = FixedGainIntegrator(gain=0.3, delay=2, frame_rate=500 * u.Hz, dtype=np.float64)
+    settings = CovarianceCalibrationSettings(feedback=(0.5, 1.0, 1.5))
+    plane = measure_covariance_calibration(record, controller, settings=settings, dtype=np.float64)
+    measurement_path = tmp_path / "covariance-measurements.npz"
+    save_covariance_measurements(plane, measurement_path)
+    plane = load_covariance_measurements(measurement_path)
+    expected = independent_tables(record, settings, plane.discard)
+    for family, table in plane.tables.items():
+        np.testing.assert_allclose(table.value, expected[family], rtol=1e-11, atol=1e-10)
+
+    path = tmp_path / "covariance.json"
+    save_covariance_calibration(build_covariance_calibration([plane], dtype=np.float64), path)
+    model = load_covariance_calibration(path)
+    assert model.coma_components == 6
+    x, y = record.positions[[0, -1]].T
+    actual = model.C_Tc_Tc(x[0], y[0], x[1], y[1], 0.5, 1.5, zenith_angle=record.zenith_angle)
+    np.testing.assert_allclose(actual.value, expected["C_Tc_Tc"][0, -1, 0, -1], rtol=1e-11)

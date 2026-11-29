@@ -19,7 +19,11 @@ import numpy as np
 from ..._io import atomic_output_path
 from .io import _digest, _read_calibration_manifest
 
-_PRODUCT_VERSIONS = {"hybrid-ao-psf-sensing-calibration": 3}
+_PRODUCT_VERSIONS = {
+    "hybrid-ao-psf-sensing-calibration": (3,),
+    "hybrid-ao-psf-coma-response": (1, 2, 3),
+    "hybrid-ao-psf-covariance-functions": (1, 2, 3),
+}
 
 _ARRAY_FILE_STEMS = {
     "hybrid-ao-psf-covariance-functions": "covariance-interpolators",
@@ -82,7 +86,7 @@ def array_file_destination(path: Path, kind: str, digest: str) -> tuple[Path, bo
             return array_file, False
 
 
-def save_product(path, kind, metadata, arrays=None, *, diagnostics=None):
+def save_product(path, kind, metadata, arrays=None, *, diagnostics=None, version=None):
     """Save the JSON manifest after its complete numeric array file is durable.
 
     Separate array file revisions keep the previously accepted manifest usable if
@@ -93,9 +97,12 @@ def save_product(path, kind, metadata, arrays=None, *, diagnostics=None):
     path = Path(path).expanduser().resolve()
     if path.suffix != ".json":
         raise ValueError("calibration product path must name a JSON manifest")
+    versions = _PRODUCT_VERSIONS.get(kind, (1, 2))
+    if version is None:
+        version = versions[-1]
     header = {
         "schema": kind,
-        "version": _PRODUCT_VERSIONS.get(kind, 2),
+        "version": version,
         **json_metadata(metadata),
     }
     if set(metadata) & {"schema", "version", "array_file", "array_file_sha256"}:
@@ -199,7 +206,7 @@ def save_manifest(path, header, *, diagnostics=None):
 def load_product(path, kind):
     """Read the exact envelope and verify array file checksums before numeric loading."""
     header, model_files = _read_calibration_manifest(path)
-    versions = (_PRODUCT_VERSIONS[kind],) if kind in _PRODUCT_VERSIONS else (1, 2)
+    versions = _PRODUCT_VERSIONS.get(kind, (1, 2))
     if (
         header.get("schema") != kind
         or type(header.get("version")) is not int

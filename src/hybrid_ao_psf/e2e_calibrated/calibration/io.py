@@ -26,6 +26,8 @@ from .contracts import (
     SensingWfsMeasurements,
 )
 
+_COMA_DATA_KINDS = {"covariance-telemetry", "coma-wavefronts", "coma-response"}
+
 _DATA_SCHEMAS = {
     "covariance-telemetry": (
         CovarianceTelemetry,
@@ -98,9 +100,12 @@ def save_calibration_data(
             break
     else:
         raise TypeError("unsupported calibration data type")
+    version = 2 if hasattr(data, "dtype") else 1
+    if kind in _COMA_DATA_KINDS and data.coma.shape[-1] == 6:
+        version = 3
     header = {
         "schema": "hybrid-ao-psf-calibration-samples",
-        "version": 2 if hasattr(data, "dtype") else 1,
+        "version": version,
         "kind": kind,
         "units": units,
     }
@@ -120,17 +125,17 @@ def save_calibration_data(
 
 
 def validate_calibration_data_precision(header, saved, *, history_fields=()):
-    """Reject missing/mismatched v2 declarations before coercing constructors.
+    """Reject missing/mismatched precision declarations before coercing constructors.
 
     Simulation history fields retain their actual captured precision independently
     of calculation precision, including legacy histories rewritten as v2.
     """
     if not isinstance(header, dict):
         raise ValueError("invalid calibration-data header")  # noqa: TRY004 -- persisted schema, not a call argument.
-    if header.get("version") != 2:
+    if header.get("version") not in (2, 3):
         return
     if header.get("precision") not in ("float32", "float64"):
-        raise ValueError("version-2 calibration data require precision float32 or float64")
+        raise ValueError("calibration data require precision float32 or float64")
     dtype = validate_psf_dtype(header["precision"])
     for name in saved.files:
         if name == "__header__":
@@ -179,10 +184,10 @@ def load_calibration_data(
             not isinstance(header, dict)
             or set(header)
             != {"schema", "version", "kind", "units"}
-            | ({"precision"} if header.get("version") == 2 else set())
+            | ({"precision"} if header.get("version") in (2, 3) else set())
             or header["schema"] != "hybrid-ao-psf-calibration-samples"
             or type(header["version"]) is not int
-            or header["version"] not in (1, 2)
+            or header["version"] not in (1, 2, 3)
             or header["kind"] not in _DATA_SCHEMAS
         ):
             raise ValueError("unsupported calibration-data schema")
@@ -198,6 +203,9 @@ def load_calibration_data(
         values = {
             item.name: saved[item.name] for item in fields(cls) if item.name != "dtype"
         }
+        has_higher_coma = header["kind"] in _COMA_DATA_KINDS and values["coma"].shape[-1:] == (6,)
+        if (header["version"] == 3) != has_higher_coma:
+            raise ValueError("calibration data version and coma component count disagree")
         if any(item.name == "dtype" for item in fields(cls)):
             values["dtype"] = header.get("precision", np.float64)
         for name, unit in units.items():

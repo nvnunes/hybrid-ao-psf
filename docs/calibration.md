@@ -68,8 +68,9 @@ Native workflows own source selection and reuse checks. They call the same
 common builders as offline Python workflows. No acquisition metadata enters model evaluation.
 
 All physical values use Astropy quantities. Covariance histories have axes
-`(realizations, frames, directions, 2)` with angular tilt and primary-coma OPD
-length. Coordinates and the last axis are physical x/y. Coma is unit pupil RMS,
+`(realizations, frames, directions, components)`. Angular tilt has two
+physical x/y components. Coma OPD has a primary x/y pair or three x/y pairs
+in radial order 3, 5, 7. Coma is unit pupil RMS,
 orthogonal to piston/tilt, after common HO correction and before science-specific
 correction. The native reader verifies those conventions and alignment. Each
 history remains independent and retains its mean. Record arrays are copied to
@@ -99,7 +100,7 @@ capture. Under `[RTC]`, set `SensorFrameRate_LO` in Hz, `LoopGain_LO`, and
 | --- | --- | --- |
 | `positions` | `(direction, 2)` | Field coordinates in arcsec |
 | `tilt` | `(realization, frame, direction, 2)` | Atmospheric tip/tilt in mas |
-| `coma` | `(realization, frame, direction, 2)` | Residual primary-coma coefficients in nm OPD |
+| `coma` | `(realization, frame, direction, 2 or 6)` | Residual coma coefficients in nm OPD, in order (3x, 3y[, 5x, 5y, 7x, 7y]) |
 
 Each realization is an independent atmospheric history. Tilt and coma align
 frame by frame at the configured `SensorFrameRate_LO` and retain their means.
@@ -118,7 +119,7 @@ weights and winds used to generate the histories.
 | --- | --- | --- |
 | `magnitudes` | `(magnitude,)` | NGS magnitudes in measurement order |
 | `wavefront` | `(realization, y, x)` | Residual HO wavefront in nm OPD on the pupil grid |
-| `coma` | `(realization, 2)` | Primary-coma coefficients in nm OPD |
+| `coma` | `(realization, 2 or 6)` | Coma coefficients in nm OPD |
 | `tilt_noiseless` | `(realization, magnitude, 2)` | Noiseless WFS tip/tilt in mas |
 | `tilt` | `(realization, magnitude, draw, 2)` | Noisy WFS tip/tilt in mas |
 
@@ -129,7 +130,7 @@ as an annulus spanning the grid, the reader uses axes spaced uniformly from
 −1 to 1 and takes `ObscurationRatio` as the inner radius. For an explicitly
 sampled pupil, place `coma-pupil.h5` in the telemetry directory with a
 boolean `pupil` dataset of shape `(y, x)`. The file is shared across zeniths.
-Use the same primary-coma basis and component order as in covariance telemetry.
+Use the same coma basis and component order as in covariance telemetry.
 
 The realization and draw counts must each be divisible by four. Use one common
 strictly increasing magnitude grid with at least two magnitudes across zenith
@@ -292,8 +293,8 @@ whole-realization bootstrap and withheld-position/feedback diagnostics. Hybrid
 uses a fixed bootstrap count and seed for the sampling uncertainty report. Different
 realization counts across ZA are allowed; directions, frame counts, controller
 and settled windows must agree. Pass both `validation_telemetry` and the fitted
-`reconstructor` to `build_covariance()` to check each plane against direct
-matrix-loop simulation at the feedback grid points.
+`reconstructor` to `build_covariance()` to check the atmospheric tilt assembly against direct
+matrix-loop simulation at the feedback grid endpoints.
 
 The reconstructor prior uses either P×EE and FWHM or separate P, EE and FWHM
 axes. For native acquisition, the point counts specify the length of each
@@ -306,13 +307,18 @@ field-centre weights from loaded covariance/prior products, with I for one NGS.
 `solve_lo_reconstructor()` exposes the same solver for supplied physical
 covariance matrices. Neither operation conditions matrices or normalizes blocks.
 
-Coma building estimates scalar/matrix response, bootstrap and batch diagnostics,
-then fits the magnitude/airmass law. At least three distinct ZA planes are
-required; fitting one new plane alone does not replace the joint model. The
-model enforces the measured magnitude and viewing-angle ranges. New measurements
-record Hybrid’s fixed bootstrap seed. Both build methods use each plane’s recorded
-seed for the acceptance checks. When the data include 30° and at least three
-other zenith angles, Hybrid checks the 30° plane against a fit to the others.
+The primary-only coma fit estimates scalar and matrix responses with
+wavefront bootstrap and detector-batch diagnostics. The three-order fit
+uses joint least squares on the mean WFS tilts to estimate one scalar per
+coma order. It reports wavefront bootstrap and split-half estimates. Both
+fit the primary magnitude–airmass law. The three-order model interpolates the
+order-5 and order-7 responses in magnitude and airmass.
+
+Provide at least three distinct zenith planes. The fitted model enforces the
+measured magnitude and zenith ranges. The fit uses each plane's recorded
+resampling seed. With a 30° plane and at least three other planes, the fit
+checks the primary response at 30° against a fit to the others. The
+three-order fit reports this coefficient check as a diagnostic.
 
 ## Sensing Noise Simulation And Shape Fitting
 
@@ -405,13 +411,16 @@ weights, one pooled mean, settling requirements and feedback normalization are
 unchanged. Numerical checks account for dtype and operation scale separately
 from physical acceptance criteria.
 
-Fitted products and reusable calibration data use version 2 with a precision
-declaration. Version-1 inputs remain readable without imposing the new-work
-default. Loaders preserve stored numeric values and do not invent producer
-precision for unlabelled fitted models. Version-2 numeric array files must match
-their declared dtype. Older noise-history files may contain float32 histories alongside
-float64 moments; their captured history precision is retained for quantization
-checks.
+Primary-only covariance and coma NPZ records and fitted products use
+version 2 with a precision declaration. Their three-order counterparts use
+version 3. This includes generic calibration sample NPZs with six coma
+components, covariance and coma measurement NPZs, and the fitted models.
+The covariance tables keep every order pairing and every cross-covariance
+with tilt. Version-1 inputs remain readable. Loaders preserve stored numeric
+values and leave producer precision unspecified when the manifest omits it.
+Version-2 and version-3 numeric arrays must match their declared dtype. Older noise-history files
+may contain float32 histories alongside float64 moments. The loader retains the
+captured history precision for quantization checks.
 
 `CovarianceFunctions`, `ReconstructorNoiseModel`, `ComaResponseModel` and
 `SensingModel` offer `prepare(dtype=...)` for immutable runtime conversion.

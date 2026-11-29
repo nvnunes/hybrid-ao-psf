@@ -38,6 +38,7 @@ from .covariance_statistics import (
     FilterSettings,
     HistoryArrays,
     PooledCovariances,
+    component_shape,
     features,
 )
 from .covariance_validation import (
@@ -80,7 +81,7 @@ class CovarianceCalibrationMeasurements(_PhysicalRecord):
         realizations: Actual number of equally weighted histories.
         tables: Six physical covariance arrays, in direction1,direction2,
             optional feedback1/feedback2,axis1,axis2 order. Tilt uses angular
-            units; primary-coma coefficients use unit-pupil-RMS OPD length.
+            units; coma coefficients use unit-pupil-RMS OPD length.
         diagnostics: Immutable numerical, interpolation and sampling diagnostics.
 
     The population estimator uses one pooled mean across all retained frames
@@ -123,13 +124,17 @@ class CovarianceCalibrationMeasurements(_PhysicalRecord):
             raise ValueError("covariance plane must use its common settled window")
         if set(self.tables) != set(FUNCTIONS):
             raise ValueError("exactly six covariance functions required")
+        coma_axis = np.shape(self.tables["C_Tc_Tc"])[-1:]
+        if coma_axis not in ((2,), (6,)):
+            raise ValueError("covariance tables require 2 or 6 coma components")
+        (coma_components,) = coma_axis
         tables = {}
         for name, (left, right, unit) in FUNCTIONS.items():
             shape = (
                 (len(positions), len(positions))
                 + ((len(self.settings.feedback),) if left else ())
                 + ((len(self.settings.feedback),) if right else ())
-                + (2, 2)
+                + component_shape(name, coma_components)
             )
             value = _quantity(
                 self.tables[name], u.Unit(unit), name, len(shape), dtype=self.dtype
@@ -408,7 +413,7 @@ class _CovarianceInterpolator:
         )
         result = np.asarray(
             self._interpolators[name](points), dtype=self.dtype
-        ).reshape(*za.shape, 2, 2)
+        ).reshape(*za.shape, *self.arrays[name].shape[-2:])
         left, right, _ = FUNCTIONS[name]
         scaling = 1
         if left:
@@ -431,8 +436,10 @@ class CovarianceFunctions:
     Construction is performed by build_covariance_calibration or the strict
     loader. Queries broadcast Cartesian angular coordinates and dimensionless
     feedback strengths, with a physical zenith angle. Outputs have shape
-    (...,2,2) in physical x/y order. Extrapolation is rejected; feedback
-    normalization is undone once after rectangular interpolation in airmass.
+    ``(..., 2, 2)`` for tilt axes. A coma axis has two components for primary
+    coma or six in order ``(3x, 3y, 5x, 5y, 7x, 7y)``. Queries stay within
+    the calibrated domain. Feedback normalization is undone after rectangular
+    interpolation in airmass.
     """
 
     _interpolator: _CovarianceInterpolator
@@ -464,9 +471,10 @@ class CovarianceFunctions:
             arrays: Airmass and zenith-in-degrees axes for the same planes, x/y
                 axes in arcseconds, and dimensionless feedback strengths. The
                 six normalized tables use axis order ``(airmass, x1, y1, x2, y2,
-                [b1], [b2], 2, 2)``. Include a feedback axis for each filtered
-                input, in left-to-right order. The final axes are physical x/y
-                covariance components, with units given by ``FUNCTIONS``. The
+                [b1], [b2], components1, components2)``. Include a feedback
+                axis for each filtered input, in left-to-right order. The
+                final axes use two tilt or two or six coma components, with
+                units given by ``FUNCTIONS``. The
                 ``(x, y)`` measured mask and source-index map identify which
                 rectangular grid coordinates come from each measured direction.
             controller: Fixed integrator used to measure all planes.
@@ -542,12 +550,16 @@ class CovarianceFunctions:
             or np.any(mapping >= count)
         ):
             raise ValueError("source mapping must reference actual measured directions")
+        coma_axis = arrays["C_Tc_Tc"].shape[-1:]
+        if coma_axis not in ((2,), (6,)):
+            raise ValueError("covariance tables require 2 or 6 coma components")
+        (coma_components,) = coma_axis
         for name, (left, right, _) in FUNCTIONS.items():
             expected = (
                 (len(za), *shape, *shape)
                 + ((len(b),) if left else ())
                 + ((len(b),) if right else ())
-                + (2, 2)
+                + component_shape(name, coma_components)
             )
             if (
                 arrays[name].shape != expected
@@ -621,6 +633,11 @@ class CovarianceFunctions:
     def feedback(self) -> np.ndarray:
         """Return immutable increasing scalar feedback grid points."""
         return self._interpolator.strengths.view()
+
+    @property
+    def coma_components(self) -> int:
+        """Number of coma coefficients, in radial-order then x/y order."""
+        return self._interpolator.arrays["C_Tc_Tc"].shape[-1]
 
     @property
     def normalized_tables(self) -> Mapping[str, u.Quantity]:
@@ -706,8 +723,8 @@ class CovarianceFunctions:
 
         Returns:
             Covariance in square milliarcseconds, with shape
-            ``(*broadcast_shape, 2, 2)``. Matrix rows follow the first direction's
-            x/y components and columns follow the second's.
+            ``(*broadcast_shape, 2, 2)``. Matrix rows and columns
+            follow the x/y components of their directions.
 
         Raises:
             TypeError: If field coordinates or zenith angle lack physical quantities.
@@ -726,7 +743,7 @@ class CovarianceFunctions:
         *,
         zenith_angle: u.Quantity,
     ) -> u.Quantity:
-        """Return filtered primary-coma covariance, in nm squared OPD.
+        """Return filtered coma covariance, in nm squared OPD.
 
         Args:
             x1: First field direction's x-coordinate in angular units.
@@ -739,8 +756,8 @@ class CovarianceFunctions:
 
         Returns:
             Covariance in square nanometres of OPD, with shape
-            ``(*broadcast_shape, 2, 2)``. Matrix rows follow the first direction's
-            x/y components and columns follow the second's.
+            ``(*broadcast_shape, n_coma, n_coma)``. Matrix rows and columns
+            follow the coma components of their directions.
 
         Raises:
             TypeError: If field coordinates or zenith angle lack physical quantities.
@@ -770,8 +787,8 @@ class CovarianceFunctions:
 
         Returns:
             Covariance in milliarcseconds times nanometres of OPD, with shape
-            ``(*broadcast_shape, 2, 2)``. Matrix rows follow the first direction's
-            x/y components and columns follow the second's.
+            ``(*broadcast_shape, 2, n_coma)``. Matrix rows are tilt x/y.
+            Columns follow the coma order as described above.
 
         Raises:
             TypeError: If field coordinates or zenith angle lack physical quantities.
@@ -803,8 +820,8 @@ class CovarianceFunctions:
 
         Returns:
             Covariance in milliarcseconds times nanometres of OPD, with shape
-            ``(*broadcast_shape, 2, 2)``. Matrix rows follow the first direction's
-            x/y components and columns follow the second's.
+            ``(*broadcast_shape, 2, n_coma)``. Matrix rows are tilt x/y.
+            Columns follow the coma components of the second direction.
 
         Raises:
             TypeError: If field coordinates or zenith angle lack physical quantities.
@@ -934,14 +951,17 @@ def build_covariance_calibration(
     dtype = validate_psf_dtype(dtype)
     coordinate_precision = coarsest_precision(dtype, *(plane.dtype for plane in planes))
     planes = [
+        plane if plane.dtype == dtype else
         replace(plane, dtype=dtype, controller=replace(plane.controller, dtype=dtype))
         for plane in planes
     ]
     first = planes[0]
     if len({float(p.zenith_angle.value) for p in planes}) != len(planes):
         raise ValueError("duplicate measured zenith planes")
-    rectangular = []
-    for plane in planes:
+    arrays = {}
+    grid_checks = []
+    diagnostics = []
+    for index, plane in enumerate(planes):
         if (
             not np.array_equal(plane.positions.value, first.positions.value)
             or plane.dtype != first.dtype
@@ -951,46 +971,32 @@ def build_covariance_calibration(
             or plane.controller.frame_rate != first.controller.frame_rate
             or plane.frames != first.frames
             or plane.discard != first.discard
+            or plane.tables["C_Tc_Tc"].shape != first.tables["C_Tc_Tc"].shape
         ):
             raise ValueError(
                 "incompatible covariance directions, timing, controller or measurement settings"
             )
-        rectangular.append(
-            rectangular_tables(
-                {
-                    **{name: value.value for name, value in plane.tables.items()},
-                    "positions_arcsec": plane.positions.value,
-                    "strengths": np.array(plane.settings.feedback, dtype=plane.dtype),
-                }
-            )
+        rectangular = rectangular_tables(
+            {
+                **{name: value.value for name, value in plane.tables.items()},
+                "positions_arcsec": plane.positions.value,
+                "strengths": np.array(plane.settings.feedback, dtype=plane.dtype),
+            }
         )
-    reference = rectangular[0]
-    arrays = {
-        name: np.stack([item[name] for item in rectangular]) for name in FUNCTIONS
-    }
-    arrays.update(
-        {
-            name: reference[name]
-            for name in (
-                "x_arcsec",
-                "y_arcsec",
-                "strengths",
-                "measured_mask",
-                "source_mapping",
-            )
-        }
-    )
-    angles = np.array([plane.zenith_angle.value for plane in planes], dtype=first.dtype)
-    arrays.update(zenith_deg=angles, airmass=1 / np.cos(np.deg2rad(angles)))
-    model = CovarianceFunctions._from_arrays(
-        arrays, first.controller, first.discard, first.dtype, coordinate_precision,
-        atmosphere=atmosphere,
-    )
-    errors = {}
-    for plane in planes:
+        if index == 0:
+            arrays.update({name: value for name, value in rectangular.items() if name not in FUNCTIONS})
+            arrays.update({
+                name: np.empty((len(planes), *rectangular[name].shape), dtype=dtype)
+                for name in FUNCTIONS
+            })
+        for name in FUNCTIONS:
+            arrays[name][index] = rectangular[name]
+        del rectangular
+        angle = float(plane.zenith_angle.value)
         points = plane.positions.value
+        tables = plane.tables
         for name, (left, right, _) in FUNCTIONS.items():
-            maximum = 0.0
+            samples = []
             for i, j in (
                 (0, 0),
                 (0, len(points) - 1),
@@ -1004,25 +1010,35 @@ def build_covariance_calibration(
                 if right:
                     args.append(plane.settings.feedback[-1])
                     index.append(len(plane.settings.feedback) - 1)
-                actual = model._interpolator.evaluate(
-                    name, args, plane.zenith_angle.value
-                )
-                expected = plane.tables[name].value[tuple(index)]
-                scale = max(float(np.linalg.norm(expected)), np.finfo(float).tiny)
-                maximum = max(maximum, float(np.linalg.norm(actual - expected) / scale))
-            if maximum > max(1e-12, 16 * np.finfo(first.dtype).eps):
-                raise ValueError(
-                    f"interpolation did not reproduce grid values for {name}"
-                )
-            errors[f"za{plane.zenith_angle.value:g}_{name}"] = maximum
+                samples.append((args, tables[name].value[tuple(index)].copy()))
+            grid_checks.append((angle, name, samples))
+        diagnostics.append(json_metadata(plane.diagnostics))
+    angles = np.array([plane.zenith_angle.value for plane in planes], dtype=dtype)
+    controller, discard = first.controller, first.discard
+    # Keep only the sampled checks while the interpolator takes its array copies.
+    del planes, first, plane, tables
+    arrays.update(zenith_deg=angles, airmass=1 / np.cos(np.deg2rad(angles)))
+    model = CovarianceFunctions._from_arrays(
+        arrays, controller, discard, dtype, coordinate_precision, atmosphere=atmosphere,
+    )
+    errors = {}
+    for angle, name, samples in grid_checks:
+        maximum = 0.0
+        for query, expected in samples:
+            actual = model._interpolator.evaluate(name, query, angle)
+            scale = max(float(np.linalg.norm(expected)), np.finfo(float).tiny)
+            maximum = max(maximum, float(np.linalg.norm(actual - expected) / scale))
+        if maximum > max(1e-12, 16 * np.finfo(dtype).eps):
+            raise ValueError(f"interpolation did not reproduce grid values for {name}")
+        errors[f"za{angle:g}_{name}"] = maximum
     return CovarianceCalibrationResult(
         model=model,
         diagnostics={
             "grid_point_scaled_errors": errors,
-            "za_count": len(planes),
+            "za_count": len(angles),
             "array_bytes": sum(value.nbytes for value in arrays.values()),
             "joint_query": joint_query_check(model._interpolator),
-            "plane_diagnostics": [json_metadata(plane.diagnostics) for plane in planes],
+            "plane_diagnostics": diagnostics,
         },
     )
 
@@ -1061,7 +1077,10 @@ def save_covariance_calibration(
     }
     if model.atmosphere is not None:
         metadata["atmosphere"] = _atmosphere_header(model.atmosphere)
-    save_product(path, _KIND, metadata, model._interpolator.arrays, diagnostics=diagnostics)
+    save_product(
+        path, _KIND, metadata, model._interpolator.arrays, diagnostics=diagnostics,
+        version=3 if model.coma_components == 6 else 2,
+    )
 
 
 def load_covariance_calibration(path: str | Path) -> CovarianceFunctions:
@@ -1098,6 +1117,9 @@ def load_covariance_calibration(path: str | Path) -> CovarianceFunctions:
     dtype = validate_psf_dtype(header.get("precision", arrays["C_t_t"].dtype))
     if dtype != arrays["C_t_t"].dtype:
         raise ValueError("covariance array file precision disagrees with header")
+    components = 6 if header["version"] == 3 else 2
+    if arrays["C_Tc_Tc"].shape[-1:] != (components,):
+        raise ValueError("covariance array layout disagrees with product version")
     controller = _HybridFixedGainIntegrator(
         dtype=dtype,
         gain=header["controller"]["gain"],
@@ -1137,7 +1159,7 @@ def save_covariance_measurements(
         bootstrap = {}
     header = {
         "schema": _MEASUREMENTS,
-        "version": 2,
+        "version": 3 if measurements.tables["C_Tc_Tc"].shape[-1] == 6 else 2,
         "precision": measurements.dtype.name,
         "units": _UNITS,
         "zenith_angle_deg": float(measurements.zenith_angle.value),
@@ -1192,14 +1214,16 @@ def load_covariance_measurements(path: str | Path) -> CovarianceCalibrationMeasu
         }
         if (
             set(header)
-            != expected | ({"precision"} if header.get("version") == 2 else set())
+            != expected | ({"precision"} if header.get("version") in (2, 3) else set())
             or header["schema"] != _MEASUREMENTS
             or type(header["version"]) is not int
-            or header["version"] not in (1, 2)
+            or header["version"] not in (1, 2, 3)
             or header["units"] != _UNITS
             or set(saved.files) != set(FUNCTIONS) | {"__header__", "positions_arcsec"}
         ):
             raise ValueError("invalid covariance measurement schema/units/fields")
+        if (header["version"] == 3) != (saved["C_Tc_Tc"].shape[-1:] == (6,)):
+            raise ValueError("covariance measurement version and component count disagree")
         dtype = validate_psf_dtype(header.get("precision", saved["C_t_t"].dtype))
         controller = header["controller"]
         if set(controller) != {"gain", "delay", "frame_rate_hz"}:

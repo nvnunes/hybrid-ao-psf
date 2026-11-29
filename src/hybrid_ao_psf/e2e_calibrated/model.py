@@ -126,6 +126,8 @@ class E2ECalibratedModel(BaseModel):
             )
         covariance_controller = self.covariance.controller
         sensing_controller = self.sensing.controller
+        if self.covariance.coma_components != 2 * self.coma.num_orders:
+            raise ValueError("covariance and WFS response coma orders differ")
         if (
             covariance_controller.delay != sensing_controller.delay
             or covariance_controller.gain != sensing_controller.gain
@@ -237,8 +239,8 @@ class E2ECalibratedModel(BaseModel):
                 photons_per_frame=photons_per_frame, ee=metrics.ee, fwhm=metrics.fwhm
             )
         )
-        if np.any(photons_per_frame.value <= 0) or np.any(coma_responses.value <= 0):
-            raise ValueError("positive photon counts and coma response required")
+        if np.any(photons_per_frame.value <= 0):
+            raise ValueError("positive photon counts required")
         _check_psd_covariance(
             reconstructor_noise_prior.value, "reconstructor_noise_covariance"
         )
@@ -354,6 +356,12 @@ def _compute_calibrated_command_covariances(
     projected_reconstructors = np.einsum(
         "pab,gbc->gpac", scalar_feedback.projectors, control.reconstructor_blocks
     )
+    if coma_responses.ndim == 1:
+        coma_responses = coma_responses[:, None]
+    projected_coma = (
+        projected_reconstructors[:, :, :, None, :]
+        * coma_responses[:, None, None, :, None]
+    ).reshape(*projected_reconstructors.shape[:3], -1)
     atmospheric_command = np.zeros((2, 2), dtype=dtype)
     ho_command = np.zeros_like(atmospheric_command)
     atmospheric_ho_command = np.zeros_like(atmospheric_command)
@@ -363,6 +371,7 @@ def _compute_calibrated_command_covariances(
     for i, (xi, yi) in enumerate(ngs_positions):
         for p, b1 in enumerate(strengths):
             left = projected_reconstructors[i, p]
+            left_coma = projected_coma[i, p]
             science_query = (science_x, science_y, xi, yi, b1)
             science_atmospheric_command += (
                 sensing_gains[i]
@@ -370,13 +379,13 @@ def _compute_calibrated_command_covariances(
                 @ left.T
             )
             science_ho_command += (
-                coma_responses[i]
-                * covariance.C_t_Tc(*science_query, zenith_angle=zenith_angle).value
-                @ left.T
+                covariance.C_t_Tc(*science_query, zenith_angle=zenith_angle).value
+                @ left_coma.T
             )
             for g, (xg, yg) in enumerate(ngs_positions):
                 for q, b2 in enumerate(strengths):
                     right = projected_reconstructors[g, q].T
+                    right_coma = projected_coma[g, q].T
                     ngs_pair_query = (xi, yi, xg, yg, b1, b2)
                     atmospheric_command += (
                         sensing_gains[i]
@@ -388,22 +397,19 @@ def _compute_calibrated_command_covariances(
                         @ right
                     )
                     ho_command += (
-                        coma_responses[i]
-                        * coma_responses[g]
-                        * left
+                        left_coma
                         @ covariance.C_Tc_Tc(
                             *ngs_pair_query, zenith_angle=zenith_angle
                         ).value
-                        @ right
+                        @ right_coma
                     )
                     atmospheric_ho_command += (
                         sensing_gains[i]
-                        * coma_responses[g]
                         * left
                         @ covariance.C_Tt_Tc(
                             *ngs_pair_query, zenith_angle=zenith_angle
                         ).value
-                        @ right
+                        @ right_coma
                     )
     science_tilt = covariance.C_t_t(
         science_x, science_y, science_x, science_y, zenith_angle=zenith_angle

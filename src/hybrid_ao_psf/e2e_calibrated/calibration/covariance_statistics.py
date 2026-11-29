@@ -21,6 +21,12 @@ NORMALIZATION = {
 }
 
 
+def component_shape(name: str, coma_components: int) -> tuple[int, int]:
+    """Return the trailing tilt/OPD component counts for one covariance table."""
+    first, second = name[2:].split("_")
+    return tuple(coma_components if signal == "Tc" else 2 for signal in (first, second))
+
+
 @dataclass(frozen=True)
 class FilterSettings:
     """The declared fixed integrator and common PH covariance window.
@@ -76,8 +82,8 @@ class FilterSettings:
 class HistoryArrays:
     """Frame-last numerical view; units are supplied by the calling calibration.
 
-    tilt and coma have shape (directions, 2, frames); positions are Cartesian
-    field coordinates. This view carries no simulator configuration or timing.
+    Tilt and coma use (directions, components, frames) in physical axis order.
+    Positions are Cartesian field coordinates.
     """
 
     tilt: np.ndarray
@@ -176,7 +182,10 @@ class PooledCovariances:
         if (
             t.ndim != 3
             or ft.ndim != 4
-            or fc.shape != ft.shape
+            or fc.ndim != 4
+            or fc.shape[:2] != ft.shape[:2]
+            or fc.shape[-1] != ft.shape[-1]
+            or fc.shape[2] not in (2, 6)
             or t.shape[1] != 2
             or ft.shape[2] != 2
             or t.shape[0] != ft.shape[0]

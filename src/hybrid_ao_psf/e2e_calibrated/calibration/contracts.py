@@ -96,7 +96,9 @@ class CovarianceTelemetry(_PhysicalRecord):
         positions: Distinct Cartesian field coordinates, (directions,2).
         frame_rate: Positive scalar cadence; every sample is one LO frame.
         tilt: Atmospheric tilt, (realizations,frames,directions,2), angular.
-        coma: Aligned primary-coma OPD coefficients, same shape, length.
+        coma: Aligned OPD coefficients, with the same first three axes as
+            tilt and either two primary-coma components or six components
+            ordered (3x, 3y, 5x, 5y, 7x, 7y).
             The unit-pupil-RMS basis is orthogonal to piston and tilt, after
             common HO correction and before science-specific correction.
 
@@ -137,10 +139,12 @@ class CovarianceTelemetry(_PhysicalRecord):
         if (
             self.tilt.shape[1] < 3
             or self.tilt.shape[2:] != self.positions.shape
-            or self.coma.shape != self.tilt.shape
+            or self.coma.shape[:3] != self.tilt.shape[:3]
+            or self.coma.shape[-1] not in (2, 6)
         ):
             raise ValueError(
-                "tilt/coma must align as (realizations,frames,directions,2), with >=3 frames"
+                "tilt and coma must share (realizations,frames,directions), with >=3 "
+                "frames and respectively 2 tilt and 2 or 6 coma components"
             )
 
 
@@ -152,7 +156,7 @@ class ComaWavefronts(_PhysicalRecord):
         dtype: Real calculation/state precision, float32 by default or float64.
         wavefront: OPD length, (samples,height,width), piston/TT removed and
             zero outside pupil; after common HO, before science correction.
-        coma: Primary-coma OPD length, (samples,2), in the telemetry basis.
+        coma: OPD coefficients (samples,2) or (samples,6), in telemetry mode order.
         pupil: Nonempty boolean (height,width) mask; rows/columns are +y/+x.
     """
 
@@ -171,7 +175,8 @@ class ComaWavefronts(_PhysicalRecord):
             raise ValueError("pupil must be a nonempty 2D boolean mask")
         if (
             wavefront.shape[1:] != pupil.shape
-            or coma.shape != (len(wavefront), 2)
+            or len(coma) != len(wavefront)
+            or coma.shape[1] not in (2, 6)
             or np.any(wavefront.value[:, ~pupil] != 0)
         ):
             raise ValueError("wavefront, coma and pupil must be aligned")
@@ -431,7 +436,7 @@ class ComaResponseMeasurements(_PhysicalRecord):
 
     Attributes:
         dtype: Real calculation/state precision, float32 by default or float64.
-        coma: OPD coefficients (samples,2), uncentred.
+        coma: Uncentred OPD coefficients (samples,2) or (samples,6).
         magnitudes: Increasing grid (magnitudes,).
         tilt_mean: Angular noise means (samples,magnitudes,2).
         tilt_batches: Angular means (samples,magnitudes,batches,2), equal-sized
@@ -465,7 +470,7 @@ class ComaResponseMeasurements(_PhysicalRecord):
         if (
             n < 4
             or n % 2
-            or self.coma.shape != (n, 2)
+            or self.coma.shape[1] not in (2, 6)
             or m < 2
             or np.any(np.diff(self.magnitudes.value) <= 0)
             or self.tilt_mean.shape != (n, m, 2)

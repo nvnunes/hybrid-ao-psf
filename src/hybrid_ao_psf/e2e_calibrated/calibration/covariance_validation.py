@@ -64,6 +64,7 @@ def assembly_check(source: HistoryArrays, settings: FilterSettings) -> dict:
     basis = np.array([[1.0, 0.3], [0.1, 1.0]], dtype=dtype)
     inverse = np.linalg.inv(basis)
     projections = [np.outer(basis[:, p], inverse[p]) for p in range(2)]
+    coma_projection = np.tile(np.eye(2, dtype=dtype), (1, source.coma.shape[1] // 2))
     maximum, absolute = 0.0, 0.0
     for count in range(1, len(chosen) + 1):
         feedback = basis @ np.diag(b) @ inverse
@@ -78,8 +79,8 @@ def assembly_check(source: HistoryArrays, settings: FilterSettings) -> dict:
             np.zeros_like(source.tilt[0]),
         )
         coma = sum(
-            (h[i] * r @ source.coma[i] for i, r in enumerate(weights)),
-            np.zeros_like(source.coma[0]),
+            (h[i] * r @ coma_projection @ source.coma[i] for i, r in enumerate(weights)),
+            np.zeros_like(source.tilt[0]),
         )
 
         def simulate_loop(history, feedback):
@@ -107,7 +108,7 @@ def assembly_check(source: HistoryArrays, settings: FilterSettings) -> dict:
             for p, pp in enumerate(projections):
                 ip = 0 if p == 0 else len(grid_feedback) - 1
                 predicted_ka += tables["C_t_Tt"][0, i, ip] @ (pp @ ri).T
-                predicted_kc += h[i] * tables["C_t_Tc"][0, i, ip] @ (pp @ ri).T
+                predicted_kc += h[i] * tables["C_t_Tc"][0, i, ip] @ (pp @ ri @ coma_projection).T
                 for g, rg in enumerate(weights):
                     for q, pq in enumerate(projections):
                         iq = 0 if q == 0 else len(grid_feedback) - 1
@@ -117,11 +118,14 @@ def assembly_check(source: HistoryArrays, settings: FilterSettings) -> dict:
                             h[i]
                             * h[g]
                             * left
+                            @ coma_projection
                             @ tables["C_Tc_Tc"][i, g, ip, iq]
+                            @ coma_projection.T
                             @ right.T
                         )
                         predicted_ac += (
-                            h[g] * left @ tables["C_Tt_Tc"][i, g, ip, iq] @ right.T
+                            h[g] * left @ tables["C_Tt_Tc"][i, g, ip, iq]
+                            @ (right @ coma_projection).T
                         )
         d = predicted_kc - predicted_ac
         residual = (
@@ -332,10 +336,11 @@ def precision_report(
     the same filtered layout. Cardinalities explicitly define block boundaries.
     """
     unfiltered, filtered = 2 * direction_count, 2 * direction_count * strength_count
-    total = unfiltered + 2 * filtered
+    total = grams.shape[-1] if grams.ndim == 3 else 0
     if (
         direction_count < 1
         or strength_count < 1
+        or total - unfiltered - filtered not in (filtered, 3 * filtered)
         or grams.ndim != 3
         or grams.shape[1:] != (total, total)
         or not len(grams)
@@ -381,6 +386,10 @@ def precision_report(
     }
     block_errors = {}
     absolute_errors = {}
+    independent_half = (
+        pooled(np.arange(half)) - pooled(np.arange(half, len(grams))) if half else None
+    )
+    independent_blocks = {}
     for name, (left, right) in blocks.items():
         norm = max(np.linalg.norm(mean[left, right]), np.finfo(float).tiny)
         errors_block = (
@@ -391,6 +400,10 @@ def precision_report(
         absolute_errors[name] = np.percentile(
             errors_block * norm, [16, 50, 84]
         ).tolist()
+        independent_blocks[name] = (
+            float(np.linalg.norm(independent_half[left, right]) / norm)
+            if independent_half is not None else None
+        )
     return {
         "bootstrap_samples": BOOTSTRAP_DRAWS,
         "bootstrap_seed": BOOTSTRAP_SEED,
@@ -402,9 +415,10 @@ def precision_report(
         ).tolist(),
         "function_relative_frobenius_percentiles_16_50_84": block_errors,
         "function_absolute_frobenius_percentiles_16_50_84": absolute_errors,
+        "function_independent_half_relative_frobenius": independent_blocks,
         "independent_half_relative_frobenius": float(
             np.linalg.norm(
-                pooled(np.arange(half)) - pooled(np.arange(half, len(grams)))
+                independent_half
             )
             / max(np.linalg.norm(mean), np.finfo(float).tiny)
         )
@@ -438,16 +452,20 @@ def joint_query_check(model) -> dict:
         )
         for f, g, h in [(0.18, 0.64, 0.1), (0.53, 0.39, 0.45), (0.86, 0.13, 0.9)]
     ]
-    matrix = np.empty((18, 18), dtype=model.dtype)
+    coma_components = model.arrays["C_Tc_Tc"].shape[-1]
+    boundaries = (0, 2, 4, 4 + coma_components)
+    width = boundaries[-1]
+    matrix = np.empty((len(queries) * width, len(queries) * width), dtype=model.dtype)
     for i, (x, y, b) in enumerate(queries):
         for j, (xx, yy, bb) in enumerate(queries):
             for (left, right), name in names.items():
                 args = [x, y, xx, yy] + ([b] if left else []) + ([bb] if right else [])
                 block = getattr(model, name)(*args, zenith_deg=float(model.zeniths[0]))
-                row, col = 2 * (3 * i + left), 2 * (3 * j + right)
-                matrix[row : row + 2, col : col + 2] = block
+                row = slice(i * width + boundaries[left], i * width + boundaries[left + 1])
+                col = slice(j * width + boundaries[right], j * width + boundaries[right + 1])
+                matrix[row, col] = block
                 if left != right:
-                    matrix[col : col + 2, row : row + 2] = block.T
+                    matrix[col, row] = block.T
     symmetry = float(
         np.linalg.norm(matrix - matrix.T)
         / max(np.linalg.norm(matrix), np.finfo(float).tiny)

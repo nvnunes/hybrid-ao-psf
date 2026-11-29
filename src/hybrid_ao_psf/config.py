@@ -186,6 +186,7 @@ class HybridConfiguration(Configuration):
     def diagnostic_fields(self, level: DiagnosticsLevel | str) -> dict:
         """Declare one batch row from the configured PSF libraries and noise mode."""
         science_shape = ngs_shape = frames = None
+        coma_orders = 1
         if DiagnosticsLevel(level) is DiagnosticsLevel.DEBUG:
             self._check_prediction_paths()
             science_shape = BaseModel.load_science_psfs(self.science_psf_file, self.dtype).psf_shape
@@ -193,9 +194,14 @@ class HybridConfiguration(Configuration):
                 ngs_shape = _load_psf_source(self.ngs_psf_file, dtype=np.float64).psf_shape
                 if self.noise_model == "numerical":
                     frames = _noise_frames()
+            elif self.lo_model is LowOrderModel.E2E_CALIBRATED:
+                from .e2e_calibrated.calibration.coma import load_coma_calibration
+
+                coma_orders = load_coma_calibration(self.calibrated_inputs.coma_model).num_orders
         return diagnostic_fields(
             self.lo_model, level, dtype=self.dtype, psf_shape=science_shape,
             ngs_psf_shape=ngs_shape, noise_frames=frames,
+            coma_orders=coma_orders,
         )
 
     @property

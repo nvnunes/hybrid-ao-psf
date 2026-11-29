@@ -90,14 +90,17 @@ def _mastsel_fields(
     return specs
 
 
-def _calibrated_fields(dtype: str, num_ngs: int | None) -> dict[str, dict[str, Any]]:
+def _calibrated_fields(dtype: str, num_ngs: int | None, coma_orders: int = 1) -> dict[str, dict[str, Any]]:
     """Declare E2E diagnostics with known or batch-resolved NGS dimensions."""
     ngs_axis = "num_ngs" if num_ngs is None else num_ngs
     tilt_axes = ("num_ngs", 2) if num_ngs is None else (2 * num_ngs,)
+    if coma_orders not in (1, 3):
+        raise ValueError("E2E-Calibrated requires one or three coma orders")
+    coma_shape = (ngs_axis,) if coma_orders == 1 else (ngs_axis, coma_orders)
     return {
         **_metric_fields(dtype, ngs_axis),
         "photons_per_frame": _field(dtype, (ngs_axis,), "ph"),
-        "coma_response_coefficients": _field(dtype, (ngs_axis,), "mas / nm"),
+        "coma_response_coefficients": _field(dtype, coma_shape, "mas / nm"),
         "sensing_gains": _field(dtype, (ngs_axis,), "1"),
         "wfs_noise_variances": _field(dtype, (ngs_axis,), "mas2"),
         "reconstructor_noise_covariance": _field(dtype, tilt_axes + tilt_axes, "mas2"),
@@ -257,7 +260,9 @@ def _read_calibrated_prediction(
     mixture = values["displacement_distribution"]
     science_count = len(mixture["covariances"])
     num_ngs = len(values["ngs_metrics"]["ee"])
-    for path, spec in _calibrated_fields(dtype.name, num_ngs).items():
+    coma = values["coma_response_coefficients"]
+    coma_orders = coma.shape[1] if coma.ndim == 2 else 1
+    for path, spec in _calibrated_fields(dtype.name, num_ngs, coma_orders).items():
         value = values
         for name in path.split("/"):
             value = value[name]
@@ -354,6 +359,7 @@ def diagnostic_fields(
     num_ngs: int | None = None,
     ngs_psf_shape: tuple[int, int] | None = None,
     noise_frames: int | None = None,
+    coma_orders: int = 1,
 ) -> dict[str, dict[str, Any]]:
     """Declare the diagnostics a Hybrid simulation saves for a model and level.
 
@@ -368,6 +374,7 @@ def diagnostic_fields(
         ngs_psf_shape: NGS image dimensions for HO PSF-Driven debug output.
         noise_frames: Retained numerical displacement frames for HO debug.
             Omit for Gaussian blur. A mixed batch uses its maximum history length.
+        coma_orders: Number of fitted E2E-Calibrated coma orders for debug.
 
     Returns:
         AO Core field declarations keyed by paths relative to /diagnostics.
@@ -409,7 +416,7 @@ def diagnostic_fields(
         specs.update(
             {
                 f"e2e_calibrated/{name}": spec
-                for name, spec in _calibrated_fields(precision, num_ngs).items()
+                for name, spec in _calibrated_fields(precision, num_ngs, coma_orders).items()
             }
         )
     if debug:

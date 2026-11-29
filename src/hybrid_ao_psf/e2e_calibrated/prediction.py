@@ -73,7 +73,7 @@ class E2ELowOrderDiagnostics:
                 self.ngs.coma_response_coefficients,
                 u.mas / u.nm,
                 "coma_response_coefficients",
-                1,
+                self.ngs.coma_response_coefficients.ndim,
                 dtype=dtype,
             ),
             reconstructor_noise_covariance=_quantity(
@@ -233,10 +233,12 @@ def _check_saved_prediction(prediction: E2ELowOrderPrediction) -> None:
     ):
         if not np.allclose(actual, expected, rtol=tolerance, atol=1e-8):
             raise ValueError(error)
-    if np.any(ngs.photons_per_frame.value <= 0) or np.any(
-        ngs.coma_response_coefficients.value <= 0
-    ):
-        raise ValueError("positive photon counts and coma response required")
+    coma = ngs.coma_response_coefficients.value
+    if coma.shape not in ((len(ngs.photons_per_frame),), (len(ngs.photons_per_frame), 3)):
+        raise ValueError("coma responses must contain one or three orders per NGS")
+    primary = coma if coma.ndim == 1 else coma[:, 0]
+    if np.any(ngs.photons_per_frame.value <= 0) or np.any(primary <= 0):
+        raise ValueError("positive photon counts and primary coma response required")
 
     scales = diagnostics.noise_covariance_scales
     _check_noise_scales(distribution.weights, scales)
