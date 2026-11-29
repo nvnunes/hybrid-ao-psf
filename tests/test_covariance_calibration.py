@@ -1,5 +1,6 @@
 """Independent pooled moments and physical six-function interpolation checks."""
 
+import json
 from dataclasses import replace
 
 import numpy as np
@@ -177,6 +178,13 @@ def test_measurement_and_model_roundtrip_unequal_realizations(measured, tmp_path
         )
     model_path = tmp_path / "model.json"
     save_covariance_calibration(built.model, model_path)
+    manifest = json.loads(model_path.read_text())
+    assert manifest["version"] == 4
+    assert manifest["coma_components"] == 2
+    measured_axes = 2 * len(record.positions)
+    with np.load(tmp_path / manifest["array_file"]) as packed:
+        assert packed["C_t_t"].shape == (2, measured_axes * (measured_axes + 1) // 2)
+        assert packed["C_t_Tc"].shape == (2, measured_axes, 3 * measured_axes)
     model = load_covariance_calibration(model_path)
     np.testing.assert_array_equal(model.zenith_angles.value, [20, 40])
     assert model.atmosphere.reference_wavelength == atmosphere.reference_wavelength
@@ -202,6 +210,28 @@ def test_measurement_and_model_roundtrip_unequal_realizations(measured, tmp_path
         model.feedback.flags.writeable = True
     with pytest.raises(TypeError):
         model.C_t_t(*[float(x.value) for x in args], zenith_angle=20 * u.deg)
+
+    x1, y1, x2, y2 = np.array([[-1, 0.25], [-1, 0.5], [1, -0.5], [1, -0.25]]) * u.arcsec
+    zenith = [20, 37] * u.deg
+    for name, feedback in {
+        "C_t_t": (),
+        "C_t_Tt": (1.25,),
+        "C_t_Tc": (1.25,),
+        "C_Tt_Tt": (0.7, 1.25),
+        "C_Tt_Tc": (0.7, 1.25),
+        "C_Tc_Tc": (0.7, 1.25),
+    }.items():
+        actual = getattr(model, name)(x1, y1, x2, y2, *feedback, zenith_angle=zenith)
+        expected = getattr(built.model, name)(x1, y1, x2, y2, *feedback, zenith_angle=zenith)
+        np.testing.assert_allclose(actual.value, expected.value, rtol=1e-14, atol=1e-14)
+        table = model.normalized_tables[name]
+        np.testing.assert_allclose(table.value, built.model.normalized_tables[name].value)
+        assert not table.value.flags.writeable
+
+    malformed = model_path.with_name("malformed.json")
+    malformed.write_text(json.dumps(dict(manifest, coma_components=6)))
+    with pytest.raises(ValueError, match="invalid normalized covariance table"):
+        load_covariance_calibration(malformed)
 
 
 def test_cadence_and_insufficient_settled_window_rejected():

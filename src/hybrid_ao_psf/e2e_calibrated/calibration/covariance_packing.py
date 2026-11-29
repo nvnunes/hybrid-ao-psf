@@ -1,0 +1,178 @@
+"""Store measured covariance pairs and evaluate the rectangular grid from them."""
+
+from itertools import product
+
+import numpy as np
+
+from .covariance_statistics import FUNCTIONS, component_shape
+
+_AUTOCOVARIANCES = {"C_t_t", "C_Tt_Tt", "C_Tc_Tc"}
+
+
+def _triangle_index(size, row, column):
+    """Index the upper triangle in row order, including the diagonal."""
+    first, second = np.minimum(row, column), np.maximum(row, column)
+    return first * (2 * size - first + 1) // 2 + second - first
+
+
+class PackedCovarianceGrid:
+    """Map each interpolation corner to measured field, feedback and component indices."""
+
+    def __init__(self, name, axes, source_mapping, coma_components):
+        self.axes = tuple(np.asarray(axis, dtype=float) for axis in axes)
+        self.mapping = np.asarray(source_mapping, dtype=np.intp)
+        self.left_filtered, self.right_filtered, _ = FUNCTIONS[name]
+        self.left_components, self.right_components = component_shape(
+            name, coma_components
+        )
+        self.left_strengths = len(axes[5]) if self.left_filtered else 1
+        self.right_strengths = len(axes[-1]) if self.right_filtered else 1
+        count = int(self.mapping.max()) + 1
+        self.rows = count * self.left_strengths * self.left_components
+        self.columns = count * self.right_strengths * self.right_components
+        self.symmetric = name in _AUTOCOVARIANCES
+
+    @property
+    def shape(self):
+        dimensions = (
+            (self.rows * (self.rows + 1) // 2,)
+            if self.symmetric
+            else (self.rows, self.columns)
+        )
+        return (len(self.axes[0]), *dimensions)
+
+    def _values(self, packed, plane, row, column):
+        if self.symmetric:
+            return packed[plane, _triangle_index(self.rows, row, column)]
+        return packed[plane, row, column]
+
+    def evaluate(self, packed, points):
+        """Apply the rectangular multilinear weights to packed corner values."""
+        points = np.asarray(points, dtype=float)
+        nodes = []
+        for axis, coordinate in zip(self.axes, points.T, strict=True):
+            if len(axis) == 1:
+                nodes.append(((np.zeros(len(points), dtype=np.intp), 1.0),))
+                continue
+            lower = np.clip(
+                np.searchsorted(axis, coordinate, side="right") - 1, 0, len(axis) - 2
+            )
+            fraction = (coordinate - axis[lower]) / (axis[lower + 1] - axis[lower])
+            nodes.append(((lower, 1.0 - fraction), (lower + 1, fraction)))
+
+        left_components = np.arange(self.left_components)[None, :, None]
+        right_components = np.arange(self.right_components)[None, None, :]
+        result = np.zeros((len(points), self.left_components, self.right_components))
+        for corner in product(*nodes):
+            indices, fractions = zip(*corner)
+            plane, x1, y1, x2, y2, *feedback = indices
+            b1 = feedback[0] if self.left_filtered else 0
+            b2 = feedback[-1] if self.right_filtered else 0
+            first = (
+                self.mapping[x1, y1] * self.left_strengths + b1
+            ) * self.left_components
+            second = (
+                self.mapping[x2, y2] * self.right_strengths + b2
+            ) * self.right_components
+            row = first[:, None, None] + left_components
+            column = second[:, None, None] + right_components
+            weight = np.ones(len(points))
+            for fraction in fractions:
+                weight *= fraction
+            result += (
+                self._values(packed, plane[:, None, None], row, column)
+                * weight[:, None, None]
+            )
+        return result
+
+    def pack(self, dense, measured_mask):
+        """Pack the normalized measured pairs from a dense covariance table."""
+        mapping = self.mapping.ravel()
+        measured = np.flatnonzero(measured_mask)
+        measured = measured[np.argsort(mapping[measured])]
+        filled = np.flatnonzero(~measured_mask)
+        cells = len(mapping)
+        blocks = dense.reshape(
+            len(dense),
+            cells,
+            cells,
+            self.left_strengths,
+            self.right_strengths,
+            self.left_components,
+            self.right_components,
+        )
+        packed = np.empty(self.shape, dtype=dense.dtype)
+        tolerance = 16 * np.finfo(dense.dtype).eps
+        rows_per_cell = self.left_strengths * self.left_components
+        columns = np.arange(self.columns)
+        for plane, (source, target) in enumerate(zip(blocks, packed, strict=True)):
+            for cell in filled:
+                representative = measured[mapping[cell]]
+                if not np.array_equal(
+                    source[cell], source[representative]
+                ) or not np.array_equal(source[:, cell], source[:, representative]):
+                    raise ValueError(
+                        "filled covariance nodes differ from their measured source"
+                    )
+            for cell, representative in enumerate(measured):
+                first = cell * rows_per_cell
+                rows = (
+                    source[representative, measured]
+                    .transpose(1, 3, 0, 2, 4)
+                    .reshape(rows_per_cell, self.columns)
+                )
+                if not self.symmetric:
+                    target[first : first + rows_per_cell] = rows
+                    continue
+                for row, values in enumerate(rows, start=first):
+                    start = _triangle_index(self.rows, row, row)
+                    target[start : start + self.rows - row] = values[row:]
+                indices = np.arange(first, first + rows_per_cell)[:, None]
+                restored = self._values(packed, plane, indices, columns)
+                if not np.allclose(
+                    rows, restored, rtol=0, atol=tolerance * np.max(np.abs(rows))
+                ):
+                    raise ValueError(
+                        "covariance autocovariance table is not symmetric to roundoff"
+                    )
+        return packed
+
+    def expand(self, packed):
+        """Reconstruct a dense normalized table for explicit table inspection."""
+        shape = tuple(len(axis) for axis in self.axes) + (
+            self.left_components,
+            self.right_components,
+        )
+        dense = np.empty(shape, dtype=packed.dtype)
+        mapping = self.mapping.ravel()
+        cells = len(mapping)
+        rows = mapping[
+            :, None
+        ] * self.left_strengths * self.left_components + np.arange(
+            self.left_strengths * self.left_components
+        )
+        columns = (
+            mapping[:, None] * self.right_strengths * self.right_components
+            + np.arange(self.right_strengths * self.right_components)
+        ).ravel()
+        blocks = dense.reshape(
+            len(dense),
+            cells,
+            cells,
+            self.left_strengths,
+            self.right_strengths,
+            self.left_components,
+            self.right_components,
+        )
+        for plane, table in enumerate(blocks):
+            for cell, row in enumerate(rows):
+                values = self._values(packed, plane, row[:, None], columns)
+                table[cell] = values.reshape(
+                    self.left_strengths,
+                    self.left_components,
+                    cells,
+                    self.right_strengths,
+                    self.right_components,
+                ).transpose(2, 0, 3, 1, 4)
+        dense.setflags(write=False)
+        return dense.view()

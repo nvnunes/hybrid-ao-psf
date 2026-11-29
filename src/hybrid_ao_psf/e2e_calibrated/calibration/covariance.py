@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from types import MappingProxyType
 
@@ -32,6 +33,7 @@ from .contracts import (
 )
 from .contracts import FixedGainIntegrator as _HybridFixedGainIntegrator
 from .covariance_grid import rectangular_tables
+from .covariance_packing import PackedCovarianceGrid
 from .covariance_statistics import (
     FUNCTIONS,
     NORMALIZATION,
@@ -337,28 +339,66 @@ def _readonly(value, dtype=None):
 class _CovarianceInterpolator:
     """Private canonical-unit evaluator used by numerical diagnostics and queries."""
 
-    def __init__(self, arrays, grid_precision=None):
-        self.grid_precision = (
-            arrays["C_t_t"].dtype
-            if grid_precision is None
-            else np.dtype(grid_precision)
-        )
-        self.dtype = validate_psf_dtype(arrays["C_t_t"].dtype)
-        self.arrays = {name: _readonly(value) for name, value in arrays.items()}
+    def __init__(self, arrays, grid_precision, coma_components, *, packed):
+        self.grid_precision = grid_precision
+        self.dtype = arrays["C_t_t"].dtype
+        self.coma_components = coma_components
+        self.packed = packed
+        self.arrays = {
+            name: _readonly(value) for name, value in arrays.items() if name not in FUNCTIONS
+        }
         self.x = self.arrays["x_arcsec"]
         self.y = self.arrays["y_arcsec"]
         self.zeniths = self.arrays["zenith_deg"]
         self.strengths = self.arrays["strengths"]
+        self._packed_grids = {}
         self._interpolators = {}
-        for name, (left, right, _) in FUNCTIONS.items():
-            axes = (
-                [self.arrays["airmass"], self.x, self.y, self.x, self.y]
-                + ([self.strengths] if left else [])
-                + ([self.strengths] if right else [])
-            )
-            self._interpolators[name] = RegularGridInterpolator(
-                axes, self.arrays[name], bounds_error=True
-            )
+        for name in FUNCTIONS:
+            axes = self._axes(name)
+            values = arrays[name]
+            if packed:
+                grid = self._packed_grid(name, axes)
+                shape = grid.shape
+            else:
+                shape = tuple(map(len, axes)) + component_shape(name, coma_components)
+            if values.shape != shape or values.dtype != self.dtype or not np.isfinite(values).all():
+                raise ValueError(f"invalid normalized covariance table {name}")
+            if packed:
+                # Packed tables are owned by the loader or precision conversion.
+                # Public table access expands independent arrays.
+                values.setflags(write=False)
+                self.arrays[name] = values
+                self._packed_grids[name] = grid
+                self._interpolators[name] = partial(grid.evaluate, values)
+            else:
+                self.arrays[name] = _readonly(values)
+                self._interpolators[name] = RegularGridInterpolator(
+                    axes, self.arrays[name], bounds_error=True
+                )
+
+    def _axes(self, name):
+        left, right, _ = FUNCTIONS[name]
+        return [self.arrays["airmass"], self.x, self.y, self.x, self.y] + [
+            self.strengths
+        ] * (left + right)
+
+    def _packed_grid(self, name, axes):
+        return PackedCovarianceGrid(
+            name, axes, self.arrays["source_mapping"], self.coma_components
+        )
+
+    def pack(self):
+        if self.packed:
+            return self.arrays
+        arrays = dict(self.arrays)
+        mask = arrays["measured_mask"]
+        for name in FUNCTIONS:
+            arrays[name] = self._packed_grid(name, self._axes(name)).pack(arrays[name], mask)
+        return arrays
+
+    def dense_table(self, name):
+        values = self.arrays[name]
+        return self._packed_grids[name].expand(values) if self.packed else values
 
     def evaluate(self, name, coordinates, zenith_deg):
         fields = np.broadcast_arrays(
@@ -383,11 +423,7 @@ class _CovarianceInterpolator:
             + (["b1"] if FUNCTIONS[name][0] else [])
             + (["b2"] if FUNCTIONS[name][1] else [])
         )
-        axes = (
-            [self.x, self.y, self.x, self.y]
-            + ([self.strengths] if FUNCTIONS[name][0] else [])
-            + ([self.strengths] if FUNCTIONS[name][1] else [])
-        )
+        axes = self._axes(name)[1:]
         for index, (label, value, axis) in enumerate(
             zip(names, args, axes, strict=True)
         ):
@@ -413,7 +449,7 @@ class _CovarianceInterpolator:
         )
         result = np.asarray(
             self._interpolators[name](points), dtype=self.dtype
-        ).reshape(*za.shape, *self.arrays[name].shape[-2:])
+        ).reshape(*za.shape, *component_shape(name, self.coma_components))
         left, right, _ = FUNCTIONS[name]
         scaling = 1
         if left:
@@ -427,6 +463,23 @@ class _CovarianceInterpolator:
         if name in FUNCTIONS:
             return lambda *args, zenith_deg: self.evaluate(name, args, zenith_deg)
         raise AttributeError(name)
+
+
+class _NormalizedTables(Mapping):
+    """Expose each dense table on demand without retaining expanded copies."""
+
+    def __init__(self, interpolator):
+        self._interpolator = interpolator
+
+    def __getitem__(self, name):
+        _, _, unit = FUNCTIONS[name]
+        return u.Quantity(self._interpolator.dense_table(name), u.Unit(unit), copy=False)
+
+    def __iter__(self):
+        return iter(FUNCTIONS)
+
+    def __len__(self):
+        return len(FUNCTIONS)
 
 
 @dataclass(frozen=True, init=False, eq=False)
@@ -464,6 +517,7 @@ class CovarianceFunctions:
         grid_precision: DTypeLike | None = None,
         *,
         atmosphere: AtmosphereConfig | None = None,
+        packed_coma_components: int | None = None,
     ) -> CovarianceFunctions:
         """Validate and own a rectangular interpolator for build, load, and preparation.
 
@@ -484,6 +538,8 @@ class CovarianceFunctions:
                 comparisons. The interpolator uses the coarsest of this, producer
                 precision, and the current table dtype.
             atmosphere: Complete nominal zenith profile, if recorded.
+            packed_coma_components: Coma axis size for an owned packed array bank.
+                Omit for dense tables.
 
         Returns:
             A provider with read-only array copies and interpolators at the
@@ -550,27 +606,19 @@ class CovarianceFunctions:
             or np.any(mapping >= count)
         ):
             raise ValueError("source mapping must reference actual measured directions")
-        coma_axis = arrays["C_Tc_Tc"].shape[-1:]
+        packed = packed_coma_components is not None
+        coma_axis = (
+            (packed_coma_components,) if packed else arrays["C_Tc_Tc"].shape[-1:]
+        )
         if coma_axis not in ((2,), (6,)):
             raise ValueError("covariance tables require 2 or 6 coma components")
         (coma_components,) = coma_axis
-        for name, (left, right, _) in FUNCTIONS.items():
-            expected = (
-                (len(za), *shape, *shape)
-                + ((len(b),) if left else ())
-                + ((len(b),) if right else ())
-                + component_shape(name, coma_components)
-            )
-            if (
-                arrays[name].shape != expected
-                or arrays[name].dtype != dtype
-                or not np.isfinite(arrays[name]).all()
-            ):
-                raise ValueError(f"invalid normalized covariance table {name}")
         result = object.__new__(cls)
         object.__setattr__(result, "_grid_precision", grid_precision)
         object.__setattr__(
-            result, "_interpolator", _CovarianceInterpolator(arrays, grid_precision)
+            result,
+            "_interpolator",
+            _CovarianceInterpolator(arrays, grid_precision, coma_components, packed=packed),
         )
         object.__setattr__(
             result, "_controller", _controller_at_precision(controller, dtype)
@@ -637,7 +685,7 @@ class CovarianceFunctions:
     @property
     def coma_components(self) -> int:
         """Number of coma coefficients, in radial-order then x/y order."""
-        return self._interpolator.arrays["C_Tc_Tc"].shape[-1]
+        return self._interpolator.coma_components
 
     @property
     def normalized_tables(self) -> Mapping[str, u.Quantity]:
@@ -645,15 +693,9 @@ class CovarianceFunctions:
 
         Axis order is airmass,x1,y1,x2,y2,optional b1/b2,axis1,axis2.
         Arrays use mas squared, nm squared OPD or mas*nm as appropriate.
+        A packed model expands each requested table for inspection.
         """
-        return MappingProxyType(
-            {
-                name: u.Quantity(
-                    self._interpolator.arrays[name], u.Unit(unit), copy=False
-                )
-                for name, (_, _, unit) in FUNCTIONS.items()
-            }
-        )
+        return _NormalizedTables(self._interpolator)
 
     def prepare(self, *, dtype: DTypeLike = np.float32) -> CovarianceFunctions:
         """Copy runtime arrays without rewriting the source or producer record.
@@ -680,6 +722,7 @@ class CovarianceFunctions:
             self.producer_dtype,
             self.grid_precision,
             atmosphere=self.atmosphere,
+            packed_coma_components=self.coma_components if self._interpolator.packed else None,
         )
 
     def _evaluate(self, name, coordinates, zenith_angle):
@@ -1049,7 +1092,7 @@ def build_covariance_calibration(
 def save_covariance_calibration(
     model: CovarianceFunctions | CovarianceCalibrationResult, path: str | Path
 ) -> None:
-    """Save one combined runtime interpolator to a JSON manifest, retaining measurements.
+    """Save the covariance model as a manifest and packed array file.
 
     Args:
         model: Fitted covariance interpolators to save.
@@ -1067,6 +1110,7 @@ def save_covariance_calibration(
     if not isinstance(model, CovarianceFunctions):
         raise TypeError("model must be CovarianceFunctions")
     metadata = {
+        "coma_components": model.coma_components,
         "units": _UNITS,
         "precision": model.dtype.name,
         "grid_precision": model.grid_precision.name,
@@ -1078,8 +1122,8 @@ def save_covariance_calibration(
     if model.atmosphere is not None:
         metadata["atmosphere"] = _atmosphere_header(model.atmosphere)
     save_product(
-        path, _KIND, metadata, model._interpolator.arrays, diagnostics=diagnostics,
-        version=3 if model.coma_components == 6 else 2,
+        path, _KIND, metadata, model._interpolator.pack(), diagnostics=diagnostics,
+        version=4,
     )
 
 
@@ -1097,18 +1141,22 @@ def load_covariance_calibration(path: str | Path) -> CovarianceFunctions:
         ValueError: If schema, array file identity, units or ranges are invalid.
     """
     header, arrays = load_product(path, _KIND)
+    packed = header["version"] == 4
+    expected = {
+        "schema",
+        "version",
+        "array_file",
+        "array_file_sha256",
+        "units",
+        "normalization",
+        "controller",
+        "discard",
+    }
+    if packed:
+        expected.add("coma_components")
     if (
         (set(header) - {"precision", "producer_precision", "grid_precision", "atmosphere"})
-        != {
-            "schema",
-            "version",
-            "array_file",
-            "array_file_sha256",
-            "units",
-            "normalization",
-            "controller",
-            "discard",
-        }
+        != expected
         or header["units"] != _UNITS
         or header["normalization"] != NORMALIZATION
         or set(header["controller"]) != {"gain", "delay", "frame_rate_hz"}
@@ -1117,8 +1165,11 @@ def load_covariance_calibration(path: str | Path) -> CovarianceFunctions:
     dtype = validate_psf_dtype(header.get("precision", arrays["C_t_t"].dtype))
     if dtype != arrays["C_t_t"].dtype:
         raise ValueError("covariance array file precision disagrees with header")
-    components = 6 if header["version"] == 3 else 2
-    if arrays["C_Tc_Tc"].shape[-1:] != (components,):
+    if packed:
+        components = header["coma_components"]
+        if type(components) is not int or components not in (2, 6):
+            raise ValueError("packed covariance requires 2 or 6 coma components")
+    elif arrays["C_Tc_Tc"].shape[-1:] != (6 if header["version"] == 3 else 2,):
         raise ValueError("covariance array layout disagrees with product version")
     controller = _HybridFixedGainIntegrator(
         dtype=dtype,
@@ -1134,6 +1185,7 @@ def load_covariance_calibration(path: str | Path) -> CovarianceFunctions:
         header.get("producer_precision"),
         header.get("grid_precision"),
         atmosphere=_atmosphere_from_header(header["atmosphere"]) if "atmosphere" in header else None,
+        packed_coma_components=components if packed else None,
     )
 
 

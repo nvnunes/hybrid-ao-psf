@@ -382,6 +382,13 @@ array file. Existing manifests still load using their recorded array file filena
 Serialize writers.
 New files respect the process umask and replacement preserves file permissions.
 
+Covariance version 4 stores measured field pairs with a map for the filled
+rectangular grid. The tilt, filtered tilt and filtered coma autocovariances
+each store one triangle per zenith. Cross-covariances retain both field axes
+and all their entries. Prediction reads these tables directly in packed form.
+The `normalized_tables` property expands each requested table for inspection.
+Older dense covariance archives remain readable.
+
 Loaders do not search native directories, infer another product generation,
 extrapolate calibrated ranges or use MASTSEL as a fallback. Model state is immutable;
 providers can be reused without exposing writable interpolation arrays.

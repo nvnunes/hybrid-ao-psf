@@ -630,9 +630,11 @@ def test_configured_native_free_loading_and_conflicts(synthetic, tmp_path, monke
         "science_positions": record.positions,
         "zenith_angle": 20 * u.deg,
     }
-    np.testing.assert_array_equal(
+    np.testing.assert_allclose(
         loaded.predict(**args).displacement_distribution.covariance,
         model.predict(**args).displacement_distribution.covariance,
+        rtol=8 * np.finfo(np.float64).eps,
+        atol=1e-14,
     )
     np.testing.assert_allclose(
         loaded.predict(

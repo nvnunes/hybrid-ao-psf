@@ -22,7 +22,7 @@ from .io import _digest, _read_calibration_manifest
 _PRODUCT_VERSIONS = {
     "hybrid-ao-psf-sensing-calibration": (3, 4),
     "hybrid-ao-psf-coma-response": (1, 2, 3),
-    "hybrid-ao-psf-covariance-functions": (1, 2, 3),
+    "hybrid-ao-psf-covariance-functions": (1, 2, 3, 4),
 }
 
 _ARRAY_FILE_STEMS = {
