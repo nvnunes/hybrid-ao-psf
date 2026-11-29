@@ -186,6 +186,47 @@ def test_calibrated_engine_matches_independent_mixture_and_roundtrip(
     assert np.linalg.norm(result.psfs - gaussian) / np.linalg.norm(result.psfs) > 1e-6
 
 
+@pytest.mark.parametrize("indices", [[0], [0, 8], [0, 8, 2]])
+def test_calibrated_gaussian_selects_sensing_by_ngs_count(synthetic, indices):
+    baseline, record = synthetic
+    response = baseline.sensing.response
+    arrays = dict(response._arrays)
+    arrays["gain"] = np.stack((arrays["gain"], 0.9 * arrays["gain"]), axis=-1)
+    variance = arrays["log_variance_mas2"]
+    arrays["log_variance_mas2"] = np.stack((variance, variance + np.log(1.4)), axis=-1)
+    wide = type(response)._from_arrays(
+        arrays, response.controller, response.photometry, response.field_radius,
+        response.magnitude_intervals.value,
+    )
+    blur = replace(baseline.sensing.blur, mixture_single_scale=1.0, mixture_multi_scale=1.0)
+    model = replace(baseline, sensing=replace(baseline.sensing, response=wide, blur=blur))
+    observation = request(record, indices)
+    result = simulate(observation, Science(np.float64), lo_model=model, diagnostics="debug")
+    debug = result.diagnostics.e2e_calibrated.diagnostics
+    old = response.predict(
+        positions=observation.ngs_positions, magnitudes=observation.ngs_magnitude,
+        zenith_angle=observation.zenith_angle,
+    )
+    multi = len(indices) > 1
+    np.testing.assert_allclose(debug.ngs.sensing.gain, old.gain * (0.9 if multi else 1))
+    np.testing.assert_allclose(debug.ngs.sensing.variance, old.variance * (1.4 if multi else 1))
+    old_debug = baseline.predict(
+        ngs_positions=observation.ngs_positions, ngs_magnitude=observation.ngs_magnitude,
+        science_positions=observation.science_positions, zenith_angle=observation.zenith_angle,
+        diagnostics_level="debug",
+    ).diagnostics
+    np.testing.assert_array_equal(debug.control.reconstructor, old_debug.control.reconstructor)
+    np.testing.assert_array_equal(debug.ngs.reconstructor_noise_covariance, old_debug.ngs.reconstructor_noise_covariance)
+    np.testing.assert_allclose(debug.control.feedback, old_debug.control.feedback * (0.9 if multi else 1))
+    np.testing.assert_allclose(
+        result.diagnostics.covariance.ctot, debug.covariances.noiseless + debug.covariances.noise_command,
+    )
+    expected = independent_blur(
+        result.diagnostics.psfs_ho, [1.0], result.diagnostics.covariance.ctot.value[:, None], 1.0,
+    )
+    np.testing.assert_allclose(result.psfs, expected, atol=1e-14)
+
+
 def test_e2e_validation_reports_covariance_and_psd_without_debug(synthetic, tmp_path):
     model, record = synthetic
     path = tmp_path / "validation.h5"

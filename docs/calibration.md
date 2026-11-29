@@ -150,12 +150,12 @@ planes. Fit coma with at least three distinct zenith angles.
 | `tilt_unshifted` | `(direction, magnitude, draw, 2)` | WFS tip/tilt in mas with the spot unshifted |
 | `tilt_shifted` | `(direction, magnitude, shift, draw, 2)` | WFS tip/tilt in mas for each displacement |
 
-The rows of `shifts` define the number and order of displacements. Calibration
-uses the amplitude that has one positive and one negative shift on each axis.
-Use one shift amplitude, one unshifted draw count and one shifted draw count
-across all zeniths. Set `BlockDraws` to a divisor of both draw counts with
-at least four shifted blocks. At each direction and magnitude, the same `draw`
-index in `tilt_shifted` identifies the same noise draw across all shifts.
+The rows of `shifts` define the measured displacements. For a multi-amplitude
+capture, include exactly one +x, −x, +y and −y row per positive amplitude.
+Store zero-offset draws in `tilt_unshifted`. Use the same amplitudes and
+draw counts at all zeniths. Set `BlockDraws` to a divisor of the unshifted and
+shifted draw counts with at least four shifted blocks. Preserve pairing
+between the positive and negative shifts of each amplitude and axis.
 
 Use the same fixed spot for every magnitude at a direction. Measure EE and
 FWHM with the spot-metric definitions used for the reconstructor grid. The blur
@@ -322,19 +322,34 @@ three-order fit reports this coefficient check as a diagnostic.
 
 ## Sensing Noise Simulation And Shape Fitting
 
-Call `statistics()` on a saved sensing measurement after loading it to inspect
-its local gain matrix and conditional noise covariance. `build_sensing_response()`
-streams retained point measurements into gain/log-variance interpolators and
-paired white-noise samples. Pass `magnitude_intervals` to the standalone
-`build_sensing_response()` function to declare nonuniform magnitude intervals.
-The response rejects unmeasured grid points, gaps and extrapolation.
-This intermediate response is not a complete runtime sensing model.
+Call `statistics()` on a saved sensing measurement to inspect the local gain
+matrix and zero-offset noise covariance. Pass `amplitude` if the measurement
+contains several signed amplitudes.
+
+With one shift amplitude, `build_sensing_response()` can fit the local gain
+and zero-offset variance for all asterisms. With a wider capture it fits
+separate responses for one and multiple NGS. The default sets are zero and
+±10, ±30, ±50 and ±70 mas for one NGS, and ±20 and ±40 mas for multiple NGS.
+Pass `displacement_sets` to use different measured sets. The gain is the scalar
+slope fitted across the selected offsets. Centre each offset's draws on their
+own mean and average their per-axis variances with equal weight per offset.
+
+The builder streams the gain and log-variance tables and retains paired
+white-noise samples for the selected offsets. Pass `magnitude_intervals`
+to declare nonuniform magnitude intervals. Interpolation is supported over
+measured grid cells and within the calibrated intervals.
 
 `simulate_sensing_noise()` accepts the prepared response, physical
 `SensingNoiseRequest` cases, and the fitted covariance and reconstructor models.
-The configured method uses the INI's history and settling controls. Simulation uses
+The configured `TelemetryCalibration` method uses the INI's history and
+settling controls and infers the captured amplitudes and sampling counts.
+When calling the standalone function on a wide capture, supply
+`SensingCalibrationSettings` with matching `displacement`, `zero_draws`,
+`gain_draws` and `block_draws`. Simulation uses
 the actual reconstructed feedback matrix and the fixed-gain delayed integrator,
-with one pooled mean after settling. `save_sensing_noise()` and
+with one pooled mean after settling. When separate sensing responses are
+available, it chooses the response and noise samples by asterism size and
+samples each selected offset with equal probability. `save_sensing_noise()` and
 `load_sensing_noise()` retain the histories and numerical inputs for offline
 fitting. `NoiseRealizations` sets the independent histories per case, and
 `NoiseFrames` sets the retained frames after `DiscardFrames`. Measured v_g supplies loop noise independently of the reconstruction
@@ -436,6 +451,8 @@ likelihood, family weights, bounds and four starting points. Callbacks use the
 selected precision; convergence status alone is not a distribution-accuracy
 check, particularly for nearly Gaussian mixtures at float32.
 
-Sensing model manifests use version 3 and declare `centring = "pooled"`.
-Sensing calibration reads and writes the current model and noise-history
-formats.
+Sensing manifests declare `centring = "pooled"`. Version 3 stores one
+gain and variance response for all asterisms. Version 4 stores separate
+responses in one-NGS, multi-NGS order on the final array axis. The
+measurement NPZs use version 3 for multiple captured amplitudes. Noise-history
+NPZs with two fitted responses use version 3 and record both displacement sets.

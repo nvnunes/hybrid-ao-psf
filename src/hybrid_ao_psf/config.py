@@ -27,6 +27,11 @@ from numpy.typing import DTypeLike
 
 from ._base_model import BaseModel
 from ._diagnostic_io import diagnostic_fields
+from ._sensing_offsets import (
+    MULTI_NGS_DISPLACEMENTS,
+    ONE_NGS_DISPLACEMENTS,
+    _read_sensing_displacement_sets,
+)
 from ._validation import validate_psf_dtype
 from .contracts import (
     DiagnosticsLevel,
@@ -102,8 +107,8 @@ class HybridConfiguration(Configuration):
     ngs_psf_file: Path | None = None
     dtype: DTypeLike = np.float32
     noise_model: str = "gaussian"
-    one_ngs_displacements: tuple[float, ...] = (0, 10, 30, 50, 70)
-    multi_ngs_displacements: tuple[float, ...] = (20, 40)
+    one_ngs_displacements: tuple[float, ...] = ONE_NGS_DISPLACEMENTS
+    multi_ngs_displacements: tuple[float, ...] = MULTI_NGS_DISPLACEMENTS
     lo_actuation_gain: float = 1.0
     reconstructor_noise_variance_multiplier: float = 1.0
 
@@ -499,32 +504,13 @@ def _calibrated_observation(ini_source: IniSource, configuration: HybridConfigur
     return replace(configuration, request=request)
 
 
-def _read_displacements(section, key, default):
-    """Read nonnegative angular magnitudes with at least one nonzero offset."""
-    values = (
-        np.asarray(default, dtype=float)
-        if key not in section
-        else read_ini_array(section, key, label=f"hybrid.{key}")
-    )
-    if (
-        values.ndim != 1
-        or not len(values)
-        or not np.isfinite(values).all()
-        or np.any(values < 0)
-        or not np.any(values > 0)
-    ):
-        raise ValueError(
-            f"hybrid.{key} requires nonnegative magnitudes including a nonzero displacement"
-        )
-    return tuple(float(value) for value in values)
-
-
 def _decode_ho_model_configuration(ini_source, physical, *, dtype):
     """Resolve physical model options without reading standalone observation inputs."""
     path, parser = ini_source.path, ini_source.parser
     if not parser.has_section(_HYBRID_SECTION):
         raise ValueError("Configuration requires [hybrid].")
     section = parser[_HYBRID_SECTION]
+    one_ngs_displacements, multi_ngs_displacements = _read_sensing_displacement_sets(section)
     allowed = {
         "Precision",
         "ScienceHOPSFPath",
@@ -577,12 +563,8 @@ def _decode_ho_model_configuration(ini_source, physical, *, dtype):
         noise_model=noise_model,
         lo_actuation_gain=float(actuation),
         reconstructor_noise_variance_multiplier=float(prior_multiplier),
-        one_ngs_displacements=_read_displacements(
-            section, "OneNGSDisplacements", (0, 10, 30, 50, 70)
-        ),
-        multi_ngs_displacements=_read_displacements(
-            section, "MultiNGSDisplacements", (20, 40)
-        ),
+        one_ngs_displacements=one_ngs_displacements,
+        multi_ngs_displacements=multi_ngs_displacements,
         ngs_magnitude_zeropoint=zeropoint,
     )
 

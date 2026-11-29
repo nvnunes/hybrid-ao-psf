@@ -191,12 +191,15 @@ def build_sensing_calibration(
             or measurement.controller.frame_rate != controller.frame_rate
         ):
             raise ValueError("measurement controller differs from response calibration")
+        if measurement.displacement_sets != response._displacement_sets:
+            raise ValueError("measurement displacement sets differ from response calibration")
         if any(
             getattr(measurement.settings, key) != getattr(response._sampling, key)
             for key in ("zero_draws", "gain_draws", "block_draws")
-        ) or measurement.settings.displacement.astype(
-            measurement.dtype
-        ) != response._displacement.astype(measurement.dtype):
+        ) or not np.array_equal(
+            measurement.settings.displacement.astype(measurement.dtype),
+            response._displacement.astype(measurement.dtype),
+        ):
             raise ValueError(
                 "measurement WFS sampling differs from response calibration"
             )
@@ -321,6 +324,7 @@ def save_sensing_calibration(
         },
         response._arrays,
         diagnostics=diagnostics,
+        version=4 if response._arrays['gain'].ndim == 5 else 3,
     )
 
 
@@ -360,6 +364,8 @@ def load_sensing_calibration(path: str | Path) -> SensingModel:
         != {"mixture_weight", "mixture_single_scale", "mixture_multi_scale"}
     ):
         raise ValueError("invalid sensing model fields, units or centring")
+    if (header["version"] == 4) != (arrays["gain"].ndim == 5):
+        raise ValueError("sensing product version and response layout disagree")
     dtype = validate_psf_dtype(header.get("precision", arrays["gain"].dtype))
     response = SensingResponseModel._from_arrays(
         arrays,

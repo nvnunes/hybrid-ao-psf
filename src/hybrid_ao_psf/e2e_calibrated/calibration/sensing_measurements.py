@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -14,6 +14,7 @@ from numpy.typing import DTypeLike
 from ..._io import atomic_output_path
 from ..._units import _angle, _quantity
 from ..._validation import validate_psf_dtype
+from .config import _sensing_amplitudes
 from .contracts import (
     CalibrationPhotometry,
     SensingWfsMeasurements,
@@ -168,7 +169,8 @@ class SensingCalibrationMeasurements(_PhysicalRecord):
         position: Cartesian angular x/y direction, shape (2,).
         magnitude: Scalar magnitude in the declared photometric convention.
         samples: Zero and signed-displacement angular WFS draws, retaining means.
-        displacement: Positive scalar angular displacement amplitude.
+        displacement: One positive angular shift amplitude or an increasing vector
+            matching the amplitude groups in the shifted draws.
         sampling: Effective native draw/batch counts and point seed.
         controller: Fixed delayed-integrator settings for subsequent simulation.
         photometry: Explicit incident-count conversion for this measured magnitude.
@@ -200,9 +202,7 @@ class SensingCalibrationMeasurements(_PhysicalRecord):
             "zenith_angle": _angle(self.zenith_angle, dtype=self.dtype),
             "position": position,
             "magnitude": magnitude,
-            "displacement": _quantity(
-                self.displacement, u.mas, "displacement", 0, dtype=self.dtype
-            ),
+            "displacement": _sensing_amplitudes(self.displacement, dtype=self.dtype),
         }
         if (self.ee is None) != (self.fwhm is None):
             raise ValueError("Supply EE and FWHM together.")
@@ -211,8 +211,6 @@ class SensingCalibrationMeasurements(_PhysicalRecord):
             values["fwhm"] = _quantity(self.fwhm, u.mas, "fwhm", 0, dtype=self.dtype)
             if not 0 < values["ee"].value <= 1 or values["fwhm"].value <= 0:
                 raise ValueError("Spot metrics require EE in (0, 1] and positive FWHM.")
-        if values["displacement"].value <= 0:
-            raise ValueError("positive displacement required")
         if (
             not isinstance(self.samples, SensingWfsMeasurements)
             or not isinstance(self.sampling, SensingWfsSampling)
@@ -230,23 +228,39 @@ class SensingCalibrationMeasurements(_PhysicalRecord):
         if self.samples.zero.shape != (
             self.sampling.zero_draws,
             2,
-        ) or self.samples.shifted.shape != (4, self.sampling.gain_draws, 2):
+        ) or self.samples.shifted.shape != (
+            4 * values["displacement"].size, self.sampling.gain_draws, 2
+        ):
             raise ValueError(
                 "sensing sample counts differ from their effective controls"
             )
         for name, value in values.items():
             object.__setattr__(self, name, value)
 
-    def statistics(self) -> WfsSensingStatistics:
+    def statistics(self, *, amplitude: u.Quantity | None = None) -> WfsSensingStatistics:
         """Calculate conditional noise and paired gain estimates without native I/O.
 
+        Args:
+            amplitude: One captured shift amplitude, required when several are
+                available.
+
         Returns:
-            Conditional noise covariance and scalar and matrix gain estimates
-            computed from the retained draws, plus the simulation noise samples.
+            Zero-offset noise covariance and local gain from the selected amplitude.
         """
+        amplitudes = np.atleast_1d(self.displacement)
+        if amplitude is None and len(amplitudes) == 1:
+            amplitude = amplitudes[0]
+        if amplitude is not None:
+            amplitude = _quantity(amplitude, u.mas, "amplitude", 0, dtype=self.dtype)
+        if amplitude is None or np.count_nonzero(amplitudes == amplitude) != 1:
+            raise ValueError("select one captured sensing amplitude")
+        index = int(np.flatnonzero(amplitudes == amplitude)[0])
+        samples = self.samples
+        if len(amplitudes) > 1:
+            samples = replace(samples, shifted=samples.shifted[4 * index:4 * (index + 1)])
         return _estimate_sensing_statistics(
-            self.samples,
-            displacement=self.displacement,
+            samples,
+            displacement=amplitude,
             block_draws=self.sampling.block_draws,
             dtype=self.dtype,
         )
@@ -269,7 +283,7 @@ def save_sensing_measurements(
         raise TypeError("unsupported sensing measurement type")
     header = {
         "schema": _KIND,
-        "version": 2,
+        "version": 2 if measurements.displacement.isscalar else 3,
         "precision": measurements.dtype.name,
         "units": {
             "position": "arcsec",
@@ -281,7 +295,7 @@ def save_sensing_measurements(
         "zenith_angle_deg": float(measurements.zenith_angle.value),
         "position_arcsec": measurements.position.value.tolist(),
         "magnitude": float(measurements.magnitude.value),
-        "displacement_mas": float(measurements.displacement.value),
+        "displacement_mas": measurements.displacement.value.tolist(),
         "sampling": measurements.sampling.__dict__,
         "controller": controller_header(measurements.controller),
         "photometry": photometry_header(measurements.photometry),
@@ -318,7 +332,7 @@ def load_sensing_measurements(path: str | Path) -> SensingCalibrationMeasurement
         validate_calibration_data_precision(header, saved)
         metrics = header.get("spot_metrics")
         if "spot_metrics" in header and (
-            header["version"] != 2
+            header["version"] not in (2, 3)
             or not isinstance(metrics, dict)
             or set(metrics) != {"ee", "fwhm_mas"}
         ):
@@ -328,7 +342,7 @@ def load_sensing_measurements(path: str | Path) -> SensingCalibrationMeasurement
                 set(header)
                 - (
                     {"precision", "spot_metrics"}
-                    if header.get("version") == 2
+                    if header.get("version") in (2, 3)
                     else set()
                 )
             )
@@ -346,7 +360,7 @@ def load_sensing_measurements(path: str | Path) -> SensingCalibrationMeasurement
             }
             or header["schema"] != _KIND
             or type(header["version"]) is not int
-            or header["version"] not in (1, 2)
+            or header["version"] not in (1, 2, 3)
             or header["units"]
             != {
                 "position": "arcsec",
@@ -356,6 +370,7 @@ def load_sensing_measurements(path: str | Path) -> SensingCalibrationMeasurement
                 "displacement": "mas",
             }
             or set(saved.files) != {"__header__", "zero", "shifted"}
+            or (header["version"] == 3) != isinstance(header["displacement_mas"], list)
         ):
             raise ValueError("invalid sensing measurement schema, units or fields")
         return SensingCalibrationMeasurements(
@@ -363,7 +378,7 @@ def load_sensing_measurements(path: str | Path) -> SensingCalibrationMeasurement
             zenith_angle=header["zenith_angle_deg"] * u.deg,
             position=header["position_arcsec"] * u.arcsec,
             magnitude=header["magnitude"] * u.mag,
-            displacement=header["displacement_mas"] * u.mas,
+            displacement=u.Quantity(header["displacement_mas"], u.mas),
             ee=None if metrics is None else metrics["ee"] * u.one,
             fwhm=None if metrics is None else metrics["fwhm_mas"] * u.mas,
             samples=SensingWfsMeasurements(

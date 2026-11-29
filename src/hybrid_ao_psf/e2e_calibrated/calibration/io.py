@@ -101,7 +101,10 @@ def save_calibration_data(
     else:
         raise TypeError("unsupported calibration data type")
     version = 2 if hasattr(data, "dtype") else 1
-    if kind in _COMA_DATA_KINDS and data.coma.shape[-1] == 6:
+    if (
+        (kind in _COMA_DATA_KINDS and data.coma.shape[-1] == 6)
+        or (kind == "sensing-wfs" and data.shifted.shape[0] > 4)
+    ):
         version = 3
     header = {
         "schema": "hybrid-ao-psf-calibration-samples",
@@ -204,8 +207,9 @@ def load_calibration_data(
             item.name: saved[item.name] for item in fields(cls) if item.name != "dtype"
         }
         has_higher_coma = header["kind"] in _COMA_DATA_KINDS and values["coma"].shape[-1:] == (6,)
-        if (header["version"] == 3) != has_higher_coma:
-            raise ValueError("calibration data version and coma component count disagree")
+        has_wider_shifts = header["kind"] == "sensing-wfs" and len(values["shifted"]) > 4
+        if (header["version"] == 3) != (has_higher_coma or has_wider_shifts):
+            raise ValueError("calibration data version and array layout disagree")
         if any(item.name == "dtype" for item in fields(cls)):
             values["dtype"] = header.get("precision", np.float64)
         for name, unit in units.items():

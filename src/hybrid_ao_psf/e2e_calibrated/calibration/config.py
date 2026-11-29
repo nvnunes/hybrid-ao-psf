@@ -14,6 +14,11 @@ from ao_core.models.config import AtmosphereConfig
 from astropy import units as u
 from numpy.typing import DTypeLike
 
+from ..._sensing_offsets import (
+    MULTI_NGS_DISPLACEMENTS,
+    ONE_NGS_DISPLACEMENTS,
+    _read_sensing_displacement_sets,
+)
 from ..._units import _quantity
 from ..._validation import validate_psf_dtype
 from .contracts import (
@@ -80,6 +85,21 @@ class ComaCalibrationSettings:
             raise ValueError("noise_seed must fit uint32")
 
 
+def _sensing_amplitudes(displacement, *, dtype=np.float64):
+    """Validate a local shift or the increasing amplitudes of aligned signed pairs."""
+    dimension = getattr(displacement, "ndim", 0)
+    if dimension not in (0, 1):
+        raise ValueError("sensing amplitudes must be scalar or one-dimensional")
+    displacement = _quantity(displacement, u.mas, "displacement", dimension, dtype=dtype)
+    amplitudes = np.atleast_1d(displacement.value)
+    if (
+        np.any(amplitudes <= 0) or np.any(np.diff(amplitudes) <= 0)
+        or (dimension == 1 and len(amplitudes) < 2)
+    ):
+        raise ValueError("sensing amplitudes must be positive and increasing")
+    return displacement
+
+
 @dataclass(frozen=True, kw_only=True)
 class SensingCalibrationSettings(_PhysicalRecord):
     """Fixed-spot draw and offline command-simulation controls.
@@ -92,7 +112,9 @@ class SensingCalibrationSettings(_PhysicalRecord):
         noise_realizations: Independent command histories per case.
         noise_frames: Retained simulation frames after settling.
         discard_frames: Initial simulation frames excluded from statistics.
-        displacement: Positive scalar angular imposed displacement amplitude.
+        displacement: Positive angular shift amplitude for live acquisition and
+            INI configuration. Offline settings can supply the increasing vector
+            of amplitudes recorded in saved telemetry.
     """
 
     zero_draws: int = 4096
@@ -112,10 +134,10 @@ class SensingCalibrationSettings(_PhysicalRecord):
             raise ValueError("sensing seed must fit uint31")
         for name in ("noise_realizations", "noise_frames", "discard_frames"):
             _count(getattr(self, name), name)
-        displacement = _quantity(self.displacement, u.mas, "displacement", 0)
-        if self.noise_frames < 4 or displacement.value <= 0:
+        displacement = _sensing_amplitudes(self.displacement)
+        if self.noise_frames < 4:
             raise ValueError(
-                "need >=4 simulation frames and positive finite displacement"
+                "need >=4 simulation frames"
             )
         object.__setattr__(self, "displacement", displacement)
 
@@ -170,6 +192,8 @@ class E2ECalibrationConfiguration:
         covariance: Effective common interpolator controls.
         coma: Effective response controls.
         sensing: Effective fixed-spot/simulation controls.
+        sensing_displacement_sets: Signed-axis amplitudes in mas for separate
+            one- and multi-NGS fits, from the same INI keys as HO PSF-Driven.
         reconstructor: Effective prior controls.
 
     Paths are resolved relative to the INI, without opening them. Loading this
@@ -193,6 +217,9 @@ class E2ECalibrationConfiguration:
     coma: ComaCalibrationSettings = field(default_factory=ComaCalibrationSettings)
     sensing: SensingCalibrationSettings = field(
         default_factory=SensingCalibrationSettings
+    )
+    sensing_displacement_sets: tuple[tuple[float, ...], tuple[float, ...]] = (
+        ONE_NGS_DISPLACEMENTS, MULTI_NGS_DISPLACEMENTS,
     )
     reconstructor: ReconstructorCalibrationSettings = field(
         default_factory=ReconstructorCalibrationSettings
@@ -457,4 +484,11 @@ def _read_e2e_calibration_configuration(
                     raise TypeError(f"Invalid [{section}] {key}: {raw}") from None
         values[family] = cls(**kwargs)
     atmosphere = None if prediction else AtmosphereConfig.from_ini(parser)
-    return E2ECalibrationConfiguration(source=source, atmosphere=atmosphere, **values)
+    return E2ECalibrationConfiguration(
+        source=source,
+        atmosphere=atmosphere,
+        sensing_displacement_sets=_read_sensing_displacement_sets(
+            parser["hybrid"] if parser.has_section("hybrid") else {}
+        ),
+        **values,
+    )

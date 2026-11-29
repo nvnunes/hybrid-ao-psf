@@ -104,7 +104,8 @@ def test_reusable_sensing_measurements_preserve_raw_means_pairing_and_statistics
         restored.samples.zero.value.flags.writeable = True
 
 
-def test_complete_sensing_noise_simulation_shape_fit_and_roundtrip(tmp_path):
+@pytest.mark.parametrize("wide", [False, True], ids=["local", "wide"])
+def test_complete_sensing_noise_simulation_shape_fit_and_roundtrip(tmp_path, wide):
     from hybrid_ao_psf import (
         CovarianceCalibrationSettings,
         CovarianceTelemetry,
@@ -131,6 +132,14 @@ def test_complete_sensing_noise_simulation_shape_fit_and_roundtrip(tmp_path):
     )
     sampling = SensingWfsSampling(zero_draws=128, gain_draws=64, block_draws=8, seed=77)
     measured, _ = samples()
+    amplitudes = 10 * u.mas
+    displacement_sets = None
+    if wide:
+        amplitudes = [10, 20.1] * u.mas
+        means = measured.shifted.mean(axis=1, keepdims=True)
+        second = 3 * (measured.shifted - means) + 1.608 * means
+        measured = replace(measured, shifted=np.concatenate((measured.shifted, second)))
+        displacement_sets = ((0, 10), (20.1,))
     points = []
     for x in (-1, 1):
         for y in (-1, 1):
@@ -141,17 +150,26 @@ def test_complete_sensing_noise_simulation_shape_fit_and_roundtrip(tmp_path):
                         position=[x, y] * u.arcsec,
                         magnitude=magnitude * u.mag,
                         samples=measured,
-                        displacement=10 * u.mas,
+                        displacement=amplitudes,
                         sampling=sampling,
                         controller=controller,
                         photometry=photometry,
                         dtype=np.float64,
                     )
                 )
+    if wide:
+        measurements_path = tmp_path / "wide-measurements.npz"
+        save_sensing_measurements(points[0], measurements_path)
+        points[0] = load_sensing_measurements(measurements_path)
+        np.testing.assert_array_equal(points[0].displacement, amplitudes)
+        assert points[0].statistics(amplitude=20.1 * u.mas).gain == pytest.approx(0.8)
+        with pytest.raises(ValueError, match="does not cover"):
+            build_sensing_response(points, field_radius=2 * u.arcsec)
     response = build_sensing_response(
         points,
         field_radius=2 * u.arcsec,
         magnitude_intervals=[[8, 10]] * u.mag,
+        displacement_sets=displacement_sets,
         dtype=np.float64,
     )
     assert response.measured_point_count == len(points)
@@ -160,6 +178,21 @@ def test_complete_sensing_noise_simulation_shape_fit_and_roundtrip(tmp_path):
         positions=[[0, 0]] * u.arcsec, magnitudes=9 * u.mag, zenith_angle=20 * u.deg
     )
     assert prediction.gain.value[0] == pytest.approx(1.0)
+    if wide:
+        single_variance = np.r_[measured.zero.var(axis=0).mean().value,
+                                measured.shifted[:4].var(axis=1).mean(axis=1).value]
+        assert prediction.variance.value[0] == pytest.approx(single_variance.mean())
+        multi = response.model.predict(
+            positions=[[0, 0], [0, 0.5]] * u.arcsec, magnitudes=9 * u.mag,
+            zenith_angle=20 * u.deg,
+        )
+        np.testing.assert_allclose(multi.gain.value, 0.8)
+        np.testing.assert_allclose(multi.variance.value, measured.shifted[4:].var(axis=1).mean().value)
+        draw = response._draw_noise(
+            position=[0, 0] * u.arcsec, magnitude=9 * u.mag, zenith_angle=20 * u.deg,
+            rng=np.random.default_rng(100), count=30_000, ngs_count=2,
+        )
+        np.testing.assert_allclose(np.cov(draw, rowvar=False), np.eye(2), rtol=0, atol=0.025)
     rng = np.random.default_rng(72)
     positions = np.array([[-1, -1], [-1, 1], [1, -1], [1, 1]])
     shared = rng.normal(size=(3, 600, 2))
@@ -207,10 +240,30 @@ def test_complete_sensing_noise_simulation_shape_fit_and_roundtrip(tmp_path):
         zero_draws=128,
         gain_draws=64,
         block_draws=8,
+        displacement=amplitudes,
         noise_realizations=3,
         noise_frames=256,
         discard_frames=96,
     )
+    if wide:
+        prepared = build_sensing_response(
+            points,
+            field_radius=2 * u.arcsec,
+            magnitude_intervals=[[8, 10]] * u.mag,
+            displacement_sets=displacement_sets,
+            dtype=np.float32,
+        ).prepare(dtype=np.float64)
+        [promoted_history] = simulate_sensing_noise(
+            prepared, requests[1:2], covariances, prior,
+            settings=replace(settings, displacement=amplitudes.astype(np.float32)),
+            dtype=np.float64,
+        )
+        assert promoted_history.displacement_sets[1] == (float(np.float32(20.1)),)
+        roundtrip = response.prepare(dtype=np.float32).prepare(dtype=np.float64)
+        [roundtrip_history] = simulate_sensing_noise(
+            roundtrip, requests[1:2], covariances, prior, settings=settings, dtype=np.float64,
+        )
+        assert roundtrip_history.displacement_sets[1] == (20.1,)
     noise_measurements = list(
         simulate_sensing_noise(
             response, requests, covariances, prior, settings=settings, dtype=np.float64
@@ -231,6 +284,7 @@ def test_complete_sensing_noise_simulation_shape_fit_and_roundtrip(tmp_path):
                 zenith_angle=request.zenith_angle,
                 rng=rng,
                 count=3 * total,
+                ngs_count=len(request.positions),
             )
             scaled = (white * np.sqrt(measurement.variances.value[g])).reshape(
                 3, total, 2
@@ -267,6 +321,13 @@ def test_complete_sensing_noise_simulation_shape_fit_and_roundtrip(tmp_path):
         np.testing.assert_array_equal(
             load_sensing_noise(path).displacements, measurement.displacements
         )
+    if wide:
+        with pytest.raises(ValueError, match="displacement sets differ"):
+            build_sensing_calibration(
+                response,
+                [replace(noise_measurements[0], displacement_sets=((20.1,), (0, 10)))],
+                dtype=np.float64,
+            )
     with pytest.raises(ValueError, match="response calibration"):
         build_sensing_calibration(
             response,
@@ -331,11 +392,11 @@ def test_complete_sensing_noise_simulation_shape_fit_and_roundtrip(tmp_path):
     save_sensing_calibration(result.model, path)
     model = load_sensing_calibration(path)
     header = json.loads(path.read_text())
-    assert header["version"] == 3
+    assert header["version"] == (4 if wide else 3)
     assert header["centring"] == "pooled"
-    for version in (2, 4):
+    for version, error in ((2, "product schema"), (3 if wide else 4, "response layout")):
         path.write_text(json.dumps(dict(header, version=version)))
-        with pytest.raises(ValueError, match="product schema"):
+        with pytest.raises(ValueError, match=error):
             load_sensing_calibration(path)
     path.write_text(json.dumps(header))
     measurement = noise_measurements[2]

@@ -349,7 +349,8 @@ class SensingWfsMeasurements(_PhysicalRecord):
     Attributes:
         dtype: Real calculation/state precision, float32 by default or float64.
         zero: Unshifted samples (zero_draws,2).
-        shifted: Samples (4,gain_draws,2), ordered +x,-x,+y,-y.
+        shifted: Samples (4 * amplitudes, gain_draws, 2), ordered +x,-x,+y,-y
+            for each increasing displacement amplitude.
     """
 
     zero: u.Quantity
@@ -361,8 +362,10 @@ class SensingWfsMeasurements(_PhysicalRecord):
         object.__setattr__(self, "dtype", validate_psf_dtype(self.dtype))
         zero = _quantity(self.zero, u.mas, "zero", 2, dtype=self.dtype)
         shifted = _quantity(self.shifted, u.mas, "shifted", 3, dtype=self.dtype)
-        if zero.shape[1] != 2 or shifted.shape[0] != 4 or shifted.shape[-1] != 2:
-            raise ValueError("need zero (draws,2), shifted (4,draws,2)")
+        if (
+            zero.shape[1] != 2 or not len(shifted) or len(shifted) % 4 or shifted.shape[-1] != 2
+        ):
+            raise ValueError("need zero (draws,2), shifted (4 * amplitudes,draws,2)")
         object.__setattr__(self, "zero", zero)
         object.__setattr__(self, "shifted", shifted)
 

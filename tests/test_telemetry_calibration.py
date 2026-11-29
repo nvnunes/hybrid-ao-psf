@@ -79,9 +79,11 @@ def test_coma_reads_each_files_sampling_without_opening_other_families(tmp_path)
     np.testing.assert_array_equal(second.response.tilt_batches.value, 30)
 
 
-def test_sensing_infers_draws_and_orders_shifts_from_the_file(tmp_path):
+@pytest.mark.parametrize("wide", [False, True], ids=["local", "wide"])
+def test_sensing_infers_draws_and_orders_shifts_from_the_file(tmp_path, wide):
     path = tmp_path / "detector-draws.h5"
-    shifts = [[0, -7], [7, 0], [0, 7], [-7, 0], [3, 3]]
+    shifts = [[0, -7], [7, 0], [0, 7], [-7, 0]]
+    shifts += [[0, -20], [20, 0], [-20, 0], [0, 20]] if wide else [[3, 3]]
     with h5py.File(path, "w") as telemetry:
         telemetry["positions"] = [[0, 0]]
         telemetry["magnitudes"] = [14.0]
@@ -90,7 +92,7 @@ def test_sensing_infers_draws_and_orders_shifts_from_the_file(tmp_path):
         telemetry["shifts"] = shifts
         telemetry["tilt_unshifted"] = np.zeros((1, 1, 8, 2))
         telemetry["tilt_shifted"] = np.broadcast_to(
-            np.array(shifts)[None, None, :, None, :], (1, 1, 5, 16, 2)
+            np.array(shifts)[None, None, :, None, :], (1, 1, len(shifts), 16, 2)
         )
     plane = ZenithTelemetry(
         zenith_angle=20 * u.deg,
@@ -100,12 +102,14 @@ def test_sensing_infers_draws_and_orders_shifts_from_the_file(tmp_path):
     )
 
     [measurement] = _calibration(tmp_path, [plane]).read_sensing()
-    assert measurement.displacement == 7 * u.mas
+    expected = [7, 20] if wide else 7
+    np.testing.assert_array_equal(measurement.displacement.value, expected)
     assert measurement.sampling.zero_draws == 8
     assert measurement.sampling.gain_draws == 16
-    np.testing.assert_array_equal(
-        measurement.samples.shifted.value[:, 0], [[7, 0], [-7, 0], [0, 7], [0, -7]]
-    )
+    ordered = [[7, 0], [-7, 0], [0, 7], [0, -7]]
+    if wide:
+        ordered += [[20, 0], [-20, 0], [0, 20], [0, -20]]
+    np.testing.assert_array_equal(measurement.samples.shifted.value[:, 0], ordered)
 
 
 def test_ini_loader_discovers_matching_zenith_files_and_optional_pupil(tmp_path):

@@ -741,6 +741,8 @@ class E2ECalibration(_CalibrationWorkflow, ABC):
         if wavelength.value <= 0:
             raise ValueError("wavelength must be positive")
         settings = self.configuration.sensing
+        if not settings.displacement.isscalar:
+            raise ValueError("live sensing acquisition requires one shift amplitude")
         seeds = iter([settings.seed] * len(magnitudes) if seeds is None else seeds)
         ngs_psf_path = self.configuration.ngs_psf
         if ngs_psf_path is None:

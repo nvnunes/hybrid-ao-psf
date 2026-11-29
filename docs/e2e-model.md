@@ -39,6 +39,8 @@ the calibrated model files and NGS metric interpolator. Standalone INI runs reco
 ## Composition
 
 Saved photometry converts each magnitude to incident photons per frame.
+For sensing products fitted with separate one- and multi-NGS responses,
+Hybrid selects the response by the active guide-star count.
 Hybrid evaluates the fitted coma response, sensing gain and noise variance,
 and NGS spot metrics. The reconstructor uses the atmospheric covariances and
 the fitted pre-filter measurement-noise covariance. For one NGS, the

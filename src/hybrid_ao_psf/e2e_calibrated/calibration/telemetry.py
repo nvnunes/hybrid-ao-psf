@@ -424,8 +424,8 @@ class TelemetryCalibration(_CalibrationWorkflow):
     def _read_sensing_measurements(self, plane: ZenithTelemetry):
         """Yield one calibration measurement per position and magnitude in the file.
 
-        Keep the draws paired across shifts. The gain estimate uses differences
-        between opposite shifts, and the unshifted draws supply the noise estimate.
+        Retain raw paired draws. Order the signed rows by increasing amplitude
+        and then +x, −x, +y, −y.
         """
         settings = self.configuration.sensing
         dtype = self.configuration.dtype
@@ -443,7 +443,7 @@ class TelemetryCalibration(_CalibrationWorkflow):
             unshifted = telemetry["tilt_unshifted"]
             shifted = telemetry["tilt_shifted"]
             grid_shape = (len(positions), len(magnitudes))
-            displacement = _sensing_displacement(shifts)
+            displacement, shift_rows = _sensing_displacements(shifts)
             if (
                 unshifted.ndim != 4
                 or shifted.ndim != 5
@@ -456,9 +456,6 @@ class TelemetryCalibration(_CalibrationWorkflow):
                 raise ValueError(
                     "Sensing tilt arrays do not match the field and shift grids."
                 )
-
-            matches = _signed_shift_matches(shifts, displacement.to_value(u.mas))
-            shift_rows = np.argmax(matches, axis=1)
 
             sampling = SensingWfsSampling(
                 zero_draws=unshifted.shape[2],
@@ -494,21 +491,22 @@ def _signed_shift_matches(shifts, amplitude):
     )
 
 
-def _sensing_displacement(shifts):
-    """Read the unique amplitude with all four signed shifts present once."""
+def _sensing_displacements(shifts):
+    """Require complete signed shifts for each amplitude and return canonical rows."""
     if shifts.ndim != 2 or shifts.shape[1] != 2:
         raise ValueError("Sensing telemetry shifts must have shape (shift, 2).")
     positive_x = shifts[(shifts[:, 0] > 0) & (shifts[:, 1] == 0), 0]
-    amplitudes = [
-        value
-        for value in np.unique(positive_x)
-        if np.all(np.count_nonzero(_signed_shift_matches(shifts, value), axis=1) == 1)
-    ]
-    if len(amplitudes) != 1:
-        raise ValueError(
-            "Sensing telemetry must contain one complete set of signed shifts."
-        )
-    return amplitudes[0] * u.mas
+    amplitudes = np.unique(positive_x)
+    if not len(amplitudes) or not np.isfinite(shifts).all():
+        raise ValueError("Sensing telemetry needs finite signed shifts.")
+    matches = np.stack([_signed_shift_matches(shifts, value) for value in amplitudes])
+    complete = np.all(matches.sum(axis=2) == 1, axis=1)
+    amplitudes = amplitudes[complete]
+    rows = matches[complete].reshape(-1, len(shifts))
+    if not len(amplitudes) or (len(amplitudes) > 1 and not np.all(rows.sum(axis=0) == 1)):
+        raise ValueError("Sensing telemetry must contain complete sets of signed shifts.")
+    displacement = amplitudes[0] if len(amplitudes) == 1 else amplitudes
+    return displacement * u.mas, np.argmax(rows, axis=1)
 
 
 def _select_grid_cases(preferred, count, ngs_count, position_count, magnitude_count):

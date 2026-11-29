@@ -12,6 +12,7 @@ from astropy import units as u
 from numpy.typing import ArrayLike, DTypeLike, NDArray
 from scipy.interpolate import RegularGridInterpolator
 
+from ..._sensing_offsets import MULTI_NGS_DISPLACEMENTS, ONE_NGS_DISPLACEMENTS
 from ..._units import _angle, _quantity
 from ..._validation import coarsest_precision, snap_coordinate_range, validate_psf_dtype
 from .contracts import (
@@ -100,7 +101,8 @@ class SensingResponseModel:
             arrays: Airmass and matching zenith in degrees, x/y in arcseconds,
                 and magnitude values. The dimensionless gain, natural log of
                 variance in mas squared, and Boolean measured mask
-                have axis order ``(airmass, x, y, magnitude)``.
+                have axis order ``(airmass, x, y, magnitude)``. Gain and
+                log variance can add an axis ordered (one NGS, multiple NGS).
             controller: Fixed integrator used during calibration.
             photometry: Calibration magnitude and photon-count convention.
             field_radius: Positive scalar angular radius of the calibration.
@@ -173,7 +175,9 @@ class SensingResponseModel:
             for key in ("gain", "log_variance_mas2", "measured_mask")
         )
         if (
-            any(v.shape != shape for v in (gain, log_variance, measured_mask))
+            gain.shape not in (shape, (*shape, 2))
+            or log_variance.shape != gain.shape
+            or measured_mask.shape != shape
             or not np.isfinite(gain).all()
             or not np.isfinite(log_variance).all()
             or measured_mask.dtype != bool
@@ -331,7 +335,8 @@ class SensingResponseModel:
         """Interpolate local scalar gain and per-axis variance for one NGS list.
 
         positions is (N,2); magnitudes is length N or a scalar shared by all NGS.
-        Viewing angle is scalar. Enforce measured intervals, field radius,
+        Use the response for the number of supplied stars. Viewing angle is
+        scalar. Enforce measured intervals, field radius,
         rectangular bounds and measurements at every nonzero-weight grid point.
 
         Args:
@@ -410,11 +415,16 @@ class SensingResponseModel:
         gain, log_variance, measured_mask = self._interpolators
         if np.any(measured_mask(query) < 1 - 1e-12):
             raise ValueError("requested sensing cell requires unmeasured grid points")
+        gain_values = np.asarray(gain(query), dtype=self.dtype)
+        log_variances = np.asarray(log_variance(query), dtype=self.dtype)
+        if gain_values.ndim == 2:
+            family = int(len(positions) > 1)
+            gain_values = gain_values[:, family]
+            log_variances = log_variances[:, family]
         return SensingPrediction(
             dtype=self.dtype,
-            gain=np.asarray(gain(query), dtype=self.dtype) * u.one,
-            variance=np.exp(np.asarray(log_variance(query), dtype=self.dtype))
-            * u.mas**2,
+            gain=gain_values * u.one,
+            variance=np.exp(log_variances) * u.mas**2,
         )
 
     def _measured_zenith_index(self, zenith_angle: u.Quantity) -> int:
@@ -447,6 +457,8 @@ class SensingResponseResult:
     _spot_metrics: Mapping
     _sampling: object
     _displacement: u.Quantity
+    _noise_group_sizes: tuple[tuple[int, ...], ...]
+    _displacement_sets: tuple[tuple[float, ...], tuple[float, ...]] | None
 
     def __init__(self):
         raise TypeError("Use build_sensing_response")
@@ -481,7 +493,11 @@ class SensingResponseResult:
                 raise ValueError(
                     "precision conversion collapses measured noise-sample grid points"
                 )
-            noise_samples[prepared_key] = _immutable_array(value, dtype)
+            noise_samples[prepared_key] = (
+                tuple(_immutable_array(pool, dtype) for pool in value)
+                if self._noise_group_sizes
+                else _immutable_array(value, dtype)
+            )
         result = object.__new__(type(self))
         object.__setattr__(result, "_model", self.model.prepare(dtype=dtype))
         object.__setattr__(result, "_noise_samples", MappingProxyType(noise_samples))
@@ -491,11 +507,9 @@ class SensingResponseResult:
         }
         object.__setattr__(result, "_spot_metrics", MappingProxyType(metrics))
         object.__setattr__(result, "_sampling", self._sampling)
-        object.__setattr__(
-            result,
-            "_displacement",
-            _quantity(self._displacement, u.mas, "displacement", 0, dtype=dtype),
-        )
+        object.__setattr__(result, "_displacement", self._displacement)
+        object.__setattr__(result, "_noise_group_sizes", self._noise_group_sizes)
+        object.__setattr__(result, "_displacement_sets", self._displacement_sets)
         return result
 
     def _draw_noise(
@@ -506,6 +520,7 @@ class SensingResponseResult:
         zenith_angle: u.Quantity,
         rng: np.random.Generator,
         count: int,
+        ngs_count: int = 1,
     ) -> np.ndarray:
         """Draw count paired white-noise samples using existing rectangular weights.
 
@@ -519,6 +534,7 @@ class SensingResponseResult:
             zenith_angle: A measured zenith plane.
             rng: NumPy random generator, advanced in place.
             count: Positive number of paired draws.
+            ngs_count: Number of active stars in the requesting asterism.
 
         Returns:
             Dimensionless x/y white-noise pairs with shape ``(count, 2)``.
@@ -587,11 +603,58 @@ class SensingResponseResult:
         for index, (point, _weight) in enumerate(neighbors):
             selected = np.flatnonzero(indices == index)
             samples = self._noise_samples[(float(angle.value), *point)]
-            result[selected] = samples[rng.integers(len(samples), size=len(selected))]
+            if self._noise_group_sizes:
+                family = int(ngs_count > 1)
+                sizes = np.asarray(self._noise_group_sizes[family])
+                starts = np.cumsum(sizes) - sizes
+                offsets = rng.integers(len(sizes), size=len(selected))
+                draws = starts[offsets] + rng.integers(sizes[offsets])
+                result[selected] = samples[family][draws]
+            else:
+                result[selected] = samples[rng.integers(len(samples), size=len(selected))]
         return result
 
 
 # Build the response tables and noise samples
+
+
+def _displacement_indices(amplitudes, displacement_sets):
+    """Find each captured amplitude requested for the one- and multi-NGS fits."""
+    selections = []
+    axes = np.array([[1, 0], [-1, 0], [0, 1], [0, -1]], dtype=amplitudes.dtype)
+    for radii in displacement_sets:
+        radii = np.asarray(radii, dtype=amplitudes.dtype)
+        if radii.ndim != 1 or len(np.unique(radii)) != len(radii):
+            raise ValueError("sensing displacement sets require distinct amplitudes")
+        shifted = radii[radii != 0]
+        indices = np.searchsorted(amplitudes, shifted)
+        if (
+            not len(indices)
+            or np.any(indices >= len(amplitudes))
+            or not np.array_equal(amplitudes[indices], shifted)
+        ):
+            raise ValueError("sensing capture does not cover the requested displacement sets")
+        rows = (4 * indices[:, None] + np.arange(4)).ravel()
+        offsets = (shifted[:, None, None] * axes).reshape(-1, 2)
+        selections.append((rows, offsets, 0 in radii))
+    return tuple(selections)
+
+
+def _response_over_displacements(item, rows, offsets, include_zero):
+    """Fit the scalar gain and whiten the equal-offset mixture of noise pairs."""
+    shifted = item.samples.shifted.value[rows]
+    means = shifted.mean(axis=1)
+    gain = np.sum(offsets * means) / np.sum(offsets**2)
+    centred = shifted - means[:, None, :]
+    blocks = tuple(centred)
+    if include_zero:
+        zero = item.samples.zero.value
+        blocks = (zero - zero.mean(0), *blocks)
+    covariance = sum(block.T @ block / len(block) for block in blocks) / len(blocks)
+    variance = np.trace(covariance) / 2
+    pooled = np.concatenate(blocks)
+    white = np.linalg.solve(np.linalg.cholesky(covariance), pooled.T).T
+    return gain, variance, _immutable_array(white, item.dtype)
 
 
 def build_sensing_response(
@@ -599,6 +662,7 @@ def build_sensing_response(
     *,
     field_radius: u.Quantity,
     magnitude_intervals: u.Quantity | None = None,
+    displacement_sets: tuple[tuple[float, ...], tuple[float, ...]] | None = None,
     dtype: DTypeLike = np.float32,
 ) -> SensingResponseResult:
     """Build scalar gain/log-variance tables and noise samples without native access.
@@ -614,6 +678,10 @@ def build_sensing_response(
         magnitude_intervals: Optional measured magnitude intervals used to
             bound interpolation. Without them, spacings above the minimum measured
             spacing mark gaps in the interpolation range.
+        displacement_sets: Nonnegative signed-axis shift amplitudes in mas for
+            the separate one- and multi-NGS fits. Wide-shift captures default to
+            the same sets as HO PSF-Driven. Local-shift captures use the
+            single-response recipe when no sets are supplied.
         dtype: Calculation precision, either float32 or float64.
 
     Returns:
@@ -628,6 +696,9 @@ def build_sensing_response(
     spot_metrics = {}
     first = None
     coordinate_precision = dtype
+    selections = ()
+    noise_group_sizes = ()
+    selected_sets = None
     for item in measurements:
         if not isinstance(item, SensingCalibrationMeasurements):
             raise TypeError("typed sensing measurements required")
@@ -641,13 +712,28 @@ def build_sensing_response(
         )
         if first is None:
             first = item
+            if not item.displacement.isscalar or displacement_sets is not None:
+                sets = displacement_sets if displacement_sets is not None else (
+                    ONE_NGS_DISPLACEMENTS, MULTI_NGS_DISPLACEMENTS,
+                )
+                if len(sets) != 2:
+                    raise ValueError("supply one- and multi-NGS displacement sets")
+                selections = _displacement_indices(np.atleast_1d(item.displacement.value), sets)
+                selected_sets = tuple(
+                    tuple(map(float, np.asarray(radii, dtype=dtype))) for radii in sets
+                )
+                noise_group_sizes = tuple(
+                    (item.sampling.zero_draws,) * include_zero
+                    + (item.sampling.gain_draws,) * len(rows)
+                    for rows, _, include_zero in selections
+                )
         if (
             item.controller.gain != first.controller.gain
             or item.controller.delay != first.controller.delay
             or item.controller.frame_rate != first.controller.frame_rate
             or item.photometry.photons_per_frame_zeropoint
             != first.photometry.photons_per_frame_zeropoint
-            or item.displacement != first.displacement
+            or not np.array_equal(item.displacement, first.displacement)
             or any(
                 getattr(item.sampling, key) != getattr(first.sampling, key)
                 for key in ("zero_draws", "gain_draws", "block_draws")
@@ -667,36 +753,43 @@ def build_sensing_response(
                 raise ValueError(
                     "Spot metrics must match across magnitudes at a direction."
                 )
-        stats = item.statistics()
-        gain = stats.gain
-        variance = float(stats.variance.value)
-        if not np.isfinite(gain) or gain <= 0 or variance <= 0:
+        if selections:
+            fits = [_response_over_displacements(item, *selection) for selection in selections]
+            gain, variance, white = zip(*fits, strict=True)
+        else:
+            stats = item.statistics()
+            gain, variance = stats.gain, stats.variance.value
+            white = stats.white.value.copy()
+            white -= white.mean(0)
+            white = np.linalg.solve(
+                np.linalg.cholesky(white.T @ white / len(white)), white.T
+            ).T
+            white = _immutable_array(white, dtype)
+        gain = np.asarray(gain, dtype=dtype)
+        variance = np.asarray(variance, dtype=dtype)
+        if not np.isfinite(gain).all() or not np.isfinite(variance).all() or np.any(gain <= 0) or np.any(variance <= 0):
             raise ValueError("positive measured sensing gains/variances required")
-        white = stats.white.value.copy()
-        white -= white.mean(0)
-        white = np.linalg.solve(
-            np.linalg.cholesky(white.T @ white / len(white)), white.T
-        ).T
-        noise_samples[point] = _immutable_array(white, dtype)
-        rows.append((*point, gain, np.log(dtype.type(variance))))
+        noise_samples[point] = white
+        rows.append((point, gain, np.log(variance)))
     if not rows:
         raise ValueError("no sensing calibration measurements")
-    values = np.asarray(rows, dtype=dtype)
+    values = np.asarray([point for point, _, _ in rows], dtype=dtype)
     angles = np.unique(values[:, 0])
     x = np.unique(values[:, 1])
     y = np.unique(values[:, 2])
     mag = np.unique(values[:, 3])
     shape = (len(angles), len(x), len(y), len(mag))
-    gain = np.zeros(shape, dtype=dtype)
-    variance = np.zeros(shape, dtype=dtype)
+    table_shape = (*shape, 2) if selections else shape
+    gain = np.zeros(table_shape, dtype=dtype)
+    variance = np.zeros(table_shape, dtype=dtype)
     measured_mask = np.zeros(shape, bool)
-    for row in rows:
+    for point, gains, log_variances in rows:
         index = tuple(
             int(np.searchsorted(axis, value))
-            for axis, value in zip((angles, x, y, mag), row[:4], strict=True)
+            for axis, value in zip((angles, x, y, mag), point, strict=True)
         )
-        gain[index] = row[4]
-        variance[index] = row[5]
+        gain[index] = gains
+        variance[index] = log_variances
         measured_mask[index] = True
     declared = (
         None
@@ -727,4 +820,6 @@ def build_sensing_response(
     object.__setattr__(result, "_spot_metrics", MappingProxyType(spot_metrics))
     object.__setattr__(result, "_sampling", first.sampling)
     object.__setattr__(result, "_displacement", first.displacement)
+    object.__setattr__(result, "_noise_group_sizes", noise_group_sizes)
+    object.__setattr__(result, "_displacement_sets", selected_sets)
     return result
