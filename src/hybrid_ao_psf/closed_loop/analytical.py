@@ -1,11 +1,4 @@
-"""HO PSF-Driven prediction from physical configuration and supplied NGS spots.
-
-The constructor prepares fixed pupil/optical state. Request preparation can
-retain the projected atmosphere and common-HO response at repeated angles.
-Prediction measures the supplied spots, solves the asterism's LO loop, and
-assembles the residual covariance.
-MASTSEL and fitted E2E products are not used on this path.
-"""
+"""Analytical low-order inputs calculated from atmosphere and NGS images."""
 
 from __future__ import annotations
 
@@ -14,8 +7,6 @@ from copy import copy
 from dataclasses import dataclass, fields, replace
 from functools import partial
 from pathlib import Path
-from types import MappingProxyType
-from typing import TYPE_CHECKING
 
 import h5py
 import numpy as np
@@ -25,53 +16,41 @@ from ao_core.photometry import WFSPhotometryConfig, magnitudes_to_photons_per_fr
 from astropy import units as u
 from numpy.typing import DTypeLike
 
-from .._base_model import BaseModel
-from .._lo_model import (
-    _build_gaussian_blur,
-    _build_numerical_blur,
-    _LowOrderCovariances,
-    _ReconstructorCovariances,
-    _solve_low_order,
-)
+from .._lo_model import _LowOrderCovariances, _ReconstructorCovariances
 from .._units import _angle, _quantity
 from .._validation import validate_psf_dtype
-from ..config import HybridConfiguration, _load_ho_model_configuration
+from ..config import HybridConfiguration
 from ..contracts import (
-    DiagnosticsLevel,
     HybridRequest,
     LowOrderModel,
     PsfPrediction,
-    PsfProvider,
 )
-from ..interpolation import load_psf_interpolator
-from ..psf_library import PsfLibrary
-from ._disk_cache import _cache_key, _read_cache, _write_cache
-from ._preparation_cache import _PreparationCache
-from .covariance import (
+from ..ho_psf_driven._disk_cache import _cache_key, _read_cache, _write_cache
+from ..ho_psf_driven._preparation_cache import _PreparationCache
+from ..ho_psf_driven.covariance import (
     _AtmosphericCovariances,
     _ComaLayer,
     _prepare_coma_fourier_response,
     _tilt_pupil_response,
 )
-from .noise import _noise_frames, _sample_centroid_noise
-from .optics import _prepare_optical_calibration, _prepare_pupil_modes
-from .prediction import (
+from ..ho_psf_driven.noise import _noise_frames, _sample_centroid_noise
+from ..ho_psf_driven.optics import _prepare_optical_calibration, _prepare_pupil_modes
+from ..ho_psf_driven.prediction import (
     HoPsfDrivenDiagnostics,
     HoPsfDrivenPrediction,
     _HoControlDiagnostics,
     _HoNgsDiagnostics,
     _HoOpticalDiagnostics,
 )
-from .sensing import (
+from ..ho_psf_driven.sensing import (
     _calculate_noise_prior,
     _SensingCalculator,
     _SensorState,
     _spot_metrics,
 )
-
-if TYPE_CHECKING:
-    from ao_core.models.config import AtmosphereConfig
-
+from ..interpolation import load_psf_interpolator
+from ..psf_library import PsfLibrary
+from .model import _AsterismInputs, _CachedAsterism, _GaussianBlur, _NumericalBlur
 
 _ZENITH_CACHE_CAPACITY = 4
 
@@ -276,50 +255,27 @@ def _validate_configuration(configuration):
 
 
 @dataclass(frozen=True, init=False, eq=False)
-class HoPsfDrivenModel(BaseModel):
-    """Prepared calculated low-order model using NGS high-order PSF images.
+class AnalyticalInputs:
+    """Prepare fixed optics and calculate inputs to the closed-loop solve."""
 
-    Args:
-        configuration: Hybrid extension of AO Core physical configuration.
-            It supplies a centred binary pupil, nominal zenith atmosphere,
-            LGS/fitting geometry, separate HO/LO loop timing, LO detector,
-            NGS sensing wavelength and photometry, and NGSHOPSFPath. Standalone
-            observation, science PSF and output fields may be absent. Paths
-            identify HDF5 PSF libraries or trusted PSF interpolation files. The default noise mode
-            is Gaussian. This version requires square NGS/science images,
-            positive read noise and a full-aperture centroid for each NGS.
-        science_psfs: Optional science HO image source for simulation.
-        dtype: Optional float32/float64 output precision override. None uses
-            configuration precision. The physical calculation remains float64.
-        cache_dir: Optional directory for prepared zenith and solved low-order state.
-
-    Attributes:
-        configuration: Physical settings and resolved model options.
-        dtype: Selected prediction/output precision.
-
-    Fixed pupil/optical state is prepared once. Request preparation can
-    retain common-HO state and centroid quadrature for repeated inputs.
-    Physical calculations and reusable state retain float64/complex128.
-    Completed displacement covariances convert to output precision; debug
-    diagnostics retain the physical calculation precision.
-    Construction loads the NGS PSF source but runs no calibration or native
-    simulation. Invalid inputs fail explicitly; no model fallback is used.
-    """
-
-    kind = LowOrderModel.HO_PSF_DRIVEN
+    kind = LowOrderModel.ANALYTICAL
+    prediction_type = HoPsfDrivenPrediction
+    accepts_photon_counts = True
+    nominal_atmosphere = None
+    calculation_dtype = np.dtype(np.float64)
 
     configuration: HybridConfiguration
+    dtype: DTypeLike
 
     def __init__(
-        self, configuration: HybridConfiguration, *, dtype: DTypeLike | None = None,
-        science_psfs: PsfProvider | None = None,
+        self, configuration: HybridConfiguration, *, dtype: DTypeLike,
         cache_dir: str | Path | None = None,
     ):
         if not isinstance(configuration, HybridConfiguration):
             raise TypeError("configuration must be a HybridConfiguration")
         _validate_configuration(configuration)
-        super().__init__(science_psfs=science_psfs, dtype=configuration.dtype if dtype is None else dtype)
         object.__setattr__(self, "configuration", configuration)
+        object.__setattr__(self, "dtype", validate_psf_dtype(dtype))
         if cache_dir is not None:
             cache_dir = Path(cache_dir).resolve()
             object.__setattr__(
@@ -380,24 +336,6 @@ class HoPsfDrivenModel(BaseModel):
         object.__setattr__(
             self, "_zenith_states", _PreparationCache[_AtmosphericCovariances](_ZENITH_CACHE_CAPACITY)
         )
-        object.__setattr__(
-            self,
-            "_input_files",
-            MappingProxyType({"ngs_psfs": str(configuration.ngs_psf_file)}),
-        )
-
-    @classmethod
-    def from_configuration(
-        cls, configuration: HybridConfiguration, *, dtype: DTypeLike,
-        cache_dir: str | Path | None = None,
-    ) -> HoPsfDrivenModel:
-        """Prepare the optical model and bind the optional science PSF library."""
-        return cls(
-            configuration,
-            dtype=dtype,
-            science_psfs=cls._configured_science_psfs(configuration, dtype),
-            cache_dir=cache_dir,
-        )
 
     @property
     def fixed_ngs_magnitude_zeropoint(self) -> u.Quantity:
@@ -409,47 +347,16 @@ class HoPsfDrivenModel(BaseModel):
         """Return a copy of the sampled pupil area used for NGS photon counts."""
         return self._photometry.collecting_area.copy()
 
-    def prepare(self, *, dtype: DTypeLike) -> HoPsfDrivenModel:
-        """Return prepared state at the requested precision, preserving this model.
-
-        Reuse this instance when precision agrees. Otherwise share the loaded
-        physical state and inputs without reopening files; only completed
-        outputs change precision. Physical calculations remain float64.
-        """
-        dtype = validate_psf_dtype(dtype)
-        if dtype == self.dtype:
+    def prepare(self, *, dtype: DTypeLike) -> AnalyticalInputs:
+        """Share the prepared float64 physical state across output precisions."""
+        if self.dtype == dtype:
             return self
         prepared = copy(self)
         object.__setattr__(prepared, "dtype", dtype)
         return prepared
 
-    def prepare_requests(
-        self,
-        *,
-        science_positions: Sequence[u.Quantity],
-        ngs_positions: Sequence[u.Quantity],
-        wavelength: Sequence[u.Quantity],
-        zenith_angle: Sequence[u.Quantity],
-        atmosphere: Sequence[AtmosphereConfig | None],
-        ngs_magnitude: Sequence[u.Quantity | None] | None = None,
-        ngs_photons_per_frame: Sequence[u.Quantity | None] | None = None,
-    ) -> list[HybridRequest]:
-        """Build requests in observation order and prepare reusable physical state.
-
-        Zenith angles and incident photon counts qualify for retention when
-        repeated in these requests or seen recently during preparation.
-        Prediction uses retained calculations and evaluates misses on demand.
-        """
-        requests = super().prepare_requests(
-            science_positions=science_positions,
-            ngs_positions=ngs_positions,
-            ngs_magnitude=ngs_magnitude,
-            wavelength=wavelength,
-            zenith_angle=zenith_angle,
-            atmosphere=atmosphere,
-            ngs_photons_per_frame=ngs_photons_per_frame,
-        )
-
+    def prepare_requests(self, requests: Sequence[HybridRequest]) -> None:
+        """Prepare reusable zenith and centroid state for the supplied requests."""
         zenith_degrees = (
             float(_angle(request.zenith_angle, dtype=np.float64).value)
             for request in requests
@@ -464,8 +371,6 @@ class HoPsfDrivenModel(BaseModel):
             )
         )
         self._sensing.prepare_centroid_tables(photons)
-
-        return requests
 
     def _at_zenith(self, zenith_angle: u.Quantity) -> _AtmosphericCovariances:
         """Use prepared zenith state or calculate it for this prediction."""
@@ -641,44 +546,29 @@ class HoPsfDrivenModel(BaseModel):
             noise_prior=prior * u.mas**2,
         )
 
-    def predict(
+    def validate_science_psfs(self, science: PsfPrediction) -> None:
+        """Ensure that the science image grid and diameter match this calculation."""
+        if science.psfs.shape[-2] != science.psfs.shape[-1]:
+            raise ValueError("HO PSF-Driven requires square science PSFs")
+        if not np.isclose(
+            science.metadata.tel_diameter.to_value(u.m),
+            self.configuration.telescope.diameter.to_value(u.m),
+            rtol=1e-6,
+        ):
+            raise ValueError("Science PSF telescope diameter differs from model configuration")
+
+    def asterism_inputs(
         self,
         *,
         ngs_positions: u.Quantity,
-        ngs_magnitude: u.Quantity | None = None,
+        ngs_magnitude: u.Quantity | None,
         science_positions: u.Quantity,
         zenith_angle: u.Quantity,
-        ngs_photons_per_frame: u.Quantity | None = None,
-        diagnostics_level: DiagnosticsLevel | str = DiagnosticsLevel.NONE,
-        reconstructor_noise_covariance: u.Quantity | None = None,
-    ) -> HoPsfDrivenPrediction:
-        """Calculate the LO displacement distribution for one physical asterism.
-
-        Args:
-            ngs_positions: Cartesian angular coordinates, shape (NGS,2).
-            ngs_magnitude: One magnitude per NGS in the configured convention.
-            ngs_photons_per_frame: One positive incident photon count per NGS.
-                Supply either counts or magnitudes.
-            science_positions: Cartesian angular query coordinates, (science,2).
-            zenith_angle: Scalar observing angle in [0,90) degrees. The configured
-                atmosphere is nominal zenith input and is projected once.
-            diagnostics_level: Debug retains inputs and covariance composition;
-                none/validation return the distribution without debug state.
-            reconstructor_noise_covariance: Optional explicit angular-squared
-                symmetric positive-semidefinite (2N,2N) design prior, with
-                interleaved x/y axes for each NGS. Symmetry uses absolute
-                tolerance 1e-10 mas squared and eigenvalues below -1e-10 mas
-                squared are rejected. Overrides the Gaussian spot prescription;
-                it does not replace the measured WFS-noise variance.
-
-        Returns:
-            A physical displacement distribution, with optional debug groups.
-
-        Raises:
-            TypeError: If required inputs lack physical quantities.
-            ValueError: If geometry, PSF support, physical inputs or feedback
-                stability/covariance checks fail. There is no extrapolation.
-        """
+        ngs_photons_per_frame: u.Quantity | None,
+        reconstructor_noise_covariance: u.Quantity | None,
+        debug: bool,
+    ) -> _AsterismInputs | _CachedAsterism:
+        """Calculate asterism inputs or restore the solved state from cache."""
         positions = _quantity(
             ngs_positions, u.arcsec, "ngs_positions", 2, dtype=np.float64
         )
@@ -687,7 +577,6 @@ class HoPsfDrivenModel(BaseModel):
         )
         photons = self._resolve_photons_per_frame(ngs_magnitude, ngs_photons_per_frame)
         zenith = _angle(zenith_angle, dtype=np.float64)
-        level = DiagnosticsLevel(diagnostics_level)
         if (
             positions.shape != (len(photons), 2)
             or not len(positions)
@@ -702,34 +591,6 @@ class HoPsfDrivenModel(BaseModel):
 
         prior = self._validate_noise_prior(reconstructor_noise_covariance, positions)
         images = self._read_ngs_psfs(positions, zenith)
-        solution, diagnostics = self._low_order_solution(
-            images, positions, photons, science, zenith, prior,
-            debug=level is DiagnosticsLevel.DEBUG,
-        )
-        if self.configuration.noise_model == "gaussian":
-            distribution = _build_gaussian_blur(
-                solution.noiseless, solution.command_noise,
-                dtype=self.dtype,
-            )
-        else:
-            distribution = _build_numerical_blur(
-                solution.noiseless,
-                solution.command_noise,
-                solution.control,
-                partial(
-                    _sample_centroid_noise,
-                    solution.sensors,
-                    self._optical,
-                    self.configuration.low_order_detector,
-                ),
-                frames=_noise_frames(len(solution.sensors)),
-                dtype=self.dtype,
-            )
-        return HoPsfDrivenPrediction(
-            displacement_distribution=distribution, diagnostics=diagnostics
-        )
-
-    def _low_order_solution(self, images, positions, photons, science, zenith, prior, *, debug):
         cache_path = None
         if self._cache_dir is not None and not debug:
             key = _cache_key(
@@ -741,20 +602,17 @@ class HoPsfDrivenModel(BaseModel):
             cache_path = self._cache_dir / f"low-order-{key}.npz"
             arrays = _read_cache(cache_path)
             if arrays is not None:
-                return _LowOrderSolution.restore(arrays, self._controller), None
-        solution, diagnostics = self._compute_low_order_solution(
-            images, positions, photons, science, zenith, prior, debug=debug
-        )
-        if cache_path is not None:
-            solution.save(cache_path)
-        return solution, diagnostics
+                solution = _LowOrderSolution.restore(arrays, self._controller)
+                return _CachedAsterism(
+                    control=solution.control,
+                    noiseless=solution.noiseless,
+                    command_noise=solution.command_noise,
+                    blur=self._blur_inputs(solution.sensors),
+                )
 
-    def _compute_low_order_solution(
-        self, images, positions, photons, science, zenith, prior, *, debug
-    ):
         ngs = self._measure_ngs(images, positions, photons, prior, debug)
         state = self._at_zenith(zenith)
-        control, terms, residual = _solve_low_order(
+        return _AsterismInputs(
             reconstruction_covariances=self._reconstructor_covariances(
                 state, positions.value, ngs.prior
             ),
@@ -762,15 +620,33 @@ class HoPsfDrivenModel(BaseModel):
             sensing_variances=ngs.variances * u.mas**2,
             coma_responses=ngs.responses,
             controller=self._controller,
-            evaluate_covariances=partial(
+            filtered_covariances=partial(
                 state.filtered_covariances, positions.value, science.value
             ),
-            dtype=np.float64,
+            blur=self._blur_inputs(ngs.states),
+            diagnostics=partial(self._build_diagnostics, ngs) if debug else None,
+            save_solution=(
+                partial(self._save_solution, cache_path, ngs.states)
+                if cache_path is not None else None
+            ),
         )
-        noiseless = residual.noiseless
-        solution = _LowOrderSolution(noiseless, residual.command_noise, control, ngs.states)
-        diagnostics = self._build_diagnostics(ngs, control, terms, residual) if debug else None
-        return solution, diagnostics
+
+    def _blur_inputs(self, sensors: tuple[_SensorState, ...]) -> _GaussianBlur | _NumericalBlur:
+        if self.configuration.noise_model == "gaussian":
+            return _GaussianBlur()
+        return _NumericalBlur(
+            sample_noise=partial(
+                _sample_centroid_noise,
+                sensors,
+                self._optical,
+                self.configuration.low_order_detector,
+            ),
+            frames=_noise_frames(len(sensors)),
+        )
+
+    @staticmethod
+    def _save_solution(path, sensors, control, residual):
+        _LowOrderSolution(residual.noiseless, residual.command_noise, control, sensors).save(path)
 
     def _build_diagnostics(self, ngs, control, terms, residual):
         def q(values, unit):
@@ -810,39 +686,3 @@ class HoPsfDrivenModel(BaseModel):
                 noise_command=q(residual.command_noise, u.mas**2),
             ),
         )
-
-
-def load_ho_psf_driven_model(
-    path: str | Path,
-    *,
-    dtype: DTypeLike | None = None,
-    science_psfs: PsfProvider | None = None,
-) -> HoPsfDrivenModel:
-    """Load and prepare HO PSF-Driven state independently of an observation.
-
-    Read the shared AO system sections and [hybrid] model settings. Resolve
-    relative paths against the INI directory, load the sampled pupil and NGS
-    image interpolator, and prepare fixed optical state once. Atmosphere/HO
-    state is prepared on first prediction at each zenith angle and reused.
-    No native simulation, calibration or prediction is performed by loading.
-
-    Args:
-        science_psfs: Optional science image provider to bind for simulation.
-        path: INI with the physical system, NGSHOPSFPath and
-            [sources_LO] MagnitudeZeropoint.
-            Observation coordinates, magnitudes, science wavelength, science
-            PSF file and output destination are not required or loaded.
-        dtype: Output precision, float32 by default or float64. Physical
-            calculation and cached state use float64 and complex128.
-
-    Returns:
-        A reusable model, ready for predict() or simulate() with supplied
-        observation inputs. Its configuration has no standalone request,
-        science PSF path or output path.
-
-    Raises:
-        FileNotFoundError: If the INI, pupil or NGS interpolation file is missing.
-        ValueError: If model selection, settings or physical inputs are invalid.
-    """
-    configuration = _load_ho_model_configuration(path, dtype=dtype)
-    return HoPsfDrivenModel(configuration, science_psfs=science_psfs)

@@ -1,29 +1,26 @@
-# HO PSF-Driven Low-Order Prediction
+# Analytical Low-Order Prediction
 
-`HoPsfDrivenModel` calculates atmospheric and residual-coma covariances from
+The analytical provider calculates atmospheric and residual-coma covariances from
 physical AO configuration and measures WFS responses from supplied NGS HO
 PSFs. The common-HO calculation uses ideal LGS modal sensing through radial
 order 9 and a field-optimized minimum-variance correction; residual coma retains
-orders 3, 5 and 7. It uses no fitted covariance, coma or sensing calibration files.
-MASTSEL and E2E-Calibrated remain separate model choices.
+orders 3, 5 and 7.
 
 ## Construction And Reuse
 
-Load a reusable low-order model independently of an observation:
+Load the model independently of an observation.
 
 ```python
-from hybrid_ao_psf import load_ho_psf_driven_model
+from hybrid_ao_psf import load_model, load_model_configuration
 
-model = load_ho_psf_driven_model("hybrid.ini")
+configuration = load_model_configuration("analytical", "hybrid.ini")
+model = load_model(configuration)
 ```
 
-The loader reads the shared physical AO sections and `[hybrid]` model settings.
-It opens the sampled pupil and NGS HO PSF library or interpolator. Observation directions,
-magnitudes, science wavelength, science PSF file and output destination are not
-required. Pass positions, NGS photometry and zenith angle as keyword arguments
-to `model.predict()` for the low-order distribution. For rendered science
-PSFs, pass a `HybridRequest` to `simulate()` with a science provider. The
-loader accepts `dtype` for output precision and defaults to float32.
+The loader binds the science HO PSFs and prepares the sampled pupil and
+NGS HO images. Pass positions, NGS photometry and zenith angle to
+`model.predict()` for the low-order distribution, or a `HybridRequest` to
+`simulate()` for the rendered science PSFs. Pass `dtype` to set output precision.
 
 For a complete standalone observation, load the same model settings with its
 request and science PSF library:
@@ -31,13 +28,12 @@ request and science PSF library:
 ```python
 from hybrid_ao_psf import load_configuration, load_model, simulate
 
-configuration = load_configuration("ho-psf-driven", "hybrid.ini")
+configuration = load_configuration("analytical", "hybrid.ini")
 model = load_model(configuration)
 result = simulate(configuration.request, lo_model=model)
 ```
 
-The constructor takes the shared `HybridConfiguration` and an optional `dtype`
-override. It prepares pupil projections, coma orders 3/5/7, diffraction-based
+The provider prepares pupil projections, coma orders 3/5/7, diffraction-based
 centroid calibration, and fixed tilt, coma and LGS Fourier inputs once.
 For batches, pass either `ngs_magnitude` or `ngs_photons_per_frame` for each
 observation to `prepare_requests()`. The model retains the common HO correction
@@ -91,11 +87,11 @@ model or changing their physical conventions.
 
 `predict()` receives angular Cartesian `ngs_positions` and `science_positions`,
 one of `ngs_magnitude` or `ngs_photons_per_frame`, and a scalar `zenith_angle`.
-The model measures sensing gains, measurement-noise variances and per-order
-coma responses. The [shared LO front-end](architecture.md#shared-low-order-prediction)
-solves the reconstructor and feedback. The model evaluates the tilt and
+The provider measures sensing gains, measurement-noise variances and per-order
+coma responses. The [closed-loop model](architecture.md#shared-low-order-prediction)
+solves the reconstructor and feedback. The provider evaluates the tilt and
 order-resolved coma covariances at the resulting scalar feedback strengths.
-The front-end weights those covariances, assembles the residual image motion
+The model weights those covariances, assembles the residual image motion
 and builds the selected displacement distribution.
 
 The reconstructor design prior is separate from actual WFS noise. Its default

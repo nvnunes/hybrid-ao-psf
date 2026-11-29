@@ -1,82 +1,65 @@
-"""Fitted model inputs for shared low-order prediction.
-
-This module consumes fitted products only. Native acquisition, calibration
-workflows, MASTSEL and final science-PSF convolution are separate operations.
-"""
+"""Precomputed low-order inputs evaluated from fitted products."""
 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
-from pathlib import Path
 
 import numpy as np
-from ao_core.io.ini import read_ini
 from ao_core.models.config import AtmosphereConfig
 from astropy import units as u
 from numpy.typing import DTypeLike, NDArray
 
-from .._base_model import BaseModel
 from .._lo_model import (
-    _build_gaussian_blur,
     _check_psd_covariance,
     _ControlSolution,
     _FilteredCovariances,
     _LowOrderCovariances,
     _ReconstructorCovariances,
-    _solve_low_order,
 )
 from .._units import _angle, _quantity
 from .._validation import validate_psf_dtype
 from ..config import HybridConfiguration
 from ..contracts import (
-    DiagnosticsLevel,
+    HybridRequest,
     LowOrderModel,
-    PsfProvider,
     _freeze_input_files,
 )
-from ..interpolation import PsfMetricInterpolator, load_psf_metric_interpolator
-from .calibration._atmosphere import _check_atmosphere
-from .calibration.coma import ComaResponseModel, load_coma_calibration
-from .calibration.config import _read_e2e_calibration_configuration
-from .calibration.covariance import CovarianceFunctions, load_covariance_calibration
-from .calibration.io import CalibrationFile
-from .calibration.reconstructor import (
+from ..e2e_calibrated.calibration._atmosphere import _check_atmosphere
+from ..e2e_calibrated.calibration.coma import ComaResponseModel, load_coma_calibration
+from ..e2e_calibrated.calibration.covariance import (
+    CovarianceFunctions,
+    load_covariance_calibration,
+)
+from ..e2e_calibrated.calibration.io import CalibrationFile
+from ..e2e_calibrated.calibration.reconstructor import (
     ReconstructorNoiseModel,
     _evaluate_reconstructor_covariances,
     load_reconstructor_calibration,
 )
-from .calibration.sensing import SensingModel, load_sensing_calibration
-from .prediction import (
+from ..e2e_calibrated.calibration.sensing import SensingModel, load_sensing_calibration
+from ..e2e_calibrated.prediction import (
     E2ELowOrderDiagnostics,
     E2ELowOrderPrediction,
     _NgsDiagnostics,
 )
+from ..interpolation import PsfMetricInterpolator, load_psf_metric_interpolator
+from .model import _AsterismInputs, _GaussianBlur
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class E2ECalibratedModel(BaseModel):
-    """Prepared fitted products for standalone LO displacement prediction.
+class PrecomputedInputs:
+    """Evaluate fitted covariance, sensing, coma and reconstructor inputs."""
 
-    Construct from loaded shared products, or use load_e2e_calibrated_model for
-    a configured, content-bound model. Construction prepares immutable providers
-    once at dtype, including nested state, and rejects controller/photometry
-    conflicts. Prediction uses the four fitted calibration products and the
-    prepared NGS HO metric provider.
+    kind = LowOrderModel.PRECOMPUTED
+    prediction_type = E2ELowOrderPrediction
+    accepts_photon_counts = False
+    fixed_ngs_magnitude_zeropoint = None
+    ngs_collecting_area = None
 
-    Attributes:
-        covariance: Six calibrated covariance functions and fixed controller.
-        coma: Per-order coma responses and saved photon-count zeropoint.
-        sensing: Scalar gains, per-axis variances and noise-mixture shape.
-        reconstructor: Separate calibrated pre-filter noise prior.
-        ngs_metrics: Immutable NGS HO EE/FWHM/Strehl interpolator.
-        dtype: Runtime arithmetic, default float32 or explicit float64.
-    """
-
-    kind = LowOrderModel.E2E_CALIBRATED
-
+    dtype: DTypeLike = np.float32
     covariance: CovarianceFunctions
     coma: ComaResponseModel
     sensing: SensingModel
@@ -85,20 +68,19 @@ class E2ECalibratedModel(BaseModel):
     _input_files: Mapping[str, str] = field(default_factory=dict, repr=False)
 
     @classmethod
-    def from_configuration(cls, configuration: HybridConfiguration, *, dtype: DTypeLike) -> E2ECalibratedModel:
+    def from_configuration(cls, configuration: HybridConfiguration, *, dtype: DTypeLike) -> PrecomputedInputs:
         """Open the four fitted products and their NGS metrics at the requested precision."""
         if configuration.calibrated_inputs is None:
             raise ValueError("E2E-Calibrated requires fitted model inputs.")
         return _load_calibrated_products(
             configuration.calibrated_inputs,
             dtype,
-            cls._configured_science_psfs(configuration, dtype),
             configuration.atmosphere,
         )
 
     def __post_init__(self):
-        super().__post_init__()
-        dtype = self.dtype
+        dtype = validate_psf_dtype(self.dtype)
+        object.__setattr__(self, "dtype", dtype)
         for name, cls in (
             ("covariance", CovarianceFunctions),
             ("coma", ComaResponseModel),
@@ -142,7 +124,7 @@ class E2ECalibratedModel(BaseModel):
         """Return the zenith atmosphere recorded with the covariance calibration."""
         return self.covariance.atmosphere
 
-    def prepare(self, *, dtype: DTypeLike) -> E2ECalibratedModel:
+    def prepare(self, *, dtype: DTypeLike) -> PrecomputedInputs:
         """Return immutable runtime state at dtype without altering saved products.
 
         Args:
@@ -157,45 +139,32 @@ class E2ECalibratedModel(BaseModel):
         dtype = validate_psf_dtype(dtype)
         return self if dtype == self.dtype else replace(self, dtype=dtype)
 
-    def predict(
+    @property
+    def calculation_dtype(self) -> DTypeLike:
+        """Use the fitted providers' evaluation precision for the loop solve."""
+        return self.dtype
+
+    def prepare_requests(self, requests: Sequence[HybridRequest]) -> None:
+        """The fitted products are prepared when the provider loads."""
+
+    def validate_science_psfs(self, science) -> None:
+        """Fitted inputs use the science grid supplied to the common model."""
+
+    def asterism_inputs(
         self,
         *,
         ngs_positions: u.Quantity,
-        ngs_magnitude: u.Quantity,
+        ngs_magnitude: u.Quantity | None,
         science_positions: u.Quantity,
         zenith_angle: u.Quantity,
-        diagnostics_level: DiagnosticsLevel | str = DiagnosticsLevel.NONE,
-    ) -> E2ELowOrderPrediction:
-        """Compose atmospheric, HO and noise covariances at physical field points.
-
-        NGS and science positions have shape (N,2) and (S,2), in angular units;
-        ngs_magnitude is a length-N vector in the saved photometry convention.
-        zenith_angle is scalar. Empty/duplicate NGS, nonphysical inputs,
-        unsupported interpolation, unstable/defective feedback and non-PSD
-        noiseless results raise. No spatial, magnitude, ZA or feedback
-        extrapolation or fallback to another physical model is performed.
-
-        Args:
-            ngs_positions: Cartesian angular NGS coordinates of shape ``(NGS, 2)``.
-            ngs_magnitude: One magnitude per NGS in the calibrated convention.
-            science_positions: Cartesian angular query coordinates of shape
-                ``(science, 2)``.
-            zenith_angle: Common scalar observing angle.
-            diagnostics_level: Debug retains the NGS inputs, control solution
-                and intermediate covariance terms. None and validation return
-                the displacement distribution alone.
-
-        Returns:
-            The applied Gaussian mixture for each science position and the
-            requested debug details.
-
-        Raises:
-            TypeError: If required inputs are not physical quantities.
-            ValueError: If geometry, photometry, calibrated ranges or low-order
-                covariance and feedback are invalid.
-        """
+        ngs_photons_per_frame: u.Quantity | None,
+        reconstructor_noise_covariance: u.Quantity | None,
+        debug: bool,
+    ) -> _AsterismInputs:
+        """Evaluate the fitted inputs and bind the post-feedback queries."""
+        if ngs_photons_per_frame is not None or reconstructor_noise_covariance is not None:
+            raise ValueError("Precomputed inputs require magnitudes and use the fitted noise prior.")
         dtype = self.dtype
-        diagnostics_level = DiagnosticsLevel(diagnostics_level)
         ngs_positions = _quantity(
             ngs_positions, u.arcsec, "ngs_positions", 2, dtype=dtype
         )
@@ -249,60 +218,56 @@ class E2ECalibratedModel(BaseModel):
                 noise_prior=reconstructor_noise_prior,
             )
 
-        control, command_covariances, residual = _solve_low_order(
+        weight = self.sensing.blur.mixture_weight
+        noise_covariance_scales = np.asarray(
+            self.sensing.blur.compute_covariance_scales(len(ngs_positions)), dtype=dtype
+        )
+        ngs = None
+        if debug:
+            ngs = _NgsDiagnostics(
+                photons_per_frame=photons_per_frame,
+                metrics=metrics,
+                coma_response_coefficients=coma_responses,
+                sensing=sensing,
+                reconstructor_noise_covariance=reconstructor_noise_prior,
+            )
+        return _AsterismInputs(
             reconstruction_covariances=reconstruction_covariances,
             sensing_gains=sensing.gain,
             sensing_variances=sensing.variance,
             coma_responses=coma_responses.value.reshape(len(ngs_positions), -1),
             controller=self.covariance.controller,
-            evaluate_covariances=partial(
+            filtered_covariances=partial(
                 _evaluate_filtered_covariances,
                 self.covariance,
                 ngs_positions,
                 science_positions,
                 zenith_angle,
             ),
-            dtype=dtype,
+            blur=_GaussianBlur(weights=(weight, 1 - weight), scales=noise_covariance_scales),
+            diagnostics=(
+                partial(self._build_diagnostics, ngs, noise_covariance_scales)
+                if ngs is not None else None
+            ),
         )
 
-        weight = self.sensing.blur.mixture_weight
-        noise_covariance_scales = np.asarray(
-            self.sensing.blur.compute_covariance_scales(len(ngs_positions)), dtype=dtype
-        )
-        distribution = _build_gaussian_blur(
-            residual.noiseless,
-            residual.command_noise,
-            dtype=dtype,
-            weights=(weight, 1 - weight),
-            noise_scales=noise_covariance_scales,
-        )
-        diagnostics = None
-        if diagnostics_level is DiagnosticsLevel.DEBUG:
-            diagnostics = E2ELowOrderDiagnostics(
-                ngs=_NgsDiagnostics(
-                    photons_per_frame=photons_per_frame,
-                    metrics=metrics,
-                    coma_response_coefficients=coma_responses,
-                    sensing=sensing,
-                    reconstructor_noise_covariance=reconstructor_noise_prior,
-                ),
-                control=_ControlSolution(
-                    reconstructor=control.reconstructor.value,
-                    feedback=control.feedback,
-                    scalar_feedback=control.scalar_feedback,
-                ),
-                covariances=_LowOrderCovariances(
-                    terms=command_covariances,
-                    atmospheric_residual=residual.atmospheric_residual,
-                    ho_correction=residual.ho_contribution,
-                    noiseless=residual.noiseless,
-                    noise_command=residual.command_noise,
-                ),
-                noise_covariance_scales=noise_covariance_scales,
-            )
-        return E2ELowOrderPrediction(
-            displacement_distribution=distribution,
-            diagnostics=diagnostics,
+    @staticmethod
+    def _build_diagnostics(ngs, noise_covariance_scales, control, terms, residual):
+        return E2ELowOrderDiagnostics(
+            ngs=ngs,
+            control=_ControlSolution(
+                reconstructor=control.reconstructor.value,
+                feedback=control.feedback,
+                scalar_feedback=control.scalar_feedback,
+            ),
+            covariances=_LowOrderCovariances(
+                terms=terms,
+                atmospheric_residual=residual.atmospheric_residual,
+                ho_correction=residual.ho_contribution,
+                noiseless=residual.noiseless,
+                noise_command=residual.command_noise,
+            ),
+            noise_covariance_scales=noise_covariance_scales,
         )
 
 
@@ -352,38 +317,7 @@ def _evaluate_filtered_covariances(
     )
 
 
-def load_e2e_calibrated_model(
-    path: str | Path, *, dtype: DTypeLike | None = None, science_psfs: PsfProvider | None = None
-) -> E2ECalibratedModel:
-    """Load and prepare complete calibrated LO state from a shared E2E INI.
-
-    Use the requested dtype, defaulting to float32. Open only the four
-    JSON manifests and the NGS metric interpolator; native sections,
-    acquisition sources, science PSFs and NGS spot PSFs are not opened.
-    Each fitted loader validates its schema, ranges and conventions. The result
-    records the model manifests and NGS metric file as input paths.
-    Missing/incompatible products raise; no native calibration is started.
-
-    Args:
-        science_psfs: Optional science HO image source for simulation.
-        path: Shared INI locating the four products and the NGS metric provider.
-        dtype: Optional float32 or float64 runtime precision.
-
-    Returns:
-        A prepared low-order model with checked input files.
-
-    Raises:
-        FileNotFoundError: If the configuration or a provider file is missing.
-        ValueError: If products conflict or their data fail validation.
-    """
-    source, parser = read_ini(path)
-    config = _read_e2e_calibration_configuration(parser, source, prediction=True)
-    return _load_calibrated_products(
-        config, np.float32 if dtype is None else dtype, science_psfs, AtmosphereConfig.from_ini(parser)
-    )
-
-
-def _load_calibrated_products(config, dtype, science_psfs, atmosphere) -> E2ECalibratedModel:
+def _load_calibrated_products(config, dtype, atmosphere) -> PrecomputedInputs:
     """Construct the calibrated model from resolved paths and verify its fitted files."""
     ngs_metrics_path = config.ngs_metrics
     if ngs_metrics_path is None:
@@ -399,8 +333,7 @@ def _load_calibrated_products(config, dtype, science_psfs, atmosphere) -> E2ECal
     calibrated_atmosphere = covariance.atmosphere
     if atmosphere is not None and calibrated_atmosphere is not None:
         _check_atmosphere(atmosphere, calibrated_atmosphere)
-    model = E2ECalibratedModel(
-        science_psfs=science_psfs,
+    inputs = PrecomputedInputs(
         covariance=covariance,
         coma=load_coma_calibration(paths["coma"]),
         sensing=load_sensing_calibration(paths["sensing"]),
@@ -413,4 +346,4 @@ def _load_calibrated_products(config, dtype, science_psfs, atmosphere) -> E2ECal
         },
     )
     ngs_metrics_file.verify()
-    return model
+    return inputs

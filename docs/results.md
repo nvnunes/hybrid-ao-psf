@@ -28,10 +28,10 @@ For an INI run, `/simulation/name` identifies the selected model and
 `non_psd_policy` where applicable.
 
 Resolved science paths use `science_ho_psf_interpolator_path` or
-`science_ho_psf_library_path`, depending on the file. MASTSEL and E2E-Calibrated
-record `ngs_ho_metric_interpolator_path`. E2E-Calibrated also records
+`science_ho_psf_library_path`, depending on the file. MASTSEL and the precomputed path
+record `ngs_ho_metric_interpolator_path`. The precomputed path also records
 `covariance_model_path`, `coma_model_path`, `sensing_model_path`, and
-`reconstructor_model_path`. HO PSF-Driven records `noise_model` and either
+`reconstructor_model_path`. The analytical path records `noise_model` and either
 `ngs_ho_psf_library_path` or `ngs_ho_psf_interpolator_path`.
 
 INI runs record zenith angle and `ngs_r`, `ngs_theta`, and `ngs_magnitude`
@@ -51,9 +51,9 @@ under `/diagnostics/mastsel`.
 
 Debug adds `/diagnostics/psfs_ho` and model-specific details. MASTSEL
 saves its effective INI as `/diagnostics/mastsel/effective_ini`.
-E2E-Calibrated saves its prediction under `/diagnostics/e2e_calibrated`,
+The precomputed path saves its prediction under `/diagnostics/e2e_calibrated`,
 including the displacement mixture weights and angular covariances.
-HO PSF-Driven saves `optical`, `ngs`, `control`, `covariances` and
+The analytical path saves `optical`, `ngs`, `control`, `covariances` and
 `displacement_distribution` groups under `/diagnostics/ho_psf_driven`.
 Its physical debug values retain float64. The distribution identifies Gaussian
 weights/covariances or numerical noiseless covariance, analytical noise

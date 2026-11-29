@@ -22,7 +22,6 @@ from hybrid_ao_psf import (
     build_psf_interpolator,
     diagnostic_values,
     load_configuration,
-    load_e2e_calibrated_model,
     load_model,
     load_model_configuration,
     load_result,
@@ -37,6 +36,7 @@ from hybrid_ao_psf import (
     simulate_configuration,
 )
 
+from .test_e2e_model import _load_lo_only
 from .test_e2e_model import synthetic as _synthetic
 from .test_result_io import save_simulation
 
@@ -189,7 +189,7 @@ def test_calibrated_engine_matches_independent_mixture_and_roundtrip(
 @pytest.mark.parametrize("indices", [[0], [0, 8], [0, 8, 2]])
 def test_calibrated_gaussian_selects_sensing_by_ngs_count(synthetic, indices):
     baseline, record = synthetic
-    response = baseline.sensing.response
+    response = baseline.inputs.sensing.response
     arrays = dict(response._arrays)
     arrays["gain"] = np.stack((arrays["gain"], 0.9 * arrays["gain"]), axis=-1)
     variance = arrays["log_variance_mas2"]
@@ -198,8 +198,9 @@ def test_calibrated_gaussian_selects_sensing_by_ngs_count(synthetic, indices):
         arrays, response.controller, response.photometry, response.field_radius,
         response.magnitude_intervals.value,
     )
-    blur = replace(baseline.sensing.blur, mixture_single_scale=1.0, mixture_multi_scale=1.0)
-    model = replace(baseline, sensing=replace(baseline.sensing, response=wide, blur=blur))
+    blur = replace(baseline.inputs.sensing.blur, mixture_single_scale=1.0, mixture_multi_scale=1.0)
+    inputs = replace(baseline.inputs, sensing=replace(baseline.inputs.sensing, response=wide, blur=blur))
+    model = replace(baseline, inputs=inputs)
     observation = request(record, indices)
     result = simulate(observation, Science(np.float64), lo_model=model, diagnostics="debug")
     debug = result.diagnostics.e2e_calibrated.diagnostics
@@ -250,12 +251,12 @@ def test_model_selection_is_explicit(synthetic):
     model, record = synthetic
     source = Science(np.float64)
     req = request(record, [0])
-    mastsel = MastselModel(mastsel_ini="[telescope]", ngs_metrics=model.ngs_metrics)
+    mastsel = MastselModel(mastsel_ini="[telescope]", ngs_metrics=model.inputs.ngs_metrics)
 
     with pytest.raises(TypeError, match="lo_model"):
         simulate(req, source)
     with pytest.raises(TypeError, match="lo_model"):
-        simulate(req, source, lo_model=LowOrderModel.E2E_CALIBRATED)
+        simulate(req, source, lo_model=LowOrderModel.PRECOMPUTED)
     with pytest.raises(ValueError, match="requires ngs_magnitude"):
         simulate(
             replace(req, ngs_magnitude=None, ngs_flux=[1] * u.photon / u.s),
@@ -401,8 +402,8 @@ def configured(synthetic, tmp_path):
         ("sensing", save_sensing_calibration),
         ("reconstructor", save_reconstructor_calibration),
     ):
-        save(getattr(model, name), tmp_path / "models" / f"{name}.json")
-    save_psf_metric_interpolator(model.ngs_metrics, tmp_path / "metrics.pkl")
+        save(getattr(model.inputs, name), tmp_path / "models" / f"{name}.json")
+    save_psf_metric_interpolator(model.inputs.ngs_metrics, tmp_path / "metrics.pkl")
     provider = Science(np.float64)
     image = provider.image
     xy = record.positions.value
@@ -441,7 +442,7 @@ def configured(synthetic, tmp_path):
 
 
 def test_e2e_prediction_uses_shared_science_library(configured):
-    original = load_configuration("e2e-calibrated", configured)
+    original = load_configuration("precomputed", configured)
     settings, paths_and_observation = configured.read_text().split("[inputs]\n")
     _, observation = paths_and_observation.split("[native]\n")
     observation = "[native]\n" + observation
@@ -456,8 +457,8 @@ def test_e2e_prediction_uses_shared_science_library(configured):
         "[hybrid]\n" + shared_paths + "NGSHOPSFPath = ngs.pkl\nLOActuationGain = 1.2\n",
     ))
 
-    batch = load_model_configuration("e2e-calibrated", configured)
-    standalone = load_configuration("e2e-calibrated", configured)
+    batch = load_model_configuration("precomputed", configured)
+    standalone = load_configuration("precomputed", configured)
     assert batch.science_psf_file == standalone.science_psf_file == original.science_psf_file
     assert batch.calibrated_inputs.science_psf == batch.science_psf_file
     assert standalone.calibrated_inputs == batch.calibrated_inputs == original.calibrated_inputs
@@ -471,17 +472,17 @@ def test_e2e_prediction_rejects_mixed_path_sections(configured):
     with configured.open("a") as stream:
         stream.write("ScienceHOPSFPath = different.pkl\n")
     with pytest.raises(ValueError, match="one section for E2E prediction paths"):
-        load_model_configuration("e2e-calibrated", configured)
+        load_model_configuration("precomputed", configured)
 
 
 def test_e2e_configuration_rejects_divergent_metric_paths(configured):
-    config = load_model_configuration("e2e-calibrated", configured)
+    config = load_model_configuration("precomputed", configured)
     with pytest.raises(ValueError, match=r"must match calibrated_inputs\.ngs_metrics"):
         replace(config, ngs_metric_file=config.ngs_metric_file.with_name("other.pkl"))
 
 
 def test_prediction_inputs_checksum_checks_calibrated_manifest_and_arrays(configured):
-    config = load_model_configuration("e2e-calibrated", configured)
+    config = load_model_configuration("precomputed", configured)
     baseline = config.prediction_inputs_checksum()
     manifest = config.calibrated_inputs.covariance_model
     with manifest.open("ab") as stream:
@@ -496,7 +497,7 @@ def test_prediction_inputs_checksum_checks_calibrated_manifest_and_arrays(config
 
 
 def test_calibration_rejects_array_replacement_during_load(configured, monkeypatch):
-    config = load_model_configuration("e2e-calibrated", configured)
+    config = load_model_configuration("precomputed", configured)
     manifest = config.calibrated_inputs.covariance_model
     array_file = manifest.parent / json.loads(manifest.read_text())["array_file"]
     original_load = np.load
@@ -517,11 +518,11 @@ def test_calibration_rejects_array_replacement_during_load(configured, monkeypat
 def test_saved_configuration_builds_calibrated_model_after_original_ini_is_removed(configured):
     from ao_core.io.ini import read_ini_source
 
-    standalone = load_configuration("e2e-calibrated", configured)
+    standalone = load_configuration("precomputed", configured)
     expected = simulate_configuration(standalone)
     source = read_ini_source(configured)
     configured.unlink()
-    batch = load_model_configuration("e2e-calibrated", source)
+    batch = load_model_configuration("precomputed", source)
     assert batch.request is None
     actual = simulate(standalone.request, lo_model=load_model(batch))
     np.testing.assert_array_equal(actual.psfs, expected.psfs)
@@ -544,8 +545,8 @@ def test_calibrated_model_checks_nominal_atmosphere(configured, entrypoint):
     manifest.write_text(json.dumps(header))
     def load(path):
         if entrypoint == "lo-only":
-            return load_e2e_calibrated_model(path)
-        return load_model(load_model_configuration("e2e-calibrated", path))
+            return _load_lo_only(path)
+        return load_model(load_model_configuration("precomputed", path))
 
     assert load(configured).nominal_atmosphere.fried_parameter == 0.186 * u.m
     text = configured.read_text()
@@ -566,7 +567,7 @@ def test_calibrated_model_checks_nominal_atmosphere(configured, entrypoint):
 def test_standalone_and_cli_are_native_free_and_analysis_is_self_contained(
     configured, tmp_path
 ):
-    config = load_configuration("e2e-calibrated", configured)
+    config = load_configuration("precomputed", configured)
     assert config.dtype == np.float32 and config.mastsel_ini is None
     np.testing.assert_allclose(
         config.request.science_positions.to_value(u.arcsec), [[0, 0], [0, 1]], atol=1e-14
@@ -574,11 +575,11 @@ def test_standalone_and_cli_are_native_free_and_analysis_is_self_contained(
     np.testing.assert_allclose(
         config.request.ngs_positions.to_value(u.arcsec), [[-1, -1], [1, 1]], atol=1e-14
     )
-    assert load_configuration("e2e-calibrated", configured, dtype=np.float64).dtype == np.float64
+    assert load_configuration("precomputed", configured, dtype=np.float64).dtype == np.float64
     memory_result = simulate_configuration(config, diagnostics="validation")
     result_path = tmp_path / "standalone.h5"
     assert not result_path.exists()
-    direct = run_configuration("e2e-calibrated", configured, output=result_path)
+    direct = run_configuration("precomputed", configured, output=result_path)
     np.testing.assert_array_equal(memory_result.psfs, direct.psfs)
     assert memory_result.diagnostics is not None
     assert memory_result.diagnostics.psfs_ho is None
@@ -593,7 +594,7 @@ def test_standalone_and_cli_are_native_free_and_analysis_is_self_contained(
         },
     }
     with h5py.File(result_path) as output:
-        assert output["simulation/name"].asstr()[()] == "e2e-calibrated"
+        assert output["simulation/name"].asstr()[()] == "precomputed"
         assert output["simulation/base_config"].asstr()[()] == configured.read_text()
         assert output["simulation/diagnostics_level"].asstr()[()] == "none"
         assert "diagnostics" not in output
@@ -614,7 +615,7 @@ def guarded(name, globals=None, locals=None, fromlist=(), level=0):
     return original(name, globals, locals, fromlist, level)
 builtins.__import__=guarded
 from hybrid_ao_psf.cli import main
-main(['e2e-calibrated',sys.argv[1],'--output',sys.argv[2],'--diagnostics','debug'])
+main(['precomputed',sys.argv[1],'--output',sys.argv[2],'--diagnostics','debug'])
 """
     run_directory = tmp_path / "run"
     run_directory.mkdir()
@@ -645,7 +646,7 @@ def test_cli_requires_explicit_output(configured, capsys):
     from hybrid_ao_psf.cli import main
 
     with pytest.raises(SystemExit) as raised:
-        main(["e2e-calibrated", str(configured)])
+        main(["precomputed", str(configured)])
     assert raised.value.code == 2
     assert "--output" in capsys.readouterr().err
 
@@ -672,7 +673,7 @@ def test_e2e_configuration_rejects_foreign_hybrid_fields(configured, field):
     with configured.open("a") as stream:
         stream.write(f"{field} = ignored\n")
     with pytest.raises(ValueError, match="unsupported E2E"):
-        load_configuration("e2e-calibrated", configured)
+        load_configuration("precomputed", configured)
 
 
 @pytest.mark.parametrize("key", ["SciencePSFPath", "NGSMetricsPath", "CovarianceModelPath"])
@@ -680,7 +681,7 @@ def test_e2e_prediction_requires_its_input_paths(configured, key):
     lines = configured.read_text().splitlines(keepends=True)
     configured.write_text("".join(line for line in lines if not line.startswith(f"{key} = ")))
     with pytest.raises(ValueError, match=key):
-        load_configuration("e2e-calibrated", configured)
+        load_configuration("precomputed", configured)
 
 
 def test_engine_result_owned_backing_and_unit_metadata(synthetic):

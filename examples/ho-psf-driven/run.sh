@@ -9,4 +9,4 @@ bin=../../.conda/bin
 "$bin/python" ../interpolation/build_psf_library.py ../interpolation/samples/ngs-psfs \
   --output products/ngs.h5 --overwrite
 
-"$bin/hybrid-ao-psf" ho-psf-driven hybrid.ini --precision float64 --output results/hybrid.h5 --diagnostics debug --overwrite
+"$bin/hybrid-ao-psf" analytical hybrid.ini --precision float64 --output results/hybrid.h5 --diagnostics debug --overwrite

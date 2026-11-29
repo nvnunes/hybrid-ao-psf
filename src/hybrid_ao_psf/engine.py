@@ -19,6 +19,7 @@ from scipy.fft import fft2, ifft2
 
 from ._units import quantity_value
 from ._validation import _validated_gaussian_covariance, validate_psf_dtype
+from .closed_loop.model import ClosedLoopModel
 from .contracts import (
     CTOT_PSD_TOLERANCE_NM2,
     CovarianceDiagnostics,
@@ -40,8 +41,7 @@ from .contracts import (
     _positive_scalar,
     _psd_valid_mask,
 )
-from .e2e_calibrated.model import E2ECalibratedModel
-from .ho_psf_driven.model import HoPsfDrivenModel
+from .ho_psf_driven.prediction import HoPsfDrivenPrediction
 from .mastsel.model import (
     MastselModel,
     _capture_mastsel,
@@ -58,20 +58,20 @@ from .mastsel.model import (
 
 def _validate_simulation_inputs(
     request: HybridRequest,
-    lo_model: MastselModel | E2ECalibratedModel | HoPsfDrivenModel,
+    lo_model: MastselModel | ClosedLoopModel,
 ) -> None:
     """Check the observation against the selected model before evaluation."""
     if not isinstance(request, HybridRequest):
         raise TypeError("request must be a HybridRequest.")
-    if not isinstance(lo_model, (MastselModel, E2ECalibratedModel, HoPsfDrivenModel)):
+    if not isinstance(lo_model, (MastselModel, ClosedLoopModel)):
         raise TypeError(
-            "lo_model must be a MastselModel, E2ECalibratedModel or HoPsfDrivenModel."
+            "lo_model must be a MastselModel or ClosedLoopModel."
         )
     if request.atmosphere is not None and not lo_model.accepts_observation_atmosphere:
         raise ValueError(f"{type(lo_model).__name__} does not accept a per-observation atmosphere.")
     if request.ngs_photons_per_frame is not None:
-        if not isinstance(lo_model, HoPsfDrivenModel):
-            raise ValueError("Only HO PSF-Driven accepts ngs_photons_per_frame.")
+        if not isinstance(lo_model, ClosedLoopModel) or not lo_model.inputs.accepts_photon_counts:
+            raise ValueError("Only the analytical model accepts ngs_photons_per_frame.")
         return
     if isinstance(lo_model, MastselModel):
         if request.ngs_magnitude is not None and lo_model.ngs_magnitude_zeropoint is None:
@@ -84,10 +84,13 @@ def _validate_simulation_inputs(
 def _prepare_observation(request, model):
     """Prepare physical observations at the model's calculation precision.
 
-    Older models keep cast-before-unit-conversion arithmetic. HO physical
+    Use the provider's precision for physical coordinates. Analytical
     calculations use float64 independently of image/output precision.
     """
-    dtype = np.float64 if isinstance(model, HoPsfDrivenModel) else model.dtype
+    if isinstance(model, ClosedLoopModel):
+        dtype = model.inputs.calculation_dtype
+    else:
+        dtype = model.dtype
     values = {}
     for name, unit in (
         ("science_positions", u.arcsec),
@@ -243,59 +246,12 @@ def _predict_mastsel_ctot(
     return ctot_raw, angle_to_wavefront_scale
 
 
-# E2E-Calibrated simulation
+# Closed-loop simulation
 
 
-def _simulate_calibrated(
-    request: HybridRequest,
-    science: PsfPrediction,
-    model: E2ECalibratedModel,
-    diagnostics_level: DiagnosticsLevel,
-) -> HybridResult:
-    """Apply the validated calibrated distribution without extra conditioning."""
-    prediction = model.predict(
-        ngs_positions=request.ngs_positions,
-        ngs_magnitude=request.ngs_magnitude,
-        science_positions=request.science_positions,
-        zenith_angle=request.zenith_angle,
-        diagnostics_level=diagnostics_level,
-    )
-    distribution = prediction.displacement_distribution
-    psfs = np.array(science.psfs, dtype=model.dtype, copy=True)
-    _apply_displacement_mixture(psfs, distribution, science.pixel_scale, model.dtype)
-    total_covariance = distribution.covariance
-    diagnostics = None
-    if diagnostics_level is not DiagnosticsLevel.NONE:
-        debug = diagnostics_level is DiagnosticsLevel.DEBUG
-        diagnostics = HybridDiagnostics(
-            covariance=CovarianceDiagnostics(
-                ctot=total_covariance,
-                psd_valid_mask=_displacement_psd_mask(total_covariance),
-            ),
-            e2e_calibrated=prediction if debug else None,
-            psfs_ho=science.psfs if debug else None,
-        )
-    return HybridResult(
-        positions=request.science_positions,
-        psfs=psfs,
-        jitter=_jitter_from_ctot(total_covariance),
-        metadata=science.metadata,
-        diagnostics=diagnostics,
-    )
-
-
-def _simulate_ho_psf_driven(request, science, model, diagnostics_level):
-    """Apply the calculated distribution on the supplied square science grid."""
-    if science.psfs.shape[-2] != science.psfs.shape[-1]:
-        raise ValueError("HO PSF-Driven requires square science PSFs")
-    if not np.isclose(
-        science.metadata.tel_diameter.to_value(u.m),
-        model.configuration.telescope.diameter.to_value(u.m),
-        rtol=1e-6,
-    ):
-        raise ValueError(
-            "Science PSF telescope diameter differs from model configuration"
-        )
+def _simulate_closed_loop(request, science, model, diagnostics_level):
+    """Solve the loop and apply its displacement distribution to the science images."""
+    model.inputs.validate_science_psfs(science)
     prediction = model.predict(
         ngs_positions=request.ngs_positions,
         ngs_magnitude=request.ngs_magnitude,
@@ -316,11 +272,13 @@ def _simulate_ho_psf_driven(request, science, model, diagnostics_level):
     diagnostics = None
     if diagnostics_level is not DiagnosticsLevel.NONE:
         debug = diagnostics_level is DiagnosticsLevel.DEBUG
+        analytical = isinstance(prediction, HoPsfDrivenPrediction)
         diagnostics = HybridDiagnostics(
             covariance=CovarianceDiagnostics(
                 ctot=covariance, psd_valid_mask=_displacement_psd_mask(covariance)
             ),
-            ho_psf_driven=prediction if debug else None,
+            ho_psf_driven=prediction if debug and analytical else None,
+            e2e_calibrated=prediction if debug and not analytical else None,
             psfs_ho=science.psfs if debug else None,
         )
     return HybridResult(
@@ -690,25 +648,24 @@ def simulate(
     request: HybridRequest,
     science_psfs: PsfProvider | None = None,
     *,
-    lo_model: MastselModel | E2ECalibratedModel | HoPsfDrivenModel,
+    lo_model: MastselModel | ClosedLoopModel,
     diagnostics: DiagnosticsLevel | str = DiagnosticsLevel.NONE,
 ) -> HybridResult:
     """Run the selected low-order model and blur one field of science PSFs.
 
     The science provider determines the sampling and flux convention. The
-    low-order models share finite-field convolution. E2E-Calibrated
-    uses the full calibrated two-Gaussian mixture. The operation borrows the
+    low-order models share finite-field convolution. The operation borrows the
     providers, evaluates them at the selected model dtype, and returns
     independent result arrays.
 
     Args:
         request: Science field and asterism for one observation. Supply
             effective photon rates or magnitudes for MASTSEL, and magnitudes
-            in the calibrated convention for E2E-Calibrated. HO PSF-Driven
-            accepts magnitudes or incident photon counts per frame.
+            in the saved convention for precomputed inputs. Analytical
+            inputs accept magnitudes or incident photon counts per frame.
         science_psfs: Supply a provider here for a single observation when the
             model has no bound science source.
-        lo_model: Configured MASTSEL, E2E-Calibrated or HO PSF-Driven model, including its NGS
+        lo_model: Configured MASTSEL or closed-loop model, including its NGS
             provider and photometry settings.
         diagnostics: Optional data to retain. Use "none", "validation" or "debug".
 
@@ -726,9 +683,7 @@ def simulate(
     science = lo_model._evaluate_science_psfs(request, science_psfs)
     if isinstance(lo_model, MastselModel):
         return _simulate_mastsel(request, science, lo_model, diagnostics_level)
-    if isinstance(lo_model, HoPsfDrivenModel):
-        return _simulate_ho_psf_driven(request, science, lo_model, diagnostics_level)
-    return _simulate_calibrated(request, science, lo_model, diagnostics_level)
+    return _simulate_closed_loop(request, science, lo_model, diagnostics_level)
 
 
 __all__ = [

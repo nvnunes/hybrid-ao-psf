@@ -1,9 +1,9 @@
 # Hybrid AO PSF
 
 Hybrid AO PSF produces adaptive-optics science PSFs from interpolated
-high-order PSFs and MASTSEL, E2E-Calibrated or HO PSF-Driven low-order motion. It
-provides a standalone research interface and a typed Python boundary for larger orchestration
-systems.
+high-order PSFs and low-order image motion. Choose MASTSEL or closed-loop
+prediction with analytical or precomputed inputs. Run standalone through
+the CLI or use the Python API from an orchestration system.
 
 The package provides immutable request and result contracts, two reusable
 interpolation-product families, combined-INI loading, versioned HDF5 result
@@ -14,7 +14,8 @@ models, and standalone configuration-to-file execution through Python or the CLI
 
 - Use the [API guide](api.md) for the supported package surface.
 - Use [Configuration](configuration.md) for the model-specific INI contracts.
-- Read [HO PSF-Driven prediction](ho-psf-driven.md) for the calculated model.
+- Read [Analytical prediction](ho-psf-driven.md) for inputs calculated during prediction.
+- Read [Precomputed prediction](e2e-model.md) for fitted inputs.
 - Use [Interpolation products](interpolation.md) to build, validate, persist,
   load, and evaluate the two provider families.
 - Read [Engine](engine.md) for the stateless simulation and Ctot policy.

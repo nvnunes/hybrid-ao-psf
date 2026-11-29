@@ -403,7 +403,7 @@ def diagnostic_fields(
                 ).items()
             }
         )
-    elif model is LowOrderModel.HO_PSF_DRIVEN and debug:
+    elif model is LowOrderModel.ANALYTICAL and debug:
         specs.update(
             {
                 f"ho_psf_driven/{name}": spec

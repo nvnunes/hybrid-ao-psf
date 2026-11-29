@@ -1,7 +1,7 @@
 # Engine
 
 `simulate(request, lo_model=model)` uses the science provider bound to a
-`MastselModel`, `E2ECalibratedModel` or `HoPsfDrivenModel`. When constructing
+`MastselModel` or `ClosedLoopModel`. When constructing
 a model without a science provider, pass `science_psfs=provider` in the call.
 Each observation returns an immutable `HybridResult`. Reuse the bound model
 to evaluate successive observations with the same providers.
@@ -23,18 +23,13 @@ For MASTSEL, one call:
 7. constructs the science result and any requested diagnostics from the
    calculated covariance.
 
-`E2ECalibratedModel.predict()` returns the full low-order displacement
-mixture at the requested science positions for the supplied asterism.
-The engine converts the angular component covariances to pixel units,
-forms the weighted Gaussian OTF and convolves the science PSFs. The
-mixture's weighted covariance supplies Ctot and jitter.
-
-`HoPsfDrivenModel.predict()` measures NGS image responses, solves the LO loop
-and assembles atmospheric/coma/noise covariances. Gaussian mode uses total
-covariance; numerical mode combines noiseless Gaussian motion with the retained
-noise samples after reference centring/covariance matching. The engine supplies
-the science pixel scale and image dimensions for rendering. See
-[HO PSF-Driven prediction](ho-psf-driven.md).
+`ClosedLoopModel.predict()` solves the LO loop and returns its residual
+displacement distribution at the requested science positions. The
+[precomputed path](e2e-model.md) uses the fitted Gaussian mixture. The
+[analytical path](ho-psf-driven.md) uses Single Gaussian or combines noiseless
+Gaussian motion with covariance-matched Numerical Noise samples. The engine
+renders the distribution at the science pixel scale. Its covariance supplies
+Ctot and jitter.
 
 All paths use the provider-owned pixel scale, physical x/y axes and the same
 finite-field FFT/crop on a private selected-precision PSF copy. The crop is not renormalized. Energy blurred beyond the retained
@@ -80,9 +75,9 @@ raises before blur and is the default. `non_psd_policy = clip` clips negative
 eigenvalues to zero. `diagnostics.covariance.psd_clipped` reports every science point
 whose covariance required numerical or selected policy clipping.
 
-The E2E path uses the validated calibrated distribution unchanged. It rejects
-the `clip` policy, validates its covariance components and retains the calibrated distribution. Its checks follow
-[Calibrated LO prediction](e2e-model.md#composition).
+The precomputed path validates the displacement covariance components and
+applies the resulting distribution unchanged. It requires the `error` policy.
+[Precomputed prediction](e2e-model.md#composition)
 
 ## Diagnostics
 
@@ -100,8 +95,8 @@ calculation details available on the result.
   `covariance.psd_clipped` and a `mastsel` record with `ngs_metrics`, `ngs_flux`,
   `frame_rate` and `angle_to_wavefront_scale`.
 - `debug` adds `psfs_ho` for all models. MASTSEL adds `mastsel.effective_ini`.
-  E2E-Calibrated adds its full prediction at `e2e_calibrated`, including
-  `displacement_distribution`. HO PSF-Driven adds its physical prediction at
+  The precomputed path adds its full prediction at `e2e_calibrated`, including
+  `displacement_distribution`. The analytical path adds its physical prediction at
   `ho_psf_driven`, including the applied Gaussian/numerical distribution.
 
 Final-PSF EE, FWHM and Strehl are measured with `ao_core.stats`.

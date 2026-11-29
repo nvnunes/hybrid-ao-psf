@@ -1,9 +1,10 @@
 # Hybrid AO PSF
 
 Hybrid AO PSF is a standalone Python engine for producing adaptive-optics
-science PSFs by combining saved or interpolated high-order PSFs with MASTSEL,
-E2E-Calibrated or HO PSF-Driven low-order motion. Researchers can run one simulation directly
-from an INI file or use the typed Python API from a larger orchestration system.
+science PSFs by combining saved or interpolated high-order PSFs with low-order
+image motion. Use MASTSEL or closed-loop prediction with analytical or
+precomputed inputs. Run one simulation from an INI file or use the Python
+API from an orchestration system.
 
 The project owns Hybrid-specific interpolation products, low-order models,
 scientific execution, engine diagnostics, and standalone results. AO Core
@@ -46,9 +47,9 @@ print(result.psfs.shape)
 The call also writes the result to HDF5. For callers that
 already manage loaded PSF providers, `simulate()` is the lower-level
 stateless operation. See
-[Calibrated prediction](docs/e2e-model.md) for the calibrated model and
-[HO PSF-Driven prediction](docs/ho-psf-driven.md) for the calculated model, and
-[Configuration](docs/configuration.md) for their INI formats.
+[Precomputed prediction](docs/e2e-model.md) for fitted inputs,
+[Analytical prediction](docs/ho-psf-driven.md) for inputs calculated during
+prediction, and [Configuration](docs/configuration.md) for their INI formats.
 
 ## Development Setup
 
@@ -65,7 +66,7 @@ strict mode, and builds the package.
 ## Standalone Examples
 
 Generate synthetic J-, H-, and K-band science PSFs and single-wavelength
-NGS PSFs from the repository root. The HO PSF-Driven and E2E-Calibrated
+NGS PSFs from the repository root. The analytical and precomputed
 examples use these samples for three-NGS K-band observations.
 
 ```bash
@@ -75,11 +76,11 @@ examples use these samples for three-NGS K-band observations.
 ./examples/e2e-calibrated/run.sh
 ```
 
-The HO PSF-Driven runner converts the FITS cubes to
+The analytical runner converts the FITS cubes to
 [HDF5 PSF libraries](docs/interpolation.md#hdf5-psf-libraries) and predicts at
 saved field positions using Gaussian noise blur. Set `NoiseModel = numerical` in
 `examples/ho-psf-driven/hybrid.ini` to use numerical noise blur. See
-[HO PSF-Driven configuration](docs/configuration.md#ho-psf-driven-configuration)
+[Analytical configuration](docs/configuration.md#analytical-configuration)
 for the physical inputs.
 
 The E2E-Calibrated runner builds the PSF interpolators, generates synthetic telemetry, and
@@ -91,7 +92,7 @@ inputs supplied by a physical system.
 Each runner writes `results/hybrid.h5` in its example directory.
 
 See [Configuration](docs/configuration.md#executable-sample) for the MASTSEL example
-and [Calibrated Low-Order Prediction](docs/e2e-model.md) for the Python entry
+and [Precomputed Low-Order Prediction](docs/e2e-model.md) for the Python entry
 points.
 
 ## Documentation

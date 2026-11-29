@@ -105,16 +105,15 @@ A fresh-process CLI test forbids MASTSEL and native imports; saved results load
 after removing the fitted product/provider files. Existing MASTSEL golden,
 correction and standalone tests protect that peer path.
 
-## HO PSF-Driven Coverage
+## Analytical Prediction Coverage
 
 `test_ho_model.py` exercises physical construction, binary/centred pupil and
 read-noise rejection, fixed float64 calculation/cached state, output precision,
 prior/noise separation, actuation-gain equivalence, configured asymmetric LGS
 geometry and independent HO timing. It uses synthetic PSF files and shared
-physical INI sections, with no native runtime or fitted products. Model-only
-loader checks omit observation fields entirely, ignore the unused science PSF
-path, exercise precision precedence and required-file/settings rejection, and
-compare both noise modes exactly with standalone-configured prediction.
+physical INI sections. The tests construct the input provider without science
+PSFs to compare both noise modes with standalone-configured prediction. The
+configuration tests cover precision precedence and required inputs.
 `test_ho_noise.py` checks deterministic sampling, Lyapunov consistency,
 self-contained saved numerical distributions, odd/even image rendering and
 non-Gaussian shape at fixed total covariance. Existing peer-model regressions

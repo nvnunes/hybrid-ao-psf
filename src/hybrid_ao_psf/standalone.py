@@ -10,11 +10,10 @@ from numpy.typing import DTypeLike
 
 from ._coordinates import _cartesian_to_polar
 from ._version import __version__
+from .closed_loop.model import ClosedLoopModel
 from .config import HybridConfiguration, load_configuration
 from .contracts import DiagnosticsLevel, HybridResult, LowOrderModel
-from .e2e_calibrated.model import E2ECalibratedModel
 from .engine import _prepare_observation, simulate
-from .ho_psf_driven.model import HoPsfDrivenModel
 from .mastsel.model import MastselModel
 from .model import load_model
 from .psf_library import PsfLibrary
@@ -55,7 +54,7 @@ def simulate_configuration(
 
 def _simulation_settings(
     configuration: HybridConfiguration,
-    model: MastselModel | E2ECalibratedModel | HoPsfDrivenModel,
+    model: MastselModel | ClosedLoopModel,
     diagnostics: DiagnosticsLevel,
 ) -> dict[str, str]:
     """Record the selected model, original INI and resolved provider paths."""
@@ -67,17 +66,19 @@ def _simulation_settings(
     }
     science_kind = "library" if isinstance(model.science_psfs, PsfLibrary) else "interpolator"
     settings[f"science_ho_psf_{science_kind}_path"] = str(configuration.science_psf_file)
-    if isinstance(model, HoPsfDrivenModel):
-        ngs_kind = "library" if isinstance(model._ngs_psfs, PsfLibrary) else "interpolator"
+    if configuration.lo_model is LowOrderModel.ANALYTICAL:
+        ngs_kind = "library" if isinstance(model.inputs._ngs_psfs, PsfLibrary) else "interpolator"
         settings[f"ngs_ho_psf_{ngs_kind}_path"] = str(configuration.ngs_psf_file)
         settings["noise_model"] = configuration.noise_model
         return settings
-    settings["ngs_ho_metric_interpolator_path"] = model._input_files["ngs_metrics"]
     if isinstance(model, MastselModel):
+        settings["ngs_ho_metric_interpolator_path"] = model._input_files["ngs_metrics"]
         settings["non_psd_policy"] = configuration.non_psd_policy.value
     else:
+        inputs = model.inputs
+        settings["ngs_ho_metric_interpolator_path"] = inputs._input_files["ngs_metrics"]
         for family in ("covariance", "coma", "sensing", "reconstructor"):
-            settings[f"{family}_model_path"] = model._input_files[f"{family}_model"]
+            settings[f"{family}_model_path"] = inputs._input_files[f"{family}_model"]
     return settings
 
 
@@ -120,7 +121,7 @@ def run_configuration(
     if request.ngs_photons_per_frame is not None:
         # The shared result format describes the asterism in magnitudes.
         ngs_magnitude = photons_per_frame_to_magnitudes(
-            request.ngs_photons_per_frame, model._photometry
+            request.ngs_photons_per_frame, model.inputs._photometry
         )
     setup = {}
     if configuration.ngs_magnitude_zeropoint is not None:

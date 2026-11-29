@@ -2,14 +2,15 @@
 
 Use run_configuration for a single INI or simulate with reusable providers.
 Build PSF image and metric providers from samples before prediction.
-For E2E-Calibrated, the four calibration products feed E2ECalibratedModel,
-which can also predict low-order motion on its own.
+ClosedLoopModel predicts low-order motion with analytical inputs or
+precomputed fits.
 """
 
 from ._base_model import BaseModel
 from ._diagnostic_io import diagnostic_fields, diagnostic_values
 from ._noise_blur import NoiseBlurModel
 from ._version import __version__
+from .closed_loop.model import ClosedLoopModel
 from .config import HybridConfiguration, load_configuration, load_model_configuration
 from .contracts import (
     DEFAULT_LO_MODEL,
@@ -126,7 +127,6 @@ from .e2e_calibrated.calibration.telemetry import (
 from .e2e_calibrated.calibration.workflow import (
     E2ECalibration,
 )
-from .e2e_calibrated.model import E2ECalibratedModel, load_e2e_calibrated_model
 from .e2e_calibrated.prediction import E2ELowOrderDiagnostics, E2ELowOrderPrediction
 from .engine import (
     apply_finite_fov_otfs,
@@ -134,7 +134,6 @@ from .engine import (
     image_plane_gaussian_otf,
     simulate,
 )
-from .ho_psf_driven.model import HoPsfDrivenModel, load_ho_psf_driven_model
 from .ho_psf_driven.prediction import (
     HoPsfDrivenDiagnostics,
     HoPsfDrivenPrediction,
@@ -220,13 +219,10 @@ __all__ = [  # noqa: RUF022
     "save_psf_metric_interpolator",
     "load_psf_metric_interpolator",
     # Calibrated low-order prediction
-    "E2ECalibratedModel",
-    "HoPsfDrivenModel",
+    "ClosedLoopModel",
     "HoPsfDrivenPrediction",
     "NumericalLowOrderDistribution",
     "HoPsfDrivenDiagnostics",
-    "load_e2e_calibrated_model",
-    "load_ho_psf_driven_model",
     "E2ELowOrderDiagnostics",
     "E2ELowOrderPrediction",
     # Calibration configuration and reusable measurements

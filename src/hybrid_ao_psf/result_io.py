@@ -47,10 +47,10 @@ def _result_diagnostic_fields(
         model = (
             LowOrderModel.MASTSEL
             if mastsel is not None or diagnostics.covariance.psd_clipped is not None
-            else LowOrderModel.E2E_CALIBRATED
+            else LowOrderModel.PRECOMPUTED
         )
         if diagnostics.ho_psf_driven is not None:
-            model = LowOrderModel.HO_PSF_DRIVEN
+            model = LowOrderModel.ANALYTICAL
         num_ngs = None
         if mastsel is not None:
             num_ngs = len(mastsel.ngs_metrics.ee)

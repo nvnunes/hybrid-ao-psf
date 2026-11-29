@@ -5,8 +5,8 @@ operations for reconstructor, covariance, coma and sensing calibration. A
 configured downstream `E2ECalibration` subclass supplies native calibration data.
 `TelemetryCalibration` reads saved HDF5 telemetry in the schema below.
 Calibration is separate from scientific simulation and never starts implicitly
-when a prediction loads its products. The separate concrete
-[E2ECalibratedModel](e2e-model.md) composes those products at prediction time.
+when a prediction loads its products. The
+[precomputed provider](e2e-model.md) evaluates those products during prediction.
 
 ## Calibration Workflow
 

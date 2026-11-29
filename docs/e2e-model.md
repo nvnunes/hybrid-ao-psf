@@ -1,11 +1,14 @@
-# Calibrated Low-Order Prediction
+# Precomputed Low-Order Prediction
 
-`E2ECalibratedModel` evaluates four fitted calibration products and supplies
-their prediction inputs to the
-[shared LO front-end](architecture.md#shared-low-order-prediction).
+The precomputed provider evaluates four fitted products and supplies
+the inputs to the [closed-loop model](architecture.md#shared-low-order-prediction).
 `model.predict()` returns the centred Dual Gaussian displacement distribution
 and optional covariance diagnostics. `simulate()` applies that distribution
 to science HO PSFs.
+
+Precomputed prediction uses one provider for fits to analytical calculations
+or fits to E2E simulation telemetry and controlled WFS measurements. The example
+uses Calibrated products built from synthetic telemetry.
 
 ## Load And Evaluate
 
@@ -14,9 +17,10 @@ and run this from the repository root.
 
 ```python
 from astropy import units as u
-from hybrid_ao_psf import load_e2e_calibrated_model
+from hybrid_ao_psf import load_model, load_model_configuration
 
-model = load_e2e_calibrated_model("examples/e2e-calibrated/hybrid.ini")
+configuration = load_model_configuration("precomputed", "examples/e2e-calibrated/hybrid.ini")
+model = load_model(configuration)
 result = model.predict(
     ngs_positions=[[30, 0], [-15, 25.98076211353316]] * u.arcsec,
     ngs_magnitude=[15, 16] * u.mag,
@@ -25,10 +29,9 @@ result = model.predict(
 )
 ```
 
-The loader opens the four JSON manifests and `ngs_metrics`. It does not
-open `science_psf`, `ngs_psf` or native acquisition references. Missing products
-and conflicting controller or photometry settings raise. Calibration controls
-in the INI govern calibration, not reinterpretation of fitted products.
+The loader binds the science PSFs and opens the four fitted manifests
+and the NGS HO metric interpolator. Missing products and conflicting
+controller or photometry settings raise.
 
 The model uses float32 by default. Supply `dtype` when loading it to
 select another precision. `model.prepare(dtype=...)` converts immutable runtime state
@@ -48,8 +51,8 @@ the fitted pre-filter measurement-noise covariance. For one NGS, the
 reconstructor is the identity.
 
 The gain-weighted reconstructor determines the actual feedback matrix.
-The model evaluates the fitted covariance functions at the scalar feedback
-strengths supplied by the front-end. When needed, interpolation uses the
+The provider evaluates the fitted covariance functions at the scalar feedback
+strengths supplied by the closed-loop model. When needed, interpolation uses the
 symmetric approximation to feedback. The shared discrete Lyapunov calculation
 uses the actual feedback matrix to propagate WFS noise.
 
@@ -104,11 +107,11 @@ for the result fields and constructor contracts.
 Pass the loaded model to the same engine used for MASTSEL:
 
 ```python
-from hybrid_ao_psf import load_configuration, load_psf_interpolator, simulate
+from hybrid_ao_psf import load_configuration, load_model, simulate
 
-configuration = load_configuration("e2e-calibrated", "examples/e2e-calibrated/hybrid.ini")
-science = load_psf_interpolator(configuration.science_psf_file)
-result = simulate(configuration.request, science, lo_model=model)
+configuration = load_configuration("precomputed", "examples/e2e-calibrated/hybrid.ini")
+model = load_model(configuration)
+result = simulate(configuration.request, lo_model=model)
 ```
 
 The supplied model owns the NGS metrics and photometry. At debug level,

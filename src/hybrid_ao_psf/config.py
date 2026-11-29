@@ -7,7 +7,6 @@ import hashlib
 from configparser import BasicInterpolation, SectionProxy
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from functools import partial
 from io import StringIO
 from pathlib import Path
 
@@ -20,7 +19,7 @@ from ao_core.io.ini import (
     read_ini_source,
     resolve_ini_path,
 )
-from ao_core.models.config import Configuration, load_ao_configuration
+from ao_core.models.config import Configuration
 from ao_core.photometry import WFSPhotometryConfig, photons_per_frame_to_magnitudes
 from astropy import units as u
 from numpy.typing import DTypeLike
@@ -118,7 +117,7 @@ class HybridConfiguration(Configuration):
         super().__post_init__()
         object.__setattr__(self, "dtype", validate_psf_dtype(self.dtype))
         if (
-            self.lo_model is LowOrderModel.E2E_CALIBRATED
+            self.lo_model is LowOrderModel.PRECOMPUTED
             and self.calibrated_inputs is not None
             and self.ngs_metric_file != self.calibrated_inputs.ngs_metrics
         ):
@@ -137,7 +136,7 @@ class HybridConfiguration(Configuration):
         """Require both science and NGS inputs for predicting a science PSF."""
         if self.science_psf_file is None:
             raise ValueError("PSF prediction requires a science PSF library.")
-        if self.lo_model is LowOrderModel.HO_PSF_DRIVEN:
+        if self.lo_model is LowOrderModel.ANALYTICAL:
             if self.ngs_psf_file is None:
                 raise ValueError("HO PSF-Driven prediction requires an NGS PSF library.")
         elif self.ngs_metric_file is None:
@@ -148,9 +147,9 @@ class HybridConfiguration(Configuration):
         self._check_prediction_paths()
         BaseModel.load_science_psfs(self.science_psf_file, self.dtype)
         match self.lo_model:
-            case LowOrderModel.MASTSEL | LowOrderModel.E2E_CALIBRATED:
+            case LowOrderModel.MASTSEL | LowOrderModel.PRECOMPUTED:
                 load_psf_metric_interpolator(self.ngs_metric_file)
-            case LowOrderModel.HO_PSF_DRIVEN:
+            case LowOrderModel.ANALYTICAL:
                 _load_psf_source(self.ngs_psf_file, dtype=np.float64)
             case _:
                 raise ValueError(f"Unknown Hybrid model: {self.lo_model!r}")
@@ -166,7 +165,7 @@ class HybridConfiguration(Configuration):
         """
         self._check_prediction_paths()
         checksum = hashlib.sha256(self.lo_model.value.encode("ascii"))
-        ngs_library = self.ngs_psf_file if self.lo_model is LowOrderModel.HO_PSF_DRIVEN else self.ngs_metric_file
+        ngs_library = self.ngs_psf_file if self.lo_model is LowOrderModel.ANALYTICAL else self.ngs_metric_file
         libraries = [self.science_psf_file, ngs_library]
         if self._wind_psd_file is not None:
             libraries.append(self._wind_psd_file)
@@ -174,12 +173,12 @@ class HybridConfiguration(Configuration):
             with library.open("rb") as stream:
                 checksum.update(hashlib.file_digest(stream, "sha256").digest())
 
-        if self.lo_model is LowOrderModel.HO_PSF_DRIVEN:
+        if self.lo_model is LowOrderModel.ANALYTICAL:
             if self.pupil is None:
                 raise ValueError("HO PSF-Driven requires the configured sampled pupil")
             checksum.update(np.asarray(self.pupil.pitch.to_value(u.m), dtype="<f8").tobytes())
             checksum.update(np.ascontiguousarray(self.pupil.amplitude, dtype="<f8"))
-        elif self.lo_model is LowOrderModel.E2E_CALIBRATED:
+        elif self.lo_model is LowOrderModel.PRECOMPUTED:
             inputs = self.calibrated_inputs
             if inputs is None:
                 raise ValueError("E2E-Calibrated requires configured calibration files.")
@@ -195,11 +194,11 @@ class HybridConfiguration(Configuration):
         if DiagnosticsLevel(level) is DiagnosticsLevel.DEBUG:
             self._check_prediction_paths()
             science_shape = BaseModel.load_science_psfs(self.science_psf_file, self.dtype).psf_shape
-            if self.lo_model is LowOrderModel.HO_PSF_DRIVEN:
+            if self.lo_model is LowOrderModel.ANALYTICAL:
                 ngs_shape = _load_psf_source(self.ngs_psf_file, dtype=np.float64).psf_shape
                 if self.noise_model == "numerical":
                     frames = _noise_frames()
-            elif self.lo_model is LowOrderModel.E2E_CALIBRATED:
+            elif self.lo_model is LowOrderModel.PRECOMPUTED:
                 from .e2e_calibrated.calibration.coma import load_coma_calibration
 
                 coma_orders = load_coma_calibration(self.calibrated_inputs.coma_model).num_orders
@@ -239,9 +238,9 @@ def load_configuration(
     match configuration.lo_model:
         case LowOrderModel.MASTSEL:
             return _mastsel_observation(ini, configuration)
-        case LowOrderModel.E2E_CALIBRATED:
+        case LowOrderModel.PRECOMPUTED:
             return _calibrated_observation(ini, configuration)
-        case LowOrderModel.HO_PSF_DRIVEN:
+        case LowOrderModel.ANALYTICAL:
             return _ho_observation(configuration)
 
 
@@ -272,15 +271,15 @@ def load_model_configuration(
         source = replace(source, text=stream.getvalue())
     parser = source.parser
     physical = Configuration.from_ini(
-        parser, ini_path=source.path, load_pupil=kind is LowOrderModel.HO_PSF_DRIVEN
+        parser, ini_path=source.path, load_pupil=kind is LowOrderModel.ANALYTICAL
     )
-    if kind is LowOrderModel.HO_PSF_DRIVEN:
+    if kind is LowOrderModel.ANALYTICAL:
         model = _decode_ho_model_configuration(source, physical, dtype=dtype)
         section = parser["hybrid"]
         if "ScienceHOPSFPath" in section:
             model = replace(model, science_psf_file=_resolved_path(section, "ScienceHOPSFPath", source=source.path))
         return model
-    if kind is LowOrderModel.E2E_CALIBRATED:
+    if kind is LowOrderModel.PRECOMPUTED:
         return _calibrated_model_configuration(source, physical, dtype)
     return _mastsel_model_configuration(source, physical, dtype)
 
@@ -304,7 +303,7 @@ def _calibrated_model_configuration(source, physical, dtype):
         raise ValueError("E2E-calibrated configuration requires NonPSDPolicy = error.")
     inputs = _read_e2e_calibration_configuration(parser, source.path, prediction=True)
     return HybridConfiguration.from_config(
-        physical, lo_model=LowOrderModel.E2E_CALIBRATED, source=source.path, base_config=source.text,
+        physical, lo_model=LowOrderModel.PRECOMPUTED, source=source.path, base_config=source.text,
         dtype=dtype, calibrated_inputs=inputs,
         science_psf_file=inputs.science_psf,
         request=None, ngs_metric_file=inputs.ngs_metrics,
@@ -558,7 +557,7 @@ def _decode_ho_model_configuration(ini_source, physical, *, dtype):
         ngs_psf_file=_resolved_path(section, "NGSHOPSFPath", source=path),
         source=path,
         base_config=ini_source.text,
-        lo_model=LowOrderModel.HO_PSF_DRIVEN,
+        lo_model=LowOrderModel.ANALYTICAL,
         dtype=np.float32 if dtype is None else dtype,
         noise_model=noise_model,
         lo_actuation_gain=float(actuation),
@@ -566,14 +565,6 @@ def _decode_ho_model_configuration(ini_source, physical, *, dtype):
         one_ngs_displacements=one_ngs_displacements,
         multi_ngs_displacements=multi_ngs_displacements,
         ngs_magnitude_zeropoint=zeropoint,
-    )
-
-
-def _load_ho_model_configuration(path, *, dtype):
-    """Read shared AO fields and HO model options, including the sampled pupil."""
-    return load_ao_configuration(
-        path,
-        decode=partial(_decode_ho_model_configuration, dtype=dtype),
     )
 
 

@@ -11,13 +11,13 @@ row. Supply the WFS-effective photon rate as `ngs_flux` in `photon / s`, or
 supply `ngs_magnitude` in `mag`. Give one value per NGS in the same order.
 Array inputs are read-only copies that retain supplied physical units and
 floating precision. Set prediction precision when loading or constructing the
-model. MASTSEL and E2E-Calibrated prepare physical inputs at the model dtype.
-HO PSF-Driven uses float64 for physical inputs and calculation.
+model. MASTSEL and the precomputed path prepare physical inputs at the model dtype.
+The analytical path uses float64 for physical inputs and calculation.
 
 `DEFAULT_LO_MODEL` is the model name for callers that make model selection optional.
 Its value is `"mastsel"`.
 
-Pass a `MastselModel`, `E2ECalibratedModel` or `HoPsfDrivenModel` as `lo_model`
+Pass a `MastselModel` or `ClosedLoopModel` as `lo_model`
 to `simulate()`.
 `MastselModel` holds the INI text, NGS metric provider, non-PSD policy and
 optional covariance correction. For magnitude inputs, configure the model
@@ -31,7 +31,7 @@ as `HybridRequest.atmosphere`. The model applies the supplied fields and observa
 geometry to a fresh copy of its parsed INI. Omitted fields use the base values.
 A supplied Fried parameter takes precedence over seeing.
 
-E2E-Calibrated takes magnitudes and supplies its own NGS metrics and photometry.
+The precomputed path takes magnitudes and uses the saved NGS metrics and photometry.
 Coordinates, Ctot axes, and PSF image orientation follow the
 [coordinate contract](architecture.md#coordinate-and-image-orientation).
 
@@ -65,26 +65,18 @@ save explicitly.
 See [Calibration](calibration.md#calibration-from-hdf5) for the file-backed
 workflow, physical conventions and model contracts.
 
-## Calibrated Low-Order Model
+## Closed-Loop Model
 
-`E2ECalibratedModel` owns prepared calibrated prediction independently of
-`E2ECalibration`. `load_e2e_calibrated_model()` loads its complete shared INI
-inputs. `model.predict()` returns an immutable `E2ELowOrderPrediction` with
-a `displacement_distribution` at the requested science positions. Pass
-`diagnostics_level="debug"` to retain the evaluated NGS inputs, control
-solution and intermediate covariance terms. See [Calibrated LO prediction](e2e-model.md).
+Use `load_model_configuration()` and `load_model()` to construct a
+`ClosedLoopModel`. The `analytical` selector calculates the inputs from NGS HO
+images and the physical system. The `precomputed` selector evaluates fitted
+products and NGS HO metrics.
 
-## HO PSF-Driven Model
-
-`load_ho_psf_driven_model(path, dtype=...)` loads the physical model settings
-and NGS HO images without requiring an observation or a science PSF path.
-`HoPsfDrivenModel(configuration, dtype=...)` constructs the same model from an
-existing `HybridConfiguration`. Its `predict()` returns a `HoPsfDrivenPrediction`
-with `displacement_distribution`: a Gaussian `LowOrderDistribution` by default,
-or a `NumericalLowOrderDistribution` with retained angular noise samples and
-analytical covariance. `simulate()` renders that distribution on the science
-PSF grid. See [HO PSF-Driven prediction](ho-psf-driven.md) for construction,
-physical input requirements, fixed calculation precision and nested diagnostics.
+Call `model.predict()` for the low-order displacement distribution.
+`diagnostics_level="debug"` retains the NGS inputs, control solution and
+intermediate covariance terms. Call `simulate()` to apply the distribution to
+the science PSFs. [Analytical prediction](ho-psf-driven.md) ·
+[Precomputed prediction](e2e-model.md)
 
 ## Results
 
@@ -101,7 +93,7 @@ for the data provided at each level. A batch workflow can declare its fields bef
 ```python
 from hybrid_ao_psf import diagnostic_values, load_model_configuration
 
-configuration = load_model_configuration("ho-psf-driven", "hybrid.ini")
+configuration = load_model_configuration("analytical", "hybrid.ini")
 fields = configuration.diagnostic_fields("debug")
 # After simulating a row:
 values = diagnostic_values(result.diagnostics, fields=fields)
@@ -200,13 +192,11 @@ and converts the polar source positions to a Cartesian observation request. See
 `load_model(configuration, dtype=...)` requires a science PSF library and the
 NGS inputs for the selected model. It loads them once for successive calls to
 `simulate(request, lo_model=model)`. The default precision is `configuration.dtype`.
-For low-order predictions alone, `load_e2e_calibrated_model()` and
-`load_ho_psf_driven_model()` can load their models without a science PSF library.
 
 For batch prediction, call `load_model_configuration(lo_model, ini)`, then
 `model = load_model(configuration)`. Supply each observation to
-`simulate(request, lo_model=model)`. For MASTSEL and HO PSF-Driven, set `MagnitudeZeropoint` in `[sources_LO]`.
-HO PSF-Driven exposes this value on the bound model
+`simulate(request, lo_model=model)`. For MASTSEL and the analytical path, set `MagnitudeZeropoint` in `[sources_LO]`.
+The analytical path exposes this value on the bound model
 as `fixed_ngs_magnitude_zeropoint`. The source can be an INI path or an
 AO Core `IniSource` containing the stored text, its parser and the original
 path for relative references. Set the library paths in the INI. Relative paths
@@ -222,7 +212,7 @@ INI. Compare it against a freshly loaded configuration before binding a new
 model on resume. The checksum covers the science and NGS files, plus the
 selected model's wind PSD, sampled pupil, or fitted calibration products.
 Keep these inputs stable during the run.
-For all three models, `configuration.diagnostic_fields(level)` supplies the pre-run field declarations.
+For each selector, `configuration.diagnostic_fields(level)` supplies the pre-run field declarations.
 
 `simulate_configuration()` loads the selected model and providers and
 returns the in-memory result. `run_configuration()` also writes the HDF5

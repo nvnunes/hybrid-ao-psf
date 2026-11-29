@@ -8,7 +8,7 @@
 - Build the [four fitted products](../calibration.md#calibration-workflow)
   from [saved HDF5 telemetry](#hybrid_ao_psf.load_telemetry_calibration) or from
   [live E2E measurements](#hybrid_ao_psf.E2ECalibration).
-- Evaluate [calibrated low-order motion](#hybrid_ao_psf.E2ECalibratedModel)
+- Evaluate [closed-loop low-order motion](#hybrid_ao_psf.ClosedLoopModel)
   or [simulate the final science PSFs](#hybrid_ao_psf.simulate).
 - Run [one configured simulation](#hybrid_ao_psf.run_configuration) and
   [load its HDF5 result](#hybrid_ao_psf.load_result).

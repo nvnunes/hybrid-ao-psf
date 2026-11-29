@@ -13,4 +13,4 @@ bin=../../.conda/bin
 "$bin/python" generate_synthetic_telemetry.py hybrid.ini --output products/telemetry
 "$bin/python" calibrate.py hybrid.ini --input products/telemetry --output products/models
 
-"$bin/hybrid-ao-psf" e2e-calibrated hybrid.ini --precision float64 --output results/hybrid.h5 --overwrite --diagnostics debug
+"$bin/hybrid-ao-psf" precomputed hybrid.ini --precision float64 --output results/hybrid.h5 --overwrite --diagnostics debug

@@ -13,11 +13,11 @@ from astropy import units as u
 
 from hybrid_ao_psf import (
     CalibrationPhotometry,
+    ClosedLoopModel,
     ComaResponseModel,
     CovarianceCalibrationSettings,
     CovarianceFunctions,
     CovarianceTelemetry,
-    E2ECalibratedModel,
     FixedGainIntegrator,
     LowOrderDistribution,
     NoiseBlurModel,
@@ -31,7 +31,7 @@ from hybrid_ao_psf import (
     build_lo_reconstructor,
     build_psf_metric_interpolator,
     build_sensing_response,
-    load_e2e_calibrated_model,
+    load_model_configuration,
     load_sensing_calibration,
     measure_covariance_calibration,
     save_coma_calibration,
@@ -41,6 +41,7 @@ from hybrid_ao_psf import (
     save_sensing_calibration,
 )
 from hybrid_ao_psf._lo_model import _ReconstructorCovariances, _solve_control
+from hybrid_ao_psf.closed_loop.precomputed import PrecomputedInputs
 
 
 def scalar_feedback(feedback):
@@ -195,14 +196,21 @@ def synthetic():
     )
     assert measured.discard == base.discard
     covariances = build_covariance_calibration([measured], dtype=np.float64).model
-    return E2ECalibratedModel(
+    inputs = PrecomputedInputs(
         covariance=covariances,
         coma=coma_model,
         sensing=sensing,
         reconstructor=prior,
         ngs_metrics=metrics,
         dtype=np.float64,
-    ), record
+    )
+    return ClosedLoopModel(inputs=inputs, dtype=np.float64), record
+
+
+def _load_lo_only(path, *, dtype=None):
+    configuration = load_model_configuration("precomputed", path, dtype=dtype)
+    inputs = PrecomputedInputs.from_configuration(configuration, dtype=configuration.dtype)
+    return ClosedLoopModel(inputs=inputs, dtype=configuration.dtype)
 
 
 @pytest.mark.parametrize("indices,expected_tilt_queries", [([0], 1), ([0, 8], 3)])
@@ -256,7 +264,7 @@ def test_calibrated_prediction_uses_sensing_response_for_ngs_count(
     synthetic, indices, gain, variance
 ):
     model, record = synthetic
-    source = model.sensing.response
+    source = model.inputs.sensing.response
     arrays = dict(source._arrays)
     shape = (*arrays["gain"].shape, 2)
     arrays["gain"] = np.broadcast_to([0.75, 0.95], shape)
@@ -268,7 +276,9 @@ def test_calibrated_prediction_uses_sensing_response_for_ngs_count(
         source.field_radius,
         source.magnitude_intervals.value,
     )
-    model = replace(model, sensing=replace(model.sensing, response=response))
+    model = replace(
+        model, inputs=replace(model.inputs, sensing=replace(model.inputs.sensing, response=response))
+    )
 
     prediction = model.predict(
         ngs_positions=record.positions[indices],
@@ -281,7 +291,7 @@ def test_calibrated_prediction_uses_sensing_response_for_ngs_count(
     blocks = debug.control.reconstructor_blocks
     expected_feedback = gain * blocks.sum(axis=0)
     innovation = variance * np.einsum("gia,gja->ij", blocks, blocks)
-    expected_noise = model.covariance.controller.noise_covariance(
+    expected_noise = model.inputs.covariance.controller.noise_covariance(
         expected_feedback, innovation * u.mas**2
     )
     np.testing.assert_allclose(debug.ngs.sensing.gain.value, gain)
@@ -295,7 +305,7 @@ def test_calibrated_prediction_uses_sensing_response_for_ngs_count(
 def test_float32_calibrated_prediction_accepts_zero_noiseless_covariance(synthetic):
     model, record = synthetic
     model = model.prepare(dtype=np.float32)
-    source = model.sensing.response
+    source = model.inputs.sensing.response
     sensing = dict(source._arrays)
     sensing["gain"] = np.full_like(sensing["gain"], 0.6206869)
     response = type(source)._from_arrays(
@@ -306,7 +316,7 @@ def test_float32_calibrated_prediction_accepts_zero_noiseless_covariance(synthet
         source.magnitude_intervals.value,
     )
 
-    source_covariance = model.covariance
+    source_covariance = model.inputs.covariance
     arrays = dict(source_covariance._interpolator.arrays)
     # A constant tilt, with no coma, is exactly removed at the guide star.
     tilt = np.eye(2, dtype=np.float32) * np.float32(173.64702)
@@ -317,7 +327,11 @@ def test_float32_calibrated_prediction_accepts_zero_noiseless_covariance(synthet
     covariance = type(source_covariance)._from_arrays(
         arrays, source_covariance.controller, source_covariance.discard
     )
-    model = replace(model, covariance=covariance, sensing=replace(model.sensing, response=response))
+    model = replace(
+        model, inputs=replace(
+            model.inputs, covariance=covariance, sensing=replace(model.inputs.sensing, response=response)
+        )
+    )
 
     position = record.positions[[0]]
     prediction = model.predict(
@@ -346,7 +360,7 @@ def test_control_solve_rejects_reconstruction_for_wrong_ngs_count(synthetic):
                 noise_prior=one_ngs_covariance,
             ),
             sensing_gains=[0.4, 0.6] * u.one,
-            controller=model.covariance.controller,
+            controller=model.inputs.covariance.controller,
             dtype=model.dtype,
         )
 
@@ -375,14 +389,14 @@ def test_complete_covariances_match_independent_loop_simulation(synthetic, indic
         * diagnostics.ngs.coma_response_coefficients.value[g]
         for g, idx in enumerate(indices)
     )
-    controller = model.covariance.controller
+    controller = model.inputs.covariance.controller
     atm = simulate_matrix_loop(
         atm_input, diagnostics.control.feedback, controller.gain, controller.delay
-    )[:, model.covariance.discard :]
+    )[:, model.inputs.covariance.discard :]
     ho = simulate_matrix_loop(
         ho_input, diagnostics.control.feedback, controller.gain, controller.delay
-    )[:, model.covariance.discard :]
-    science = record.tilt.value[:, model.covariance.discard :]
+    )[:, model.inputs.covariance.discard :]
+    science = record.tilt.value[:, model.inputs.covariance.discard :]
     terms = diagnostics.covariances.terms
     for actual, left, right in (
         (terms.atmospheric_command, atm, atm),
@@ -605,8 +619,8 @@ def test_configured_native_free_loading_and_conflicts(synthetic, tmp_path, monke
         ),
         strict=True,
     ):
-        save(getattr(model, family), tmp_path / family / "model.json")
-    save_psf_metric_interpolator(model.ngs_metrics, tmp_path / "metrics.pkl")
+        save(getattr(model.inputs, family), tmp_path / family / "model.json")
+    save_psf_metric_interpolator(model.inputs.ngs_metrics, tmp_path / "metrics.pkl")
     ini = tmp_path / "model.ini"
     ini.write_text(
         "[e2e]\nprecision = float64\n"
@@ -621,8 +635,8 @@ def test_configured_native_free_loading_and_conflicts(synthetic, tmp_path, monke
         return original_import(name, globals, locals, fromlist, level)
 
     monkeypatch.setattr(builtins, "__import__", guarded)
-    assert load_e2e_calibrated_model(ini).dtype == np.float32
-    loaded = load_e2e_calibrated_model(ini, dtype=np.float64)
+    assert _load_lo_only(ini).dtype == np.float32
+    loaded = _load_lo_only(ini, dtype=np.float64)
     assert not hasattr(loaded, "model_files")
     args = {
         "ngs_positions": record.positions[[0, 8]],
@@ -660,9 +674,9 @@ def guarded(name, globals=None, locals=None, fromlist=(), level=0):
     return original(name, globals, locals, fromlist, level)
 builtins.__import__ = guarded
 from astropy import units as u
-from hybrid_ao_psf import load_e2e_calibrated_model
+from tests.test_e2e_model import _load_lo_only
 import sys
-model = load_e2e_calibrated_model(sys.argv[1])
+model = _load_lo_only(sys.argv[1])
 result = model.predict(ngs_positions=[[-1,-1],[1,1]]*u.arcsec,
     ngs_magnitude=[9,9]*u.mag, science_positions=[[0,0]]*u.arcsec, zenith_angle=20*u.deg)
 assert result.displacement_distribution.covariance.shape == (1,2,2)
@@ -678,21 +692,21 @@ assert result.displacement_distribution.covariance.shape == (1,2,2)
     header["controller"]["gain"] = 0.2
     sensing_path.write_text(json.dumps(header))
     with pytest.raises(ValueError, match="controller"):
-        replace(model, sensing=load_sensing_calibration(sensing_path))
+        replace(model.inputs, sensing=load_sensing_calibration(sensing_path))
     with pytest.raises(ValueError, match="photometry"):
         replace(
-            model,
+            model.inputs,
             coma=replace(
-                model.coma,
+                model.inputs.coma,
                 photometry=replace(
-                    model.coma.photometry,
+                    model.inputs.coma.photometry,
                     photons_per_frame_zeropoint=2e8 * u.photon,
                 ),
             ),
         )
     (tmp_path / "coma/model.json").unlink()
     with pytest.raises(FileNotFoundError):
-        load_e2e_calibrated_model(ini)
+        _load_lo_only(ini)
 
 
 @pytest.mark.parametrize("indices", [[0], [0, 8], [0, 8, 2]])
@@ -706,7 +720,7 @@ def test_noise_covariance_matches_independent_impulse_sum(synthetic, indices):
         zenith_angle=20 * u.deg,
     )
     diagnostics = result.diagnostics
-    gain, delay = model.covariance.controller.gain, model.covariance.controller.delay
+    gain, delay = model.inputs.covariance.controller.gain, model.inputs.covariance.controller.delay
     impulse = np.zeros((2048, 2, 2))
     for k in range(1, len(impulse)):
         impulse[k] = impulse[k - 1]
@@ -743,7 +757,7 @@ def test_prediction_only_builds_debug_diagnostics_when_requested(
         pytest.fail("Prediction built a debug record without a debug request.")
 
     monkeypatch.setattr(
-        "hybrid_ao_psf.e2e_calibrated.model.E2ELowOrderDiagnostics", unexpected_diagnostics
+        "hybrid_ao_psf.closed_loop.precomputed.E2ELowOrderDiagnostics", unexpected_diagnostics
     )
     for prediction in (
         model.predict(**query),
@@ -781,12 +795,12 @@ def test_complex_feedback_interpolation_uses_symmetric_part_but_noise_uses_actua
 
     model, record = synthetic
     indices = [0, 8]
-    gains = model.sensing.predict(
+    gains = model.inputs.sensing.predict(
         positions=record.positions[indices],
         magnitudes=[9, 9] * u.mag,
         zenith_angle=20 * u.deg,
     ).gain.value
-    b = float(model.covariance.feedback[1])
+    b = float(model.inputs.covariance.feedback[1])
     actual = np.array([[b, 0.15], [-0.15, b]])
     first = np.array([[0.3, 0.1], [-0.07, 0.4]])
     second = (actual - gains[0] * first) / gains[1]
@@ -822,9 +836,9 @@ def test_complex_feedback_interpolation_uses_symmetric_part_but_noise_uses_actua
     )
     effective = simulate_matrix_loop(
         atm + ho, diagnostics.control.scalar_feedback.effective_feedback, 0.3, 2
-    )[:, model.covariance.discard :]
+    )[:, model.inputs.covariance.discard :]
     for j in range(len(record.positions)):
-        residual = record.tilt.value[:, model.covariance.discard :, j] - effective
+        residual = record.tilt.value[:, model.inputs.covariance.discard :, j] - effective
         np.testing.assert_allclose(
             diagnostics.covariances.noiseless.value[j],
             pooled(residual, residual),
@@ -846,7 +860,7 @@ def test_complex_feedback_interpolation_uses_symmetric_part_but_noise_uses_actua
     np.testing.assert_allclose(
         diagnostics.covariances.noise_command.value, expected, rtol=1e-12, atol=1e-12
     )
-    approximate = model.sensing.controller.noise_covariance(
+    approximate = model.inputs.sensing.controller.noise_covariance(
         diagnostics.control.scalar_feedback.effective_feedback, innovation * u.mas**2
     )
     assert np.linalg.norm(expected - approximate.value) > 0.001
@@ -867,7 +881,7 @@ def test_model_rejects_unsupported_feedback(synthetic, monkeypatch, feedback, er
     model, record = synthetic
     positions = record.positions[[0, 8]]
     magnitudes = [9, 9] * u.mag
-    gain = model.sensing.predict(
+    gain = model.inputs.sensing.predict(
         positions=positions, magnitudes=magnitudes, zenith_angle=20 * u.deg
     ).gain.value[0]
     weights = np.hstack((feedback / gain, np.zeros_like(feedback)))
@@ -890,20 +904,22 @@ def test_direct_model_construction_prepares_nested_provider_precision(synthetic,
     model, _ = synthetic
     # Outer dtype agrees while the public nested blur/photometry disagree.
     other = np.float64 if dtype == np.float32 else np.float32
-    response = model.sensing.response.prepare(dtype=dtype)
+    response = model.inputs.sensing.response.prepare(dtype=dtype)
     sensing = SensingModel(
-        response=response, blur=model.sensing.blur.prepare(dtype=other)
+        response=response, blur=model.inputs.sensing.blur.prepare(dtype=other)
     )
     coma = replace(
-        model.coma.prepare(dtype=dtype),
-        photometry=replace(model.coma.photometry, dtype=other),
+        model.inputs.coma.prepare(dtype=dtype),
+        photometry=replace(model.inputs.coma.photometry, dtype=other),
     )
-    prepared = replace(model, sensing=sensing, coma=coma, dtype=dtype)
-    assert prepared.sensing.response.dtype == dtype
-    assert prepared.sensing.blur.dtype == dtype
-    assert prepared.sensing.controller.dtype == dtype
-    assert prepared.sensing.response.photometry.dtype == dtype
-    assert prepared.coma.photometry.dtype == dtype
+    prepared = replace(
+        model, inputs=replace(model.inputs, sensing=sensing, coma=coma, dtype=dtype), dtype=dtype
+    )
+    assert prepared.inputs.sensing.response.dtype == dtype
+    assert prepared.inputs.sensing.blur.dtype == dtype
+    assert prepared.inputs.sensing.controller.dtype == dtype
+    assert prepared.inputs.sensing.response.photometry.dtype == dtype
+    assert prepared.inputs.coma.photometry.dtype == dtype
     assert prepared.prepare(dtype=dtype) is prepared
     # Preparation owns fresh state and does not change supplied providers.
     assert sensing.blur.dtype == other
@@ -913,17 +929,17 @@ def test_direct_model_construction_prepares_nested_provider_precision(synthetic,
 def test_direct_model_construction_validates_nested_values_after_rounding(synthetic):
     model, _ = synthetic
     sensing = SensingModel(
-        response=model.sensing.response.prepare(dtype=np.float32),
+        response=model.inputs.sensing.response.prepare(dtype=np.float32),
         blur=NoiseBlurModel(0.999999999, 0.3, 0.6, dtype=np.float64),
     )
     with pytest.raises(ValueError, match="weight"):
-        replace(model, sensing=sensing, dtype=np.float32)
+        replace(model.inputs, sensing=sensing, dtype=np.float32)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_prepared_controller_scalar_storage_and_units_are_immutable(synthetic, dtype):
     model, _ = synthetic
-    controller = model.prepare(dtype=dtype).covariance.controller
+    controller = model.prepare(dtype=dtype).inputs.covariance.controller
     backing = controller.frame_rate
     assert backing.shape == ()
     assert backing.dtype == dtype
@@ -946,7 +962,7 @@ def test_calibrated_models_use_grid_precision_without_former_names(
     import hybrid_ao_psf as api
 
     model, _ = synthetic
-    source = getattr(model, family)
+    source = getattr(model.inputs, family)
     path = tmp_path / "model.json"
     getattr(api, f"save_{family}_calibration")(source, path)
     header = json.loads(path.read_text())
@@ -979,7 +995,7 @@ def test_sensing_measured_mask_rejects_interpolation_through_unmeasured_points(
     synthetic,
 ):
     model, _ = synthetic
-    source = model.sensing.response
+    source = model.inputs.sensing.response
     with pytest.raises(ValueError):
         source.measured_mask.flags.writeable = True
     arrays = {name: values.copy() for name, values in source._arrays.items()}

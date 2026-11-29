@@ -8,7 +8,6 @@ from ao_core.models.optics import covariance_matched_displacement_otfs
 from astropy import units as u
 
 from hybrid_ao_psf import (
-    HoPsfDrivenModel,
     LowOrderDistribution,
     NoiseBlurModel,
     NumericalLowOrderDistribution,
@@ -23,6 +22,7 @@ from hybrid_ao_psf.engine import (
     _apply_numerical_displacements,
 )
 
+from .test_ho_model import analytical_model
 from .test_ho_model import physical_model as _physical_model
 
 physical_model = _physical_model
@@ -48,7 +48,7 @@ def test_numerical_noise_is_repeatable_and_saved_without_inputs(
         ngs_positions=config.request.ngs_positions[indices],
         ngs_magnitude=config.request.ngs_magnitude[indices],
     )
-    model = HoPsfDrivenModel(config, dtype=dtype)
+    model = analytical_model(config, dtype=dtype)
     result = simulate(request, provider, lo_model=model, diagnostics="debug")
     prediction = result.diagnostics.ho_psf_driven
     distribution = prediction.displacement_distribution

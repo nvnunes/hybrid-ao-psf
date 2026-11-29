@@ -1,7 +1,7 @@
 # Configuration
 
-Run `hybrid-ao-psf <model> <ini> --output <hdf5>` with `mastsel`, `e2e-calibrated` or
-`ho-psf-driven`. The INI provides the settings for that model and observation.
+Run `hybrid-ao-psf <model> <ini> --output <hdf5>` with `mastsel`, `analytical` or
+`precomputed`. The INI provides the settings for that model and observation.
 Hybrid library paths resolve relative to the INI.
 The loader assembles each model's INI coordinates into Cartesian `(x, y)` rows
 for `HybridRequest.science_positions` and `HybridRequest.ngs_positions`.
@@ -123,11 +123,11 @@ builder's input paths in the run script to directories in the
 [example PSF library format](interpolation.md#example-psf-libraries).
 The sample is also the Python-and-CLI real-MASTSEL end-to-end verification route.
 
-## E2E-Calibrated Configuration
+## Precomputed Configuration
 
-Use the model files written by [calibration](calibration.md#shared-configuration).
-Set the model and interpolator paths in `[hybrid]`. Specify
-science and NGS positions in `[sources_science]` and `[sources_LO]`.
+Set the fitted model and interpolator paths in `[hybrid]`. The example uses
+the files written by E2E calibration. Specify science and NGS positions in
+`[sources_science]` and `[sources_LO]`. [Precomputed prediction](e2e-model.md)
 
 ```ini
 [telescope]
@@ -159,9 +159,9 @@ telescope zenith angle are also required.
 and does not accept `clip` on this path. MASTSEL settings, external flux and
 zeropoint inputs are not used. Unsupported `[hybrid]` fields raise.
 
-A model INI shared with HO PSF-Driven uses one `ScienceHOPSFPath` for both models.
+A shared INI uses one `ScienceHOPSFPath` for both closed-loop paths.
 `E2ECalibratedModelPath` points to the directory containing `reconstructor.json`,
-`covariance.json`, `coma.json` and `sensing.json`. E2E-Calibrated loads those
+`covariance.json`, `coma.json` and `sensing.json`. The precomputed path loads those
 models and the separate `NGSMetricsPath` library. It uses the controller and
 photometry settings saved with the fitted models.
 The requested wavelength, ZA, directions, magnitudes and feedback strengths
@@ -184,7 +184,7 @@ interpolators, then runs the following commands.
 bin=../../.conda/bin
 "$bin/python" generate_synthetic_telemetry.py hybrid.ini --output products/telemetry
 "$bin/python" calibrate.py hybrid.ini --input products/telemetry --output products/models
-"$bin/hybrid-ao-psf" e2e-calibrated hybrid.ini --precision float64 \
+"$bin/hybrid-ao-psf" precomputed hybrid.ini --precision float64 \
   --output results/hybrid.h5 --diagnostics debug --overwrite
 ```
 
@@ -205,9 +205,9 @@ the fitted models listed in `hybrid.ini` and writes `results/hybrid.h5`.
 To substitute your own captured files, follow
 [Calibration From HDF5](calibration.md#calibration-from-hdf5).
 
-## HO PSF-Driven Configuration
+## Analytical Configuration
 
-Select `ho-psf-driven` on the command line and provide standard AO Core physical sections
+Select `analytical` on the command line and provide standard AO Core physical sections
 for the telescope/pupil, atmosphere, HO/LO sources, detector, RTC and fitting
 field. Supply either one `Magnitude` per NGS in `[sources_LO]` or one
 `NumberPhotons` per NGS in `[sensor_LO]`. `NumberPhotons` gives the incident
@@ -228,7 +228,8 @@ NGSHOPSFPath = ngs.pkl
 NoiseModel = gaussian
 ```
 
-For model-only loading, call `load_ho_psf_driven_model(path, dtype=...)`.
+Use `load_model_configuration("analytical", path, dtype=...)` to resolve model settings independently of an observation.
+The public `load_model()` loader requires and binds the science PSF library.
 The shared physical AO sections, `NGSHOPSFPath` and `MagnitudeZeropoint` are
 required. Supply observation coordinates, NGS photometry, science wavelength
 and the science PSF library when rendering science PSFs.
@@ -249,5 +250,5 @@ Gaussian noise is the default.
 positive and negative offsets on both axes. A configured zero contributes one
 zero offset; the default multi-NGS set contains none. These sets
 control the sensing-response calculation, separately for one and multiple NGSs.
-See [HO PSF-Driven prediction](ho-psf-driven.md) for physical requirements,
+See [Analytical prediction](ho-psf-driven.md) for physical requirements,
 preparation reuse and precision exceptions.

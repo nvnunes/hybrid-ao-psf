@@ -35,8 +35,8 @@ class LowOrderModel(StrEnum):
     """Low-order model identifier used in configuration and results."""
 
     MASTSEL = "mastsel"
-    E2E_CALIBRATED = "e2e-calibrated"
-    HO_PSF_DRIVEN = "ho-psf-driven"
+    PRECOMPUTED = "precomputed"
+    ANALYTICAL = "analytical"
 
 
 DEFAULT_LO_MODEL = LowOrderModel.MASTSEL.value
