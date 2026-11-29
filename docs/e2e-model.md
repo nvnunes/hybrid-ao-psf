@@ -1,10 +1,11 @@
 # Calibrated Low-Order Prediction
 
-`E2ECalibratedModel` composes the four fitted calibration products into the
-centred LO image-displacement distribution. It predicts covariance components
-and the full two-Gaussian distribution parameters without loading native
-sources or constructing a MASTSEL model. `model.predict()` supplies standalone LO
-statistics; `simulate()` combines the same model with science HO PSFs.
+`E2ECalibratedModel` evaluates four fitted calibration products and supplies
+their prediction inputs to the
+[shared LO front-end](architecture.md#shared-low-order-prediction).
+`model.predict()` returns the centred Dual Gaussian displacement distribution
+and optional covariance diagnostics. `simulate()` applies that distribution
+to science HO PSFs.
 
 ## Load And Evaluate
 
@@ -47,10 +48,10 @@ the fitted pre-filter measurement-noise covariance. For one NGS, the
 reconstructor is the identity.
 
 The gain-weighted reconstructor determines the actual feedback matrix.
-The scalar decomposition determines which filtered covariance functions to
-evaluate. When needed, the interpolation uses the symmetric approximation
-to the feedback matrix. The discrete Lyapunov calculation uses the actual
-feedback matrix to propagate WFS noise.
+The model evaluates the fitted covariance functions at the scalar feedback
+strengths supplied by the front-end. When needed, interpolation uses the
+symmetric approximation to feedback. The shared discrete Lyapunov calculation
+uses the actual feedback matrix to propagate WFS noise.
 
 For a three-order calibration, Hybrid applies separate responses for coma
 orders 3, 5, and 7. The HO correction includes covariance between orders and

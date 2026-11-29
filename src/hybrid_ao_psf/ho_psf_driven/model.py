@@ -27,12 +27,11 @@ from numpy.typing import DTypeLike
 
 from .._base_model import BaseModel
 from .._lo_model import (
-    _assemble_prediction_covariances,
     _build_gaussian_blur,
     _build_numerical_blur,
     _LowOrderCovariances,
     _ReconstructorCovariances,
-    _solve_control,
+    _solve_low_order,
 )
 from .._units import _angle, _quantity
 from .._validation import validate_psf_dtype
@@ -743,29 +742,30 @@ class HoPsfDrivenModel(BaseModel):
             arrays = _read_cache(cache_path)
             if arrays is not None:
                 return _LowOrderSolution.restore(arrays, self._controller), None
-        solution, diagnostics = self._solve_low_order(
+        solution, diagnostics = self._compute_low_order_solution(
             images, positions, photons, science, zenith, prior, debug=debug
         )
         if cache_path is not None:
             solution.save(cache_path)
         return solution, diagnostics
 
-    def _solve_low_order(self, images, positions, photons, science, zenith, prior, *, debug):
+    def _compute_low_order_solution(
+        self, images, positions, photons, science, zenith, prior, *, debug
+    ):
         ngs = self._measure_ngs(images, positions, photons, prior, debug)
         state = self._at_zenith(zenith)
-        control = _solve_control(
+        control, terms, residual = _solve_low_order(
             reconstruction_covariances=self._reconstructor_covariances(
                 state, positions.value, ngs.prior
             ),
             sensing_gains=ngs.gains * u.one,
+            sensing_variances=ngs.variances * u.mas**2,
+            coma_responses=ngs.responses,
             controller=self._controller,
+            evaluate_covariances=partial(
+                state.filtered_covariances, positions.value, science.value
+            ),
             dtype=np.float64,
-        )
-        covariance = state.filtered_covariances(
-            positions.value, science.value, control.scalar_feedback.strengths
-        )
-        terms, residual = _assemble_prediction_covariances(
-            covariance, control, ngs.responses, ngs.variances * u.mas**2
         )
         noiseless = residual.noiseless
         solution = _LowOrderSolution(noiseless, residual.command_noise, control, ngs.states)

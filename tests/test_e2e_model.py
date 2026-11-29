@@ -249,6 +249,92 @@ def test_reconstructor_uses_one_evaluated_prior(
         )
 
 
+@pytest.mark.parametrize(
+    "indices,gain,variance", [([0], 0.75, 0.5), ([0, 8], 0.95, 2), ([0, 8, 2], 0.95, 2)]
+)
+def test_calibrated_prediction_uses_sensing_response_for_ngs_count(
+    synthetic, indices, gain, variance
+):
+    model, record = synthetic
+    source = model.sensing.response
+    arrays = dict(source._arrays)
+    shape = (*arrays["gain"].shape, 2)
+    arrays["gain"] = np.broadcast_to([0.75, 0.95], shape)
+    arrays["log_variance_mas2"] = np.broadcast_to(np.log([0.5, 2]), shape)
+    response = type(source)._from_arrays(
+        arrays,
+        source.controller,
+        source.photometry,
+        source.field_radius,
+        source.magnitude_intervals.value,
+    )
+    model = replace(model, sensing=replace(model.sensing, response=response))
+
+    prediction = model.predict(
+        ngs_positions=record.positions[indices],
+        ngs_magnitude=np.full(len(indices), 9) * u.mag,
+        science_positions=record.positions,
+        zenith_angle=record.zenith_angle,
+        diagnostics_level="debug",
+    )
+    debug = prediction.diagnostics
+    blocks = debug.control.reconstructor_blocks
+    expected_feedback = gain * blocks.sum(axis=0)
+    innovation = variance * np.einsum("gia,gja->ij", blocks, blocks)
+    expected_noise = model.covariance.controller.noise_covariance(
+        expected_feedback, innovation * u.mas**2
+    )
+    np.testing.assert_allclose(debug.ngs.sensing.gain.value, gain)
+    np.testing.assert_allclose(debug.ngs.sensing.variance.value, variance)
+    np.testing.assert_allclose(debug.control.feedback, expected_feedback, atol=1e-12)
+    np.testing.assert_allclose(
+        debug.covariances.noise_command.value, expected_noise.value, atol=1e-12
+    )
+
+
+def test_float32_calibrated_prediction_accepts_zero_noiseless_covariance(synthetic):
+    model, record = synthetic
+    model = model.prepare(dtype=np.float32)
+    source = model.sensing.response
+    sensing = dict(source._arrays)
+    sensing["gain"] = np.full_like(sensing["gain"], 0.6206869)
+    response = type(source)._from_arrays(
+        sensing,
+        source.controller,
+        source.photometry,
+        source.field_radius,
+        source.magnitude_intervals.value,
+    )
+
+    source_covariance = model.covariance
+    arrays = dict(source_covariance._interpolator.arrays)
+    # A constant tilt, with no coma, is exactly removed at the guide star.
+    tilt = np.eye(2, dtype=np.float32) * np.float32(173.64702)
+    for name in ("C_t_t", "C_t_Tt", "C_Tt_Tt"):
+        arrays[name] = np.broadcast_to(tilt, arrays[name].shape)
+    for name in ("C_t_Tc", "C_Tt_Tc", "C_Tc_Tc"):
+        arrays[name] = np.zeros_like(arrays[name])
+    covariance = type(source_covariance)._from_arrays(
+        arrays, source_covariance.controller, source_covariance.discard
+    )
+    model = replace(model, covariance=covariance, sensing=replace(model.sensing, response=response))
+
+    position = record.positions[[0]]
+    prediction = model.predict(
+        ngs_positions=position,
+        ngs_magnitude=[9] * u.mag,
+        science_positions=position,
+        zenith_angle=record.zenith_angle,
+        diagnostics_level="debug",
+    )
+    debug = prediction.diagnostics
+    np.testing.assert_array_equal(debug.covariances.atmospheric_residual.value, 0)
+    np.testing.assert_array_equal(debug.covariances.noiseless.value, 0)
+    np.testing.assert_array_equal(
+        debug.covariances.total[0].value, debug.covariances.noise_command.value
+    )
+
+
 def test_control_solve_rejects_reconstruction_for_wrong_ngs_count(synthetic):
     model, _ = synthetic
     one_ngs_covariance = np.eye(2) * u.mas**2

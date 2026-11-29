@@ -111,18 +111,37 @@ Hybrid converts them through AO Core photometry.
 Hybrid passes the effective configuration in memory on MASTSEL releases
 that accept it. Earlier supported releases read the same configuration
 through their file interface. Both paths expose the effective INI in debug diagnostics.
-The E2E path receives a prepared `E2ECalibratedModel` with its own metrics,
-photometry and controller settings. It convolves the science PSFs with the full
-calibrated Gaussian mixture; it does not construct MASTSEL or accept its INI,
-external metric provider, zeropoint or correction callback. Both paths share
-science-provider preparation, physical axes, finite-field FFT/crop and result
-contracts. Providers may be reused; simulation does not mutate them.
+All three models share science-provider evaluation, physical axes, finite-field
+convolution and the result contract. The engine uses MASTSEL's total covariance
+for Gaussian blur. E2E-Calibrated and HO PSF-Driven supply distributions from
+the [shared LO front-end](#shared-low-order-prediction).
 `blur_psfs_with_ctot()` is a focused operation for externally supplied PSFs
 and already-conditioned Ctot; it uses the same finite-field blur without
 running MASTSEL or producing a complete simulation result.
 `image_plane_gaussian_otf()` and `apply_finite_fov_otfs()` expose the same
 Gaussian OTF construction and in-place finite-field application when callers
 provide pixel-space covariance or precomputed OTFs directly.
+
+## Shared Low-Order Prediction
+
+[E2E-Calibrated](e2e-model.md#composition) and
+[HO PSF-Driven](ho-psf-driven.md#prediction) are the back-ends to the shared LO
+front-end. E2E-Calibrated evaluates fitted calibration products. HO PSF-Driven
+calculates the corresponding inputs from the NGS spot PSFs, atmosphere and
+system configuration. Each supplies the controller, reconstructor inputs, WFS
+gains, coma responses and sensing variances.
+
+The front-end solves the reconstructor and feedback. The back-end supplies
+unfiltered science tilt covariance and five blocks involving filtered tilt
+or coma at the solved scalar feedback strengths. The front-end combines the
+six blocks into atmospheric and HO residual covariances and propagates
+measurement noise using the actual feedback matrix.
+
+The shared blur builders use those covariances and the model's chosen blur
+inputs. E2E-Calibrated supplies its fitted Dual Gaussian weights and noise
+scales. HO PSF-Driven selects Single Gaussian or supplies a centroid-noise
+sampler for Numerical Noise. Keeping the solve separate from blur construction
+lets HO PSF-Driven reuse the same cached solution for both modes.
 
 ## E2E Calibration Boundary
 
@@ -142,15 +161,10 @@ methods write those results to the configured destinations. Common code is
 shared by Python and native CLI workflows. Loaded calibrated products and offline builders require
 neither a native subclass nor native files/software. Numerical kernels have one
 upstream owner; calibration does not depend on downstream correction modules.
-The four calibration products feed the separate concrete `E2ECalibratedModel`.
-It owns the prepared fitted inputs, covariance interpolation, physical
-acceptance checks and displacement mixture. AO Core calculates the reconstructor,
-feedback, noise propagation and residual covariance from those inputs. Hybrid
-also owns the stored diagnostics. Its INI loader exposes
-checked model-file paths and checksums without acquisition metadata. It does not
-construct science PSFs itself. The canonical engine combines its prediction
-with a science provider. See
-[Calibrated LO prediction](e2e-model.md) for this runtime boundary. See [Calibration](calibration.md) for lifecycle and scientific contracts.
+The four fitted products feed the E2E-Calibrated back-end. Its INI loader
+exposes checked model-file paths and checksums. See
+[Calibrated LO prediction](e2e-model.md) for runtime use and
+[Calibration](calibration.md) for the measurement and fitting contracts.
 
 ## Coordinate And Image Orientation
 
@@ -204,20 +218,9 @@ See [Result files](results.md) for the layout and validation contract.
 ## Calculated LO Model
 
 `HoPsfDrivenModel` owns physical pupil preparation, NGS spot response evaluation
-and per-zenith common-HO state. It supplies reconstructor inputs, sensing
-statistics and atmospheric tilt and order-resolved coma covariances. It evaluates
-the filtered covariances at the feedback strengths returned by the LO solve.
-The shared LO calculation applies the reconstruction weights and feedback
-projectors, assembles residual covariances and constructs the displacement
-distribution. AO Core supplies projection, spectral integration, reconstruction,
-control and residual covariance primitives. The calculated path uses NGS HO images.
-
-The internal LO calculation builds one- or two-component Gaussian blurs or a
-numerical noise blur. Two Gaussian components use the same noiseless covariance
-and scale only the noise covariance propagated through the closed loop.
-HO PSF-Driven uses these builders for Single Gaussian and Numerical Noise,
-and supplies detector noise samples for the latter. E2E-Calibrated builds its
-Gaussian mixture from fitted coefficients in its own prediction path.
+and per-zenith common-HO state. It uses AO Core's atmospheric projection and
+calculates atmospheric tilt and order-resolved coma covariances
+for the [shared LO front-end](#shared-low-order-prediction).
 
 `load_ho_psf_driven_model()` reads model settings independently of observation
 inputs and the science PSF path, following the calibrated model's loading

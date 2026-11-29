@@ -357,7 +357,7 @@ def test_disk_cache_reuses_preparation_and_solution_across_noise_modes(
         pytest.fail("The calculation should have been loaded from the cache.")
 
     monkeypatch.setattr(_ResidualComa, "_prepare_layers", unexpected_calculation)
-    monkeypatch.setattr(HoPsfDrivenModel, "_solve_low_order", unexpected_calculation)
+    monkeypatch.setattr(HoPsfDrivenModel, "_compute_low_order_solution", unexpected_calculation)
     model = HoPsfDrivenModel(numerical, science_psfs=provider, cache_dir=cache)
     prepared = _prepare_requests(model, request, request)
     cached = simulate(prepared[0], lo_model=model)

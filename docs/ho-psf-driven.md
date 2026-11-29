@@ -91,11 +91,12 @@ model or changing their physical conventions.
 
 `predict()` receives angular Cartesian `ngs_positions` and `science_positions`,
 one of `ngs_magnitude` or `ngs_photons_per_frame`, and a scalar `zenith_angle`.
-It measures sensing gains, measurement-noise variances and per-order coma
-responses. The LO calculation solves the reconstructor and feedback. The model
-evaluates the tilt and order-resolved coma covariances at the resulting scalar
-feedback strengths. The LO calculation weights those covariances, assembles
-the residual image motion, and builds the selected displacement distribution.
+The model measures sensing gains, measurement-noise variances and per-order
+coma responses. The [shared LO front-end](architecture.md#shared-low-order-prediction)
+solves the reconstructor and feedback. The model evaluates the tilt and
+order-resolved coma covariances at the resulting scalar feedback strengths.
+The front-end weights those covariances, assembles the residual image motion
+and builds the selected displacement distribution.
 
 The reconstructor design prior is separate from actual WFS noise. Its default
 uses a centred Gaussian spot prescription with the supplied spot FWHM, EE and

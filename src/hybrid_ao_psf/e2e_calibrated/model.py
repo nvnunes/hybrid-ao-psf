@@ -1,4 +1,4 @@
-"""Standalone calibrated LO covariance and image-displacement composition.
+"""Fitted model inputs for shared low-order prediction.
 
 This module consumes fitted products only. Native acquisition, calibration
 workflows, MASTSEL and final science-PSF convolution are separate operations.
@@ -9,36 +9,30 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 from ao_core.io.ini import read_ini
 from ao_core.models.config import AtmosphereConfig
-from ao_core.models.control import TipTiltControl
-from ao_core.models.residual import (
-    TiltCommandCovariances,
-    TiltResidualCovariances,
-    assemble_tilt_residual_covariances,
-)
 from astropy import units as u
 from numpy.typing import DTypeLike, NDArray
 
 from .._base_model import BaseModel
 from .._lo_model import (
-    _check_noise_scales,
-    _check_prediction_covariances,
+    _build_gaussian_blur,
     _check_psd_covariance,
     _ControlSolution,
+    _FilteredCovariances,
     _LowOrderCovariances,
     _ReconstructorCovariances,
-    _solve_control,
+    _solve_low_order,
 )
-from .._units import _angle, _quantity, quantity_from_value
+from .._units import _angle, _quantity
 from .._validation import validate_psf_dtype
 from ..config import HybridConfiguration
 from ..contracts import (
     DiagnosticsLevel,
-    LowOrderDistribution,
     LowOrderModel,
     PsfProvider,
     _freeze_input_files,
@@ -74,7 +68,7 @@ class E2ECalibratedModel(BaseModel):
 
     Attributes:
         covariance: Six calibrated covariance functions and fixed controller.
-        coma: Primary-coma response h and saved photon-count zeropoint.
+        coma: Per-order coma responses and saved photon-count zeropoint.
         sensing: Scalar gains, per-axis variances and noise-mixture shape.
         reconstructor: Separate calibrated pre-filter noise prior.
         ngs_metrics: Immutable NGS HO EE/FWHM/Strehl interpolator.
@@ -255,33 +249,32 @@ class E2ECalibratedModel(BaseModel):
                 noise_prior=reconstructor_noise_prior,
             )
 
-        controller = self.covariance.controller
-        control = _solve_control(
+        control, command_covariances, residual = _solve_low_order(
             reconstruction_covariances=reconstruction_covariances,
             sensing_gains=sensing.gain,
-            controller=controller,
+            sensing_variances=sensing.variance,
+            coma_responses=coma_responses.value.reshape(len(ngs_positions), -1),
+            controller=self.covariance.controller,
+            evaluate_covariances=partial(
+                _evaluate_filtered_covariances,
+                self.covariance,
+                ngs_positions,
+                science_positions,
+                zenith_angle,
+            ),
             dtype=dtype,
         )
-        command_covariances = _compute_calibrated_command_covariances(
-            self.covariance,
-            ngs_positions,
-            science_positions,
-            sensing.gain.value,
-            coma_responses.value,
-            zenith_angle,
-            control,
-        )
-        residual = assemble_tilt_residual_covariances(
-            command_covariances,
-            command_noise=control.command_noise_covariance(sensing.variance),
-        )
-        _check_prediction_covariances(command_covariances, residual)
 
+        weight = self.sensing.blur.mixture_weight
         noise_covariance_scales = np.asarray(
             self.sensing.blur.compute_covariance_scales(len(ngs_positions)), dtype=dtype
         )
-        distribution = self._build_displacement_distribution(
-            residual, noise_covariance_scales
+        distribution = _build_gaussian_blur(
+            residual.noiseless,
+            residual.command_noise,
+            dtype=dtype,
+            weights=(weight, 1 - weight),
+            noise_scales=noise_covariance_scales,
         )
         diagnostics = None
         if diagnostics_level is DiagnosticsLevel.DEBUG:
@@ -312,117 +305,50 @@ class E2ECalibratedModel(BaseModel):
             diagnostics=diagnostics,
         )
 
-    def _build_displacement_distribution(
-        self, residual: TiltResidualCovariances, noise_covariance_scales: NDArray
-    ) -> LowOrderDistribution:
-        """Add the scaled noise covariance to each Gaussian component."""
-        weight = self.sensing.blur.mixture_weight
-        weights = np.array([weight, 1 - weight], dtype=self.dtype)
-        _check_noise_scales(weights, noise_covariance_scales)
-        mixture = (
-            residual.noiseless.value[:, None]
-            + noise_covariance_scales[None, :, None, None]
-            * residual.command_noise.value
-        )
-        return LowOrderDistribution(
-            weights=weights,
-            covariances=quantity_from_value(mixture, u.mas**2),
-            dtype=self.dtype,
-        )
 
-
-def _compute_calibrated_command_covariances(
+def _evaluate_filtered_covariances(
     covariance: CovarianceFunctions,
     ngs_positions: u.Quantity,
     science_positions: u.Quantity,
-    sensing_gains: NDArray,
-    coma_responses: NDArray,
     zenith_angle: u.Quantity,
-    control: TipTiltControl,
-) -> TiltCommandCovariances:
-    """Contract the six calibrated functions with the scalar closed-loop response.
-
-    Borrow the fitted interpolator, physical field coordinates, and numerical WFS
-    responses for one asterism. Use the solved reconstructor and scalar
-    feedback projectors to return science and command covariances in mas².
-
-    Preserve the order of the two projector sums. Each P_p multiplies its
-    reconstructor block from the left. The mixed command term has atmosphere
-    on the left and HO on the right.
-    """
-    dtype = control.reconstructor.dtype
-    scalar_feedback = control.scalar_feedback
-    strengths = scalar_feedback.strengths
-    projected_reconstructors = np.einsum(
-        "pab,gbc->gpac", scalar_feedback.projectors, control.reconstructor_blocks
-    )
-    if coma_responses.ndim == 1:
-        coma_responses = coma_responses[:, None]
-    projected_coma = (
-        projected_reconstructors[:, :, :, None, :]
-        * coma_responses[:, None, None, :, None]
-    ).reshape(*projected_reconstructors.shape[:3], -1)
-    atmospheric_command = np.zeros((2, 2), dtype=dtype)
-    ho_command = np.zeros_like(atmospheric_command)
-    atmospheric_ho_command = np.zeros_like(atmospheric_command)
-    science_atmospheric_command = np.zeros((len(science_positions), 2, 2), dtype=dtype)
-    science_ho_command = np.zeros_like(science_atmospheric_command)
+    strengths: NDArray,
+) -> _FilteredCovariances:
+    """Evaluate the six fitted blocks in star, feedback strength, then axis order."""
+    ngs_x, ngs_y = np.repeat(ngs_positions, len(strengths), axis=0).T
+    feedback = np.tile(strengths, len(ngs_positions))
     science_x, science_y = science_positions.T
-    for i, (xi, yi) in enumerate(ngs_positions):
-        for p, b1 in enumerate(strengths):
-            left = projected_reconstructors[i, p]
-            left_coma = projected_coma[i, p]
-            science_query = (science_x, science_y, xi, yi, b1)
-            science_atmospheric_command += (
-                sensing_gains[i]
-                * covariance.C_t_Tt(*science_query, zenith_angle=zenith_angle).value
-                @ left.T
-            )
-            science_ho_command += (
-                covariance.C_t_Tc(*science_query, zenith_angle=zenith_angle).value
-                @ left_coma.T
-            )
-            for g, (xg, yg) in enumerate(ngs_positions):
-                for q, b2 in enumerate(strengths):
-                    right = projected_reconstructors[g, q].T
-                    right_coma = projected_coma[g, q].T
-                    ngs_pair_query = (xi, yi, xg, yg, b1, b2)
-                    atmospheric_command += (
-                        sensing_gains[i]
-                        * sensing_gains[g]
-                        * left
-                        @ covariance.C_Tt_Tt(
-                            *ngs_pair_query, zenith_angle=zenith_angle
-                        ).value
-                        @ right
-                    )
-                    ho_command += (
-                        left_coma
-                        @ covariance.C_Tc_Tc(
-                            *ngs_pair_query, zenith_angle=zenith_angle
-                        ).value
-                        @ right_coma
-                    )
-                    atmospheric_ho_command += (
-                        sensing_gains[i]
-                        * left
-                        @ covariance.C_Tt_Tc(
-                            *ngs_pair_query, zenith_angle=zenith_angle
-                        ).value
-                        @ right_coma
-                    )
-    science_tilt = covariance.C_t_t(
-        science_x, science_y, science_x, science_y, zenith_angle=zenith_angle
-    ).value
-    return TiltCommandCovariances(
-        science_tilt=quantity_from_value(science_tilt, u.mas**2),
-        atmospheric_command=quantity_from_value(atmospheric_command, u.mas**2),
-        ho_command=quantity_from_value(ho_command, u.mas**2),
-        atmospheric_ho_command=quantity_from_value(atmospheric_ho_command, u.mas**2),
-        science_atmospheric_command=quantity_from_value(
-            science_atmospheric_command, u.mas**2
+    ngs_pairs = (
+        ngs_x[:, None], ngs_y[:, None],
+        ngs_x[None, :], ngs_y[None, :],
+        feedback[:, None], feedback[None, :],
+    )
+    science_ngs_pairs = (
+        science_x[:, None], science_y[:, None],
+        ngs_x[None, :], ngs_y[None, :], feedback[None, :],
+    )
+
+    def flatten(block: u.Quantity) -> NDArray:
+        # Keep each direction and its physical axes together on both sides.
+        left, right, left_axes, right_axes = block.shape
+        return block.value.transpose(0, 2, 1, 3).reshape(
+            left * left_axes, right * right_axes
+        )
+
+    return _FilteredCovariances(
+        science_tilt=covariance.C_t_t(
+            science_x, science_y, science_x, science_y, zenith_angle=zenith_angle
+        ).value,
+        filtered_tilt=flatten(covariance.C_Tt_Tt(*ngs_pairs, zenith_angle=zenith_angle)),
+        science_filtered_tilt=flatten(
+            covariance.C_t_Tt(*science_ngs_pairs, zenith_angle=zenith_angle)
         ),
-        science_ho_command=quantity_from_value(science_ho_command, u.mas**2),
+        filtered_coma=flatten(covariance.C_Tc_Tc(*ngs_pairs, zenith_angle=zenith_angle)),
+        filtered_tilt_coma=flatten(
+            covariance.C_Tt_Tc(*ngs_pairs, zenith_angle=zenith_angle)
+        ),
+        science_filtered_coma=flatten(
+            covariance.C_t_Tc(*science_ngs_pairs, zenith_angle=zenith_angle)
+        ),
     )
 
 

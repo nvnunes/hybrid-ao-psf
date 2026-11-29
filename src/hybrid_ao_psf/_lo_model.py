@@ -157,27 +157,49 @@ def _assemble_prediction_covariances(
     """Contract the filtered signals and propagate measurement noise."""
     projectors = control.scalar_feedback.projectors
     reconstructors = control.reconstructor_blocks
-    projected = projectors[None] @ reconstructors[:, None]
-    tilt = (
-        control.sensing_gains.value[:, None, None, None] * projectors[None]
-    ) @ reconstructors[:, None]
-    coma = projected[:, :, None] * coma_responses[:, None, :, None, None]
-    tilt = tilt.transpose(2, 0, 1, 3).reshape(2, -1)
-    coma = coma.transpose(3, 0, 1, 2, 4).reshape(2, -1)
+    tilt = np.einsum("pab,gbc->gpac", projectors, reconstructors).reshape(-1, 2, 2)
+    gains = np.repeat(control.sensing_gains.value, len(projectors))
+    responses = np.repeat(coma_responses, len(projectors), axis=0)
+    signals = len(tilt)
+    coma_axes = 2 * coma_responses.shape[1]
+    coma = (tilt[:, :, None, :] * responses[:, None, :, None]).reshape(
+        signals, 2, coma_axes
+    )
+    science = len(covariance.science_tilt)
+    filtered_tilt = covariance.filtered_tilt.reshape(signals, 2, signals, 2)
+    filtered_coma = covariance.filtered_coma.reshape(signals, coma_axes, signals, coma_axes)
+    tilt_coma = covariance.filtered_tilt_coma.reshape(signals, 2, signals, coma_axes)
+    science_tilt = covariance.science_filtered_tilt.reshape(science, 2, signals, 2)
+    science_coma = covariance.science_filtered_coma.reshape(science, 2, signals, coma_axes)
+
+    dtype = control.reconstructor.dtype
+    atmospheric_command = np.zeros((2, 2), dtype=dtype)
+    ho_command = np.zeros_like(atmospheric_command)
+    atmospheric_ho_command = np.zeros_like(atmospheric_command)
+    science_atmospheric_command = np.zeros_like(covariance.science_tilt)
+    science_ho_command = np.zeros_like(science_atmospheric_command)
+    # Apply the gain product before contraction. Reassociating these products
+    # can turn a zero atmospheric residual into a negative one in float32.
+    for i, left in enumerate(tilt):
+        left_coma = coma[i]
+        gain = gains[i]
+        science_atmospheric_command += gain * science_tilt[:, :, i, :] @ left.T
+        science_ho_command += science_coma[:, :, i, :] @ left_coma.T
+        for j, right in enumerate(tilt):
+            right_coma = coma[j].T
+            atmospheric_command += (
+                (gain * gains[j]) * left @ filtered_tilt[i, :, j, :] @ right.T
+            )
+            ho_command += left_coma @ filtered_coma[i, :, j, :] @ right_coma
+            atmospheric_ho_command += gain * left @ tilt_coma[i, :, j, :] @ right_coma
 
     terms = TiltCommandCovariances(
         science_tilt=covariance.science_tilt * u.mas**2,
-        atmospheric_command=(tilt @ covariance.filtered_tilt @ tilt.T) * u.mas**2,
-        science_atmospheric_command=(
-            covariance.science_filtered_tilt @ tilt.T
-        ).reshape(-1, 2, 2) * u.mas**2,
-        ho_command=(coma @ covariance.filtered_coma @ coma.T) * u.mas**2,
-        atmospheric_ho_command=(
-            tilt @ covariance.filtered_tilt_coma @ coma.T
-        ) * u.mas**2,
-        science_ho_command=(
-            covariance.science_filtered_coma @ coma.T
-        ).reshape(-1, 2, 2) * u.mas**2,
+        atmospheric_command=atmospheric_command * u.mas**2,
+        science_atmospheric_command=science_atmospheric_command * u.mas**2,
+        ho_command=ho_command * u.mas**2,
+        atmospheric_ho_command=atmospheric_ho_command * u.mas**2,
+        science_ho_command=science_ho_command * u.mas**2,
     )
     residual = assemble_tilt_residual_covariances(
         terms, command_noise=control.command_noise_covariance(sensing_variances)
@@ -201,6 +223,30 @@ def _check_prediction_covariances(
         raise ValueError("noiseless covariance is not positive semidefinite")
     _check_psd_covariance(residual.command_noise.value, "noise_command_covariance")
     _check_psd_covariance(residual.total.value, "total_covariance")
+
+
+def _solve_low_order(
+    *,
+    reconstruction_covariances: _ReconstructorCovariances | None,
+    sensing_gains: u.Quantity,
+    sensing_variances: u.Quantity,
+    coma_responses: NDArray,
+    controller: FixedGainIntegrator,
+    evaluate_covariances: Callable[[NDArray], _FilteredCovariances],
+    dtype: DTypeLike,
+) -> tuple[TipTiltControl, TiltCommandCovariances, TiltResidualCovariances]:
+    """Solve the loop, then evaluate and assemble covariances at its feedback strengths."""
+    control = _solve_control(
+        reconstruction_covariances=reconstruction_covariances,
+        sensing_gains=sensing_gains,
+        controller=controller,
+        dtype=dtype,
+    )
+    covariance = evaluate_covariances(control.scalar_feedback.strengths)
+    terms, residual = _assemble_prediction_covariances(
+        covariance, control, coma_responses, sensing_variances
+    )
+    return control, terms, residual
 
 
 def _check_noise_scales(weights: NDArray, scales: NDArray) -> None:
