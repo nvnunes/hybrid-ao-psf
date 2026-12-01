@@ -9,7 +9,12 @@ from functools import partial
 
 import numpy as np
 from ao_core.models.config import AtmosphereConfig
-from ao_core.models.lo import DualGaussianBlurModel, GaussianBlurModel, LoBlurModel
+from ao_core.models.lo import (
+    DualGaussianBlurModel,
+    FourierCentroidErrorBlurModel,
+    GaussianBlurModel,
+    LoBlurModel,
+)
 from astropy import units as u
 from numpy.typing import DTypeLike, NDArray
 
@@ -37,6 +42,7 @@ from ..fitted.covariance import (
     load_covariance_calibration,
 )
 from ..fitted.files import CalibrationFile
+from ..fitted.fourier import FittedFourierTables
 from ..fitted.reconstructor import (
     ReconstructorNoiseModel,
     _evaluate_reconstructor_covariances,
@@ -64,6 +70,7 @@ class PrecomputedInputs:
     reconstructor: ReconstructorNoiseModel
     ngs_metrics: PsfMetricInterpolator
     noise_model: str | None = None
+    fourier_tables: FittedFourierTables | None = None
     _input_files: Mapping[str, str] = field(default_factory=dict, repr=False)
 
     @classmethod
@@ -117,7 +124,11 @@ class PrecomputedInputs:
             != sensing_photometry.photons_per_frame_zeropoint
         ):
             raise ValueError("coma and sensing photometry zeropoints differ")
-        self.sensing.blur_components(self.noise_model)
+        if self.noise_model == "fourier":
+            if self.fourier_tables is None:
+                raise ValueError("Precomputed Fourier blur requires fitted Fourier tables.")
+        else:
+            self.sensing.blur_components(self.noise_model)
         object.__setattr__(self, "_input_files", _freeze_input_files(self._input_files))
 
     @property
@@ -219,7 +230,13 @@ class PrecomputedInputs:
                 noise_prior=reconstructor_noise_prior,
             )
 
-        if self.sensing.blur_components(self.noise_model) == 1:
+        if self.noise_model == "fourier":
+            tables = self.fourier_tables.predict(
+                ngs_positions, ngs_magnitude, zenith_angle, sensing.variance
+            )
+            noise_covariance_scales = None
+            blur_model = FourierCentroidErrorBlurModel(tables=tables, dtype=dtype)
+        elif self.sensing.blur_components(self.noise_model) == 1:
             noise_covariance_scales = np.ones(1, dtype=dtype)
             blur_model = GaussianBlurModel(dtype=dtype)
         else:
@@ -337,6 +354,7 @@ def _load_fitted_products(config, dtype, atmosphere, noise_model) -> Precomputed
     ngs_metrics_file = CalibrationFile(
         ngs_metrics_path, hashlib.sha256(ngs_metrics_path.read_bytes()).hexdigest()
     )
+    fourier_tables = FittedFourierTables.load(config.fourier_tables) if noise_model == "fourier" else None
     covariance = load_covariance_calibration(paths["covariance"])
     calibrated_atmosphere = covariance.atmosphere
     if atmosphere is not None and calibrated_atmosphere is not None:
@@ -349,9 +367,11 @@ def _load_fitted_products(config, dtype, atmosphere, noise_model) -> Precomputed
         ngs_metrics=load_psf_metric_interpolator(ngs_metrics_path),
         dtype=dtype,
         noise_model=noise_model,
+        fourier_tables=fourier_tables,
         _input_files={
             **{f"{name}_model": str(path) for name, path in paths.items()},
             "ngs_metrics": str(ngs_metrics_path),
+            **({"fourier_tables": str(fourier_tables.path)} if fourier_tables is not None else {}),
         },
     )
     ngs_metrics_file.verify()

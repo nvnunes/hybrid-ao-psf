@@ -167,9 +167,15 @@ provider uses the controller and photometry settings saved with the fitted model
 The recorded `E2ECalibratedModelPath` spelling is accepted for existing runs.
 
 Set `NoiseModel = gaussian` for Single Gaussian, or `NoiseModel = dual-gaussian`
-for Dual Gaussian. Dual Gaussian requires a fitted mixture. If `NoiseModel`
-is omitted, the fitted mixture selects Dual Gaussian when present and Single
-Gaussian otherwise.
+for Dual Gaussian. Dual Gaussian requires a fitted mixture. Set
+`NoiseModel = fourier` to use `fourier.h5` beside the sensing manifest.
+Hybrid reads the neighboring packed tables for each guide star and
+restores the angular scale from the fitted sensing variance. Fourier
+requires square science PSFs. Saved Fourier results support `none` and
+`validation` diagnostics.
+If `NoiseModel` is omitted, Hybrid selects Fourier when `fourier.h5` is
+present. For products without a Fourier bank, it selects Dual Gaussian
+when a fitted mixture is present and Single Gaussian otherwise.
 The requested wavelength, ZA, directions, magnitudes and feedback strengths
 must lie within the applicable provider/product supports.
 

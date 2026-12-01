@@ -31,7 +31,8 @@ Resolved science paths use `science_ho_psf_interpolator_path` or
 `science_ho_psf_library_path`, depending on the file. MASTSEL and the precomputed path
 record `ngs_ho_metric_interpolator_path`. The precomputed path also records
 `covariance_model_path`, `coma_model_path`, `sensing_model_path`, and
-`reconstructor_model_path`. The analytical path records `noise_model` and either
+`reconstructor_model_path`. Precomputed Fourier also records `noise_model`
+and `fourier_table_path`. The analytical path records `noise_model` and either
 `ngs_ho_psf_library_path` or `ngs_ho_psf_interpolator_path`.
 
 INI runs record zenith angle and `ngs_r`, `ngs_theta`, and `ngs_magnitude`
@@ -49,7 +50,11 @@ Validation saves `/diagnostics/covariance/ctot` in mas squared and
 NGS metrics, flux, scalar `frame_rate`, and the angular-to-wavefront scale
 under `/diagnostics/mastsel`.
 
-Debug adds `/diagnostics/psfs_ho` and model-specific details. MASTSEL
+Saved Fourier results support `none` and `validation`. The Python
+`simulate()` result exposes Fourier debug diagnostics in memory.
+
+For blur modes with saved Debug support, that level adds
+`/diagnostics/psfs_ho` and model-specific details. MASTSEL
 saves its effective INI as `/diagnostics/mastsel/effective_ini`.
 The precomputed path saves its prediction under `/diagnostics/e2e_calibrated`,
 including the displacement mixture weights and angular covariances.

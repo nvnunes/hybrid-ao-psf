@@ -1,0 +1,91 @@
+"""Build fitted centroid-error Fourier tables from Analytical detector draws."""
+
+from __future__ import annotations
+
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import numpy as np
+from ao_core.models.lo import CentroidErrorFourierTable
+from astropy import units as u
+
+from ..fitted.fourier import FOURIER_TABLE_FILE, _checked_axes, save_fourier_tables
+from ..ho_psf_driven.noise import _noise_frames
+from .analytical import AnalyticalInputs
+
+_FFT_SIDE = 1024
+_SPACING = 0.05
+_BAND = 4.5
+_provider = None
+
+
+def _initialize(configuration):
+    global _provider
+    _provider = AnalyticalInputs(configuration, dtype=np.float64)
+
+
+def _packed_table(errors):
+    errors = errors - errors.mean(axis=0)
+    values, vectors = np.linalg.eigh(errors.T @ errors / len(errors))
+    if values[0] <= 0:
+        raise ValueError("A Fourier table requires full-rank centroid errors.")
+    normalized = errors @ ((vectors / np.sqrt(values)) @ vectors.T)
+    table = CentroidErrorFourierTable.from_samples(
+        normalized * u.mas, fft_side=_FFT_SIDE,
+        frequency_band=_BAND / u.mas, frequency_spacing=_SPACING / u.mas,
+    )
+    return table.coefficients[len(table.coefficients) // 2:].astype(np.complex64)
+
+
+def _sample_worker_job(job):
+    return _sample_plane_magnitude(_provider, job)
+
+
+def _sample_plane_magnitude(provider, job):
+    zi, mi, zenith, magnitude, field = job
+    positions = np.stack(np.meshgrid(field, field, indexing="ij"), axis=-1).reshape(-1, 2)
+    images = provider._read_ngs_psfs(positions * u.arcsec, zenith * u.deg)
+    sensing = provider._sensing
+    count = float(provider._photons_per_frame(np.array([magnitude]) * u.mag)[0])
+    quadrature = sensing.prepare_centroid_table(count)
+    pixel = images.pixel_scale.to_value(u.mas)
+    tables = []
+    for position_index, image in enumerate(images.psfs):
+        xi, yi = divmod(position_index, len(field))
+        for family, offsets in enumerate((sensing.one_offsets, sensing.multi_offsets)):
+            state = sensing._measure_spot(image, pixel, count, offsets, quadrature)
+            seed = np.random.SeedSequence([20261024, 10000, family, zi, xi, yi, mi])
+            errors = sensing.sample_noise(state, np.random.default_rng(seed), _noise_frames(family + 1))
+            tables.append(((family, zi, xi, yi, mi), _packed_table(errors)))
+    return tables
+
+
+def sample_analytical_fourier(
+    configuration, output, *, zenith_angles, field, magnitudes, workers=1,
+):
+    """Write fourier.h5 from Analytical detector draws on a rectangular grid.
+
+    Supply zenith degrees, Cartesian field arcseconds for both axes, and
+    magnitudes in the configured WFS photometric convention. Each worker
+    samples a plane and magnitude using both configured offset sets.
+    Publish the product atomically after all grid points finish.
+    """
+    field = np.asarray(field, dtype=np.float64)
+    axes = _checked_axes((zenith_angles, field, field, magnitudes))
+    jobs = [
+        (zi, mi, zenith, magnitude, field)
+        for zi, zenith in enumerate(axes[0])
+        for mi, magnitude in enumerate(axes[3])
+    ]
+    path = Path(output) / FOURIER_TABLE_FILE
+    if workers == 1:
+        provider = AnalyticalInputs(configuration, dtype=np.float64)
+        batches = (_sample_plane_magnitude(provider, job) for job in jobs)
+        save_fourier_tables(path, axes, _SPACING, _BAND, (table for batch in batches for table in batch))
+    else:
+        with ProcessPoolExecutor(
+            max_workers=workers, initializer=_initialize, initargs=(configuration,),
+        ) as pool:
+            batches = pool.map(_sample_worker_job, jobs)
+            save_fourier_tables(path, axes, _SPACING, _BAND, (table for batch in batches for table in batch))
+    return path

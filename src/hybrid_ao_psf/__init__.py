@@ -14,6 +14,7 @@ from .closed_loop.analytical_fitting import (
     fit_analytical_inputs,
     sample_analytical_inputs,
 )
+from .closed_loop.analytical_fourier import sample_analytical_fourier
 from .closed_loop.model import ClosedLoopModel
 from .config import HybridConfiguration, load_configuration, load_model_configuration
 from .contracts import (
@@ -222,6 +223,7 @@ __all__ = [  # noqa: RUF022
     "ClosedLoopModel",
     "fit_analytical_inputs",
     "sample_analytical_inputs",
+    "sample_analytical_fourier",
     "HoPsfDrivenPrediction",
     "NumericalLowOrderDistribution",
     "HoPsfDrivenDiagnostics",

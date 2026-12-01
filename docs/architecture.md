@@ -137,11 +137,10 @@ science HO images. Hybrid assembles the result, diagnostics and cache
 records.
 
 [Analytical inputs](ho-psf-driven.md#prediction) come from NGS HO images,
-atmosphere and system configuration. The provider supplies Single Gaussian
-settings or a centroid-noise sampler for Numerical Noise. Both modes can
-reuse the same cached solution. [Precomputed inputs](e2e-model.md#composition)
-come from fitted products. Calibrated products supply the fitted Dual
-Gaussian weights and noise scales.
+atmosphere and system configuration. The provider supplies a centroid-noise
+sampler for Numerical Noise and builds tables for Fourier. Precomputed
+inputs come from fitted products, including Dual Gaussian mixture parameters
+or the Fourier table bank when selected. [Precomputed composition](e2e-model.md#composition)
 
 ## E2E Calibration Boundary
 

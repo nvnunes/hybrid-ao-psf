@@ -97,6 +97,7 @@ def test_package_root_exports_supported_contracts() -> None:
         "load_reconstructor_measurements",
         "ClosedLoopModel",
         "fit_analytical_inputs",
+        "sample_analytical_fourier",
         "sample_analytical_inputs",
         "HoPsfDrivenPrediction",
         "NumericalLowOrderDistribution",

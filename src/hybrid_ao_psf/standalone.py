@@ -79,6 +79,9 @@ def _simulation_settings(
         settings["ngs_ho_metric_interpolator_path"] = inputs._input_files["ngs_metrics"]
         for family in ("covariance", "coma", "sensing", "reconstructor"):
             settings[f"{family}_model_path"] = inputs._input_files[f"{family}_model"]
+        if configuration.noise_model == "fourier":
+            settings["noise_model"] = "fourier"
+            settings["fourier_table_path"] = inputs._input_files["fourier_tables"]
     return settings
 
 
@@ -111,6 +114,7 @@ def run_configuration(
     """
     diagnostics = DiagnosticsLevel(diagnostics)
     configuration = load_configuration(lo_model, path, dtype=dtype)
+    configuration._validate_saved_diagnostics(diagnostics)
     destination = Path(output).expanduser().resolve()
 
     model = load_model(configuration)

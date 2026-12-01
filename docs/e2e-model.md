@@ -1,10 +1,9 @@
 # Precomputed Low-Order Prediction
 
-The precomputed provider evaluates four fitted products and supplies
-the inputs to the [closed-loop model](architecture.md#shared-low-order-prediction).
-`model.predict()` returns the selected centred Gaussian displacement
-distribution and optional covariance diagnostics. `simulate()` applies that distribution
-to science HO PSFs.
+The precomputed provider evaluates fitted products and supplies inputs to
+the closed-loop model. `model.predict()` returns the chosen displacement
+distribution and optional covariance diagnostics. `simulate()` applies that
+distribution to science HO PSFs. [Shared low-order prediction](architecture.md#shared-low-order-prediction)
 
 Precomputed prediction uses one provider for fits to analytical calculations
 or fits to E2E simulation telemetry and controlled WFS measurements. The example
@@ -36,9 +35,10 @@ controller or photometry settings raise.
 The model uses float32 by default. Supply `dtype` when loading it to
 select another precision. `model.prepare(dtype=...)` converts immutable runtime state
 without changing saved products or recovering information lost during earlier
-rounding. Once prepared, prediction performs no file I/O. The loader verifies
-the fitted model files and NGS metric interpolator. Standalone INI runs record their manifest and interpolator paths under
-`/simulation`. See [Result files](results.md#run-settings).
+rounding. Gaussian prediction uses the loaded products in memory. Fourier
+prediction also reads the neighboring table chunks from `fourier.h5` for
+each guide star. Standalone INI runs record the fitted input paths under
+`/simulation`. [Result files](results.md#run-settings)
 
 ## Fitted Products
 
@@ -79,17 +79,16 @@ products must supply the same orders.
 
 The atmospheric residual and HO correction add to the noiseless covariance.
 Single Gaussian uses the total covariance. Dual Gaussian adds a scaled
-noise-command covariance to each component. Select the blur in the
-[Precomputed configuration](configuration.md#precomputed-configuration).
-A noiseless eigenvalue below `-1e-8 mas2` raises.
+noise-command covariance to each component. Fourier propagates the
+tabulated centroid errors through the loop and matches the same noise-command
+covariance. A noiseless eigenvalue below `-1e-8 mas2` raises. [Blur selection](configuration.md#precomputed-configuration)
 
 ## Prediction Result
 
-`predict()` returns a `displacement_distribution` with one or two
-Gaussian components. Dual Gaussian lists the narrow component first.
-The covariance array has shape
-`(science, component, 2, 2)`. Use `prediction.displacement_distribution.covariance`
-for the weighted total image-displacement covariance.
+`prediction.displacement_distribution.covariance` gives the total angular
+covariance with shape `(science, 2, 2)` in every blur mode. Gaussian
+predictions also provide `covariances` with shape `(science, component, 2, 2)`.
+Dual Gaussian lists the narrow component first.
 
 With `diagnostics_level="debug"`, the prediction also retains:
 
@@ -102,7 +101,8 @@ With `diagnostics_level="debug"`, the prediction also retains:
 - `diagnostics.covariances` with the science-tilt and command covariances in
   `terms`, the atmospheric residual, HO correction, noiseless covariance and
   noise-command covariance. The HO correction can be indefinite.
-- `diagnostics.noise_covariance_scales` with one noise multiplier per component.
+- `diagnostics.noise_covariance_scales` with one noise multiplier per Gaussian
+  component and `None` for Fourier.
 
 All angular covariances use physical x/y axes and mas squared. Coma response
 uses mas per nm OPD. `simulate()` reports angular covariance at

@@ -6,7 +6,11 @@ from dataclasses import dataclass, fields, replace
 
 import numpy as np
 from ao_core.models.control import tip_tilt_feedback
-from ao_core.models.lo import DualGaussianBlurModel, LoBlurModel
+from ao_core.models.lo import (
+    DualGaussianBlurModel,
+    FourierCentroidErrorDistribution,
+    LoBlurModel,
+)
 from ao_core.models.residual import assemble_tilt_residual_covariances
 from astropy import units as u
 from numpy.typing import NDArray
@@ -47,7 +51,7 @@ class E2ELowOrderDiagnostics:
         covariances: Command terms and assembled residual covariances in mas
             squared. Matrix axes are in physical x/y order.
         noise_covariance_scales: Noise covariance multipliers in narrow and
-            broad Gaussian component order.
+            broad Gaussian component order. None for Fourier blur.
 
     Values are read-only snapshots of the calculation.
     """
@@ -55,7 +59,7 @@ class E2ELowOrderDiagnostics:
     ngs: _NgsDiagnostics
     control: _ControlSolution
     covariances: _LowOrderCovariances
-    noise_covariance_scales: NDArray
+    noise_covariance_scales: NDArray | None
 
     def __post_init__(self) -> None:
         dtype = self.ngs.sensing.dtype
@@ -91,7 +95,7 @@ class E2ELowOrderDiagnostics:
         object.__setattr__(
             self,
             "noise_covariance_scales",
-            _readonly_array(
+            None if self.noise_covariance_scales is None else _readonly_array(
                 self.noise_covariance_scales,
                 dtype=dtype,
                 label="noise_covariance_scales",
@@ -105,13 +109,13 @@ class E2ELowOrderPrediction:
     """Calibrated low-order displacement at the requested science positions.
 
     Attributes:
-        displacement_distribution: Centred Gaussian mixture in angular x/y
-            coordinates, with narrow and broad components in that order.
+        displacement_distribution: Centred Gaussian mixture or Fourier
+            centroid-error distribution in angular x/y coordinates.
         diagnostics: Evaluated inputs, control response and intermediate
             covariance terms when debug is requested.
     """
 
-    displacement_distribution: LowOrderDistribution
+    displacement_distribution: LowOrderDistribution | FourierCentroidErrorDistribution
     diagnostics: E2ELowOrderDiagnostics | None = None
 
 

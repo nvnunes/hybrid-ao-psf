@@ -7,6 +7,8 @@ from pathlib import Path
 
 from ao_core.io.ini import resolve_ini_path
 
+from .fourier import FOURIER_TABLE_FILE
+
 _MODEL_PATHS = {
     "CovarianceModelPath": "covariance_model",
     "ComaModelPath": "coma_model",
@@ -64,6 +66,12 @@ class FittedModelPaths:
     def __post_init__(self):
         if any(getattr(self, key).suffix != ".json" for key in _MODEL_KEYS):
             raise ValueError("fitted model paths must name JSON manifests")
+
+
+    @property
+    def fourier_tables(self) -> Path:
+        """Resolve the optional Fourier bank beside the sensing manifest."""
+        return self.sensing_model.with_name(FOURIER_TABLE_FILE)
 
 
 def read_fitted_paths(parser, source):

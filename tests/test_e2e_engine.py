@@ -9,6 +9,10 @@ import h5py
 import numpy as np
 import pytest
 from ao_core.models.config import AtmosphereConfig
+from ao_core.models.lo import (
+    CentroidErrorFourierTable,
+    FourierCentroidErrorDistribution,
+)
 from ao_core.stats import PsfMetadata
 from astropy import units as u
 
@@ -25,6 +29,7 @@ from hybrid_ao_psf import (
     load_configuration,
     load_model,
     load_model_configuration,
+    load_psf_interpolator,
     load_result,
     run_configuration,
     save_coma_calibration,
@@ -37,6 +42,7 @@ from hybrid_ao_psf import (
     simulate,
     simulate_configuration,
 )
+from hybrid_ao_psf.fitted.fourier import save_fourier_tables
 
 from .test_e2e_model import _load_lo_only
 from .test_e2e_model import synthetic as _synthetic
@@ -490,6 +496,81 @@ def test_precomputed_single_gaussian_debug_roundtrip(configured, tmp_path):
     np.testing.assert_array_equal(saved.displacement_distribution.weights, [1.0])
     np.testing.assert_array_equal(saved.diagnostics.noise_covariance_scales, [1.0])
     np.testing.assert_array_equal(restored.psfs, result.psfs)
+
+
+def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path):
+    science_path = tmp_path / "science.pkl"
+    science = load_psf_interpolator(science_path)
+    save_psf_interpolator(
+        replace(science, psf_shape=(11, 11), psf_grid=science.psf_grid[..., 1:-1]),
+        science_path, overwrite=True,
+    )
+    gaussian = replace(load_configuration("precomputed", configured), noise_model="gaussian")
+    gaussian_checksum = gaussian.prediction_inputs_checksum()
+    original_ini = configured.read_text()
+    with configured.open("a") as stream:
+        stream.write("NoiseModel = fourier\n")
+    config = load_configuration("precomputed", configured)
+    path = config.calibrated_inputs.fourier_tables
+    output = tmp_path / "fourier-result.h5"
+    with pytest.raises(ValueError, match="Saved Fourier results"):
+        run_configuration("precomputed", configured, output=output, diagnostics="debug")
+    with pytest.raises(FileNotFoundError, match="fourier.h5"):
+        load_model(config)
+
+    errors = np.random.default_rng(9).normal(size=(4096, 2))
+    coefficients = [
+        CentroidErrorFourierTable.from_samples(
+            scale * errors * u.mas, fft_side=1024, frequency_band=4.5 / u.mas,
+            frequency_spacing=0.05 / u.mas,
+        ).coefficients
+        for scale in (0.8, 1.2)
+    ]
+    centre = len(coefficients[0]) // 2
+    narrow, wide = (table[centre:] for table in coefficients)
+    grid_shape = (2, 1, 2, 2, 2)
+    packed = np.empty((*grid_shape, *narrow.shape), dtype=np.complex64)
+    for number, index in enumerate(np.ndindex(grid_shape)):
+        fraction = number / (np.prod(grid_shape) - 1)
+        packed[index] = (1 - fraction) * narrow + fraction * wide
+    axes = ([20], [-2, 2], [-2, 2], [8, 10])
+    save_fourier_tables(
+        path, axes, 0.05, 4.5,
+        ((index, packed[index]) for index in np.ndindex(grid_shape)),
+    )
+
+    configured.write_text(original_ini)
+    default = load_configuration("precomputed", configured)
+    assert default.noise_model == "fourier"
+    assert default.prediction_inputs_checksum() == config.prediction_inputs_checksum()
+    with pytest.raises(ValueError, match="Saved Fourier results"):
+        default.diagnostic_fields("debug")
+    result = simulate_configuration(default, diagnostics="debug")
+    distribution = result.diagnostics.e2e_calibrated.displacement_distribution
+    assert isinstance(distribution, FourierCentroidErrorDistribution)
+    assert len(distribution.tables) == 2
+    # The stars are at (-1, -1) and (1, 1) arcsec and both have magnitude 9.
+    for table, weights in zip(distribution.tables, ([0.75, 0.25], [0.25, 0.75]), strict=True):
+        expected = np.einsum("i,j,k,ijkab->ab", weights, weights, [0.5, 0.5], packed[1, 0])
+        np.testing.assert_allclose(table.coefficients[centre:], expected, rtol=0, atol=1e-10)
+    configured.write_text(original_ini + "NoiseModel = gaussian\n")
+    override = load_configuration("precomputed", configured)
+    assert override.noise_model == "gaussian"
+    baseline = simulate_configuration(override, diagnostics="validation")
+    configured.write_text(original_ini)
+    np.testing.assert_array_equal(result.diagnostics.covariance.ctot, baseline.diagnostics.covariance.ctot)
+    assert not np.array_equal(result.psfs, baseline.psfs)
+    saved = run_configuration("precomputed", configured, output=output, diagnostics="validation")
+    np.testing.assert_array_equal(load_result(output).psfs, saved.psfs)
+    np.testing.assert_array_equal(saved.psfs, result.psfs)
+
+    checksum = config.prediction_inputs_checksum()
+    with h5py.File(path, "r+") as bank:
+        bank.attrs["tag"] = "changed"
+    assert config.prediction_inputs_checksum() != checksum
+    assert gaussian.prediction_inputs_checksum() == gaussian_checksum
+    with pytest.raises(TypeError, match="Saved Fourier results"):
+        save_result(tmp_path / "fourier-debug.h5", result)
 
 
 def test_precomputed_configuration_defaults_to_fitted_mixture(configured):

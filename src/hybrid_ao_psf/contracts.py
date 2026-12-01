@@ -596,7 +596,7 @@ class HybridDiagnostics:
                 )
             if (
                 prediction.displacement_distribution.dtype != dtype
-                or len(prediction.displacement_distribution.covariances) != field_length
+                or len(prediction.displacement_distribution.covariance) != field_length
             ):
                 raise ValueError(
                     "The E2E prediction must match covariance precision and length."

@@ -105,7 +105,8 @@ reshapes each combined tilt axis of length `2 * active_ngs` into
 each `num_ngs` dimension into the row's active slots and fills unused
 floating-point slots with NaN. This applies to both axes of an NGS covariance
 matrix. Passing `fields` to `diagnostic_values()` pads shorter numerical
-displacement histories with trailing NaNs to the declared batch length. A standalone result saves its retained samples.
+displacement histories with trailing NaNs to the declared batch length. A standalone result saves its retained numerical samples. Saved Fourier
+results support `none` and `validation`. [Result files](results.md#diagnostics)
 
 Use `run_configuration()` to run and save an INI observation with its inputs.
 Use `save_result()` to save the science output and diagnostics of a
@@ -116,8 +117,7 @@ Use `save_result()` to save the science output and diagnostics of a
 Call `simulate(request, lo_model=model)` with a bound science provider. A
 model constructed without one takes `science_psfs=provider` in `simulate()`.
 The engine evaluates the selected LO prediction, applies
-the corresponding Gaussian, full mixture or sampled-noise blur, derives jitter and returns
-`HybridResult`. Providers are borrowed and
+the selected blur, derives jitter and returns `HybridResult`. Providers are borrowed and
 may be reused across calls. See [Engine](engine.md) for the Ctot and diagnostic
 policies.
 
@@ -190,8 +190,9 @@ and converts the polar source positions to a Cartesian observation request. See
 [Configuration](configuration.md) for the field contract.
 
 `load_model(configuration, dtype=...)` requires a science PSF library and the
-NGS inputs for the selected model. It loads them once for successive calls to
-`simulate(request, lo_model=model)`. The default precision is `configuration.dtype`.
+NGS inputs for the selected model. Reuse the loaded model for successive
+calls to `simulate(request, lo_model=model)`. Precomputed Fourier reads
+its table chunks on demand. The default precision is `configuration.dtype`.
 
 For batch prediction, call `load_model_configuration(lo_model, ini)`, then
 `model = load_model(configuration)`. Supply each observation to
@@ -211,7 +212,8 @@ For resumable runs, save `configuration.prediction_inputs_checksum()` with the
 INI. Compare it against a freshly loaded configuration before binding a new
 model on resume. The checksum covers the science and NGS files, plus the
 selected model's wind PSD, sampled pupil, or fitted calibration products.
-Keep these inputs stable during the run.
+The fitted inputs include `fourier.h5` when Fourier is selected. Keep these
+inputs stable during the run.
 For each selector, `configuration.diagnostic_fields(level)` supplies the pre-run field declarations.
 
 `simulate_configuration()` loads the selected model and providers and

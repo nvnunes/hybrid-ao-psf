@@ -7,6 +7,7 @@ from typing import Any
 
 import numpy as np
 from ao_core.models.control import ScalarFeedback
+from ao_core.models.lo import FourierCentroidErrorDistribution
 from ao_core.models.residual import TiltCommandCovariances
 from astropy import units as u
 from numpy.typing import DTypeLike
@@ -213,6 +214,8 @@ def _calibrated_values(prediction: E2ELowOrderPrediction) -> dict[str, Any]:
     control = diagnostics.control
     covariances = diagnostics.covariances
     distribution = prediction.displacement_distribution
+    if isinstance(distribution, FourierCentroidErrorDistribution):
+        raise TypeError("Saved Fourier results support diagnostics=none or validation.")
     scalar_feedback = control.scalar_feedback
 
     values = {

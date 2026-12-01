@@ -82,8 +82,9 @@ class HybridConfiguration(Configuration):
             before WFS area scaling, in photon per square metre per second.
         ngs_psf_file: NGS PSF library or interpolator path for HO PSF-Driven.
         noise_model: Analytical blur is numerical by default and also accepts
-            gaussian or fourier. Precomputed blur accepts gaussian or dual-gaussian and
-            defaults to dual-gaussian when the sensing product has a mixture.
+            gaussian or fourier. Precomputed blur accepts gaussian, dual-gaussian
+            or fourier. With a Fourier bank present, Fourier is the default.
+            Otherwise the sensing product determines the Gaussian default.
         one_ngs_displacements: Signed-axis displacement magnitudes in mas for
             measuring sensing responses with one NGS; a configured zero appears once.
         multi_ngs_displacements: Displacement magnitudes in mas for multiple NGSs.
@@ -116,12 +117,11 @@ class HybridConfiguration(Configuration):
         object.__setattr__(self, "dtype", validate_psf_dtype(self.dtype))
         if self.lo_model is LowOrderModel.ANALYTICAL and self.noise_model is None:
             object.__setattr__(self, "noise_model", "numerical")
-        if (
-            self.lo_model is LowOrderModel.PRECOMPUTED
-            and self.calibrated_inputs is not None
-            and self.ngs_metric_file != self.calibrated_inputs.ngs_metrics
-        ):
-            raise ValueError("E2E ngs_metric_file must match calibrated_inputs.ngs_metrics.")
+        if self.lo_model is LowOrderModel.PRECOMPUTED and self.calibrated_inputs is not None:
+            if self.ngs_metric_file != self.calibrated_inputs.ngs_metrics:
+                raise ValueError("E2E ngs_metric_file must match calibrated_inputs.ngs_metrics.")
+            if self.noise_model is None and self.calibrated_inputs.fourier_tables.is_file():
+                object.__setattr__(self, "noise_model", "fourier")
         if self.lo_model is LowOrderModel.MASTSEL and self.mastsel_ini:
             native = parse_ini(self.mastsel_ini)
             if native.has_option("telescope", "windPsdFile"):
@@ -160,7 +160,8 @@ class HybridConfiguration(Configuration):
         Hash the configured science and NGS libraries in role order. MASTSEL
         includes its optional native wind PSD file. HO PSF-Driven
         also includes the resolved pupil amplitude and pitch. E2E-Calibrated
-        includes its four fitted manifests after verifying their array files.
+        includes its fitted manifests after verifying their array files.
+        A selected Fourier bank is hashed as a prediction input.
         Reload the configuration to include changes to the sampled pupil on disk.
         """
         self._check_prediction_paths()
@@ -185,14 +186,27 @@ class HybridConfiguration(Configuration):
             for path in (inputs.covariance_model, inputs.coma_model, inputs.sensing_model, inputs.reconstructor_model):
                 files = read_calibration_model_files(path)
                 checksum.update(bytes.fromhex(files.manifest.sha256))
+            if self.noise_model == "fourier":
+                with inputs.fourier_tables.open("rb") as stream:
+                    checksum.update(hashlib.file_digest(stream, "sha256").digest())
         return checksum.hexdigest()
+
+    def _validate_saved_diagnostics(self, level: DiagnosticsLevel) -> None:
+        if (
+            level is DiagnosticsLevel.DEBUG
+            and self.lo_model is LowOrderModel.PRECOMPUTED
+            and self.noise_model == "fourier"
+        ):
+            raise ValueError("Saved Fourier results support diagnostics=none or validation.")
 
     def diagnostic_fields(self, level: DiagnosticsLevel | str) -> dict:
         """Declare one batch row from the configured PSF libraries and noise mode."""
+        level = DiagnosticsLevel(level)
+        self._validate_saved_diagnostics(level)
         science_shape = ngs_shape = frames = None
         coma_orders = 1
         blur_components = 2
-        if DiagnosticsLevel(level) is DiagnosticsLevel.DEBUG:
+        if level is DiagnosticsLevel.DEBUG:
             self._check_prediction_paths()
             science_shape = BaseModel.load_science_psfs(self.science_psf_file, self.dtype).psf_shape
             if self.lo_model is LowOrderModel.ANALYTICAL:
@@ -310,8 +324,8 @@ def _calibrated_model_configuration(source, physical, dtype):
         raise ValueError("E2E-calibrated configuration requires NonPSDPolicy = error.")
     inputs = read_fitted_paths(parser, source.path)
     noise_model = parser.get("hybrid", "NoiseModel", fallback=None)
-    if noise_model not in (None, "gaussian", "dual-gaussian"):
-        raise ValueError("Precomputed NoiseModel must be gaussian or dual-gaussian.")
+    if noise_model not in (None, "gaussian", "dual-gaussian", "fourier"):
+        raise ValueError("Precomputed NoiseModel must be gaussian, dual-gaussian or fourier.")
     return HybridConfiguration.from_config(
         physical, lo_model=LowOrderModel.PRECOMPUTED, source=source.path, base_config=source.text,
         dtype=dtype, calibrated_inputs=inputs,
