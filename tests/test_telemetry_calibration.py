@@ -54,6 +54,12 @@ def _calibration(
     )
 
 
+def test_fit_coma_requires_zenith_planes(tmp_path):
+    calibration = _calibration(tmp_path, [])
+    with pytest.raises(ValueError, match="No coma telemetry planes"):
+        calibration.fit_coma()
+
+
 def test_coma_reads_each_files_sampling_without_opening_other_families(tmp_path):
     planes = []
     for angle, samples, draws in ((20, 4, 8), (30, 8, 12)):
@@ -78,6 +84,42 @@ def test_coma_reads_each_files_sampling_without_opening_other_families(tmp_path)
     assert (second.settings.samples, second.settings.noise_draws) == (8, 12)
     np.testing.assert_array_equal(first.response.tilt_batches.value, 20)
     np.testing.assert_array_equal(second.response.tilt_batches.value, 30)
+
+
+def test_reduced_coma_preserves_field_pairing_and_rejects_other_versions(tmp_path):
+    path = tmp_path / "coma-za20.h5"
+    with h5py.File(path, "w") as telemetry:
+        telemetry.attrs.update({
+            "schema": "hybrid-ao-psf-coma-telemetry-reduced/1",
+            "zenith_deg": 20,
+            "noise_draws": 12,
+        })
+        telemetry["positions"] = [[0, 0], [30, 60]]
+        telemetry["phase_numbers"] = np.arange(1, 5)
+        telemetry["magnitudes"] = [14.0, 16.0]
+        telemetry["coma"] = coma = np.arange(48.0).reshape(2, 4, 6)
+        telemetry["tilt_batches"] = batches = np.arange(128.0).reshape(2, 4, 2, 4, 2)
+        telemetry["tilt_noiseless"] = batches.mean(axis=3)
+    plane = ZenithTelemetry(
+        zenith_angle=20 * u.deg,
+        covariance_path=tmp_path / "covariance.h5",
+        coma_path=path,
+        sensing_path=tmp_path / "sensing.h5",
+    )
+    calibration = _calibration(tmp_path, [plane])
+    np.testing.assert_array_equal(calibration.coma_positions(), [[0, 0], [30, 60]])
+    [response] = calibration.measure_coma(position=(30, 60))
+    assert response.settings.noise_draws == 12
+    np.testing.assert_array_equal(response.response.coma.value, coma[1])
+    np.testing.assert_array_equal(response.response.tilt_batches.value, batches[1])
+    np.testing.assert_array_equal(response.response.tilt_mean.value, batches[1].mean(axis=2))
+    with pytest.raises(ValueError, match="position .* is absent"):
+        next(calibration.measure_coma(position=(60, 30)))
+
+    with h5py.File(path, "r+") as telemetry:
+        telemetry.attrs["schema"] = "hybrid-ao-psf-coma-telemetry-reduced/2"
+    with pytest.raises(ValueError, match="Unsupported coma telemetry schema"):
+        next(calibration.measure_coma())
 
 
 @pytest.mark.parametrize("wide", [False, True], ids=["local", "wide"])

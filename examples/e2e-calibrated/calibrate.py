@@ -26,7 +26,7 @@ def main(ini: Path, telemetry: Path, output: Path) -> None:
     )
     print(f"Saved {calibration.save_covariance(covariance, output=output)}")
 
-    coma = calibration.build_coma(calibration.measure_coma())
+    coma = calibration.fit_coma()
     print(f"Saved {calibration.save_coma(coma, output=output)}")
 
     response = calibration.build_sensing_response(calibration.read_sensing())

@@ -46,9 +46,10 @@ the telemetry it needs. Python callers can also construct
 reconstructor file. Pass `dtype=np.float64` to reproduce the synthetic example
 through Python.
 
-`read_reconstructor_measurements()`, `measure_covariance()`,
-`measure_coma()`, and `read_sensing()` produce the measurements used by the
-builders. Read `read_covariance_telemetry()` for direct-loop validation.
+Use `fit_coma()` to build the coma response directly from the on-axis or
+field-resolved telemetry. `read_reconstructor_measurements()`,
+`measure_covariance()` and `read_sensing()` produce the measurements used by
+the other builders. Read `read_covariance_telemetry()` for direct-loop validation.
 Use `build_sensing_response()` to fit gain and variance from the sensing draws,
 then use `sensing_noise_requests()` to choose cases from the measured grid at
 each zenith. The common build and simulation calls below take these inputs
@@ -113,7 +114,7 @@ weights and winds used to generate the histories.
 
 ### Coma Telemetry
 
-`coma-za20.h5` contains five datasets.
+The full on-axis `coma-za20.h5` contains five datasets.
 
 | Dataset | Shape | Contents |
 | --- | --- | --- |
@@ -132,9 +133,31 @@ sampled pupil, place `coma-pupil.h5` in the telemetry directory with a
 boolean `pupil` dataset of shape `(y, x)`. The file is shared across zeniths.
 Use the same coma basis and component order as in covariance telemetry.
 
-The realization and draw counts must each be divisible by four. Use one common
-strictly increasing magnitude grid with at least two magnitudes across zenith
-planes. Fit coma with at least three distinct zenith angles.
+#### Reduced Coma Telemetry
+
+For field-dependent calibration, save the coma coefficients and four
+equal-size detector batch means for each paired field and realization.
+Set the HDF5 root attributes `schema = hybrid-ao-psf-coma-telemetry-reduced/1`,
+`zenith_deg` to the plane's angle, and `noise_draws` to the total draw count
+per realization and magnitude.
+
+| Dataset | Shape | Contents |
+| --- | --- | --- |
+| `positions` | `(direction, 2)` | Cartesian x, y coordinates in arcsec |
+| `phase_numbers` | `(realization,)` | Consecutive PH identifiers, from 1 through the realization count |
+| `magnitudes` | `(magnitude,)` | Increasing NGS magnitudes |
+| `coma` | `(direction, realization, 6)` | OPD coefficients in nm, ordered 3x, 3y, 5x, 5y, 7x, 7y |
+| `tilt_batches` | `(direction, realization, magnitude, 4, 2)` | WFS tilt by detector batch in mas |
+| `tilt_noiseless` | `(direction, realization, magnitude, 2)` | Noiseless WFS tilt in mas |
+
+Use the same field coordinates and field order at every zenith.
+`TelemetryCalibration.fit_coma()` fits all zeniths at each field knot on a
+complete Cartesian grid. Full or reduced on-axis data give a field-independent
+response.
+
+In either format, use realization and draw counts divisible by four and a
+common strictly increasing magnitude grid with at least two magnitudes across
+zenith planes. Fit coma with at least three distinct zenith angles.
 
 ### Sensing Telemetry
 

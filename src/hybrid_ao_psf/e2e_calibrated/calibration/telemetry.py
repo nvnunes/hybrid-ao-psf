@@ -17,8 +17,13 @@ from astropy import units as u
 from numpy.typing import ArrayLike, DTypeLike
 
 from ..._units import _angle, _quantity
+from ...fitted.coma import GriddedComaResponse
 from ...fitted.contracts import CalibrationPhotometry, _count
-from .coma import ComaCalibrationMeasurements, _reduce_coma_measurements
+from .coma import (
+    ComaCalibrationMeasurements,
+    ComaCalibrationResult,
+    _reduce_coma_measurements,
+)
 from .config import (
     _SENSING_ASTERISM_COUNT_KEYS,
     E2ECalibrationConfiguration,
@@ -26,6 +31,7 @@ from .config import (
     _read_e2e_calibration_configuration,
 )
 from .contracts import (
+    ComaResponseMeasurements,
     ComaWavefronts,
     ComaWfsMeasurements,
     ComaWfsSampling,
@@ -50,6 +56,7 @@ from .sensing_response import (
 )
 from .workflow import _CalibrationWorkflow
 
+_REDUCED_COMA_SCHEMA = "hybrid-ao-psf-coma-telemetry-reduced/1"
 _SIGNED_AXES = np.array([[1, 0], [-1, 0], [0, 1], [0, -1]])
 
 
@@ -60,7 +67,7 @@ class ZenithTelemetry:
     Attributes:
         zenith_angle: Scalar observing angle from the zenith.
         covariance_path: Tilt and residual-coma histories in the covariance schema.
-        coma_path: Paired wavefronts and WFS draws in the coma schema.
+        coma_path: Full on-axis or reduced field-resolved coma telemetry.
         sensing_path: Fixed-spot WFS draws and spot metrics in the sensing schema.
     """
 
@@ -302,28 +309,52 @@ class TelemetryCalibration(_CalibrationWorkflow):
                 dtype=self.configuration.dtype,
             )
 
-    def measure_coma(self) -> Iterator[ComaCalibrationMeasurements]:
-        """Read and reduce each zenith angle's paired wavefronts and WFS draws.
+    def coma_positions(self) -> np.ndarray:
+        """Return the common Cartesian field positions in arcseconds for coma fitting."""
+        positions = None
+        for plane in self._planes.values():
+            with h5py.File(plane.coma_path, "r") as telemetry:
+                current = _coma_positions(telemetry)
+            if positions is not None and not np.array_equal(positions, current):
+                raise ValueError("Coma telemetry field positions must match across zeniths.")
+            positions = current
+        if positions is None:
+            raise ValueError("No coma telemetry planes supplied.")
+        return positions
 
-        Infer the wavefront and draw counts from each file and retain four
-        detector-batch means with the noiseless references. Validate wavefronts
-        against the configured sampled pupil or an annulus spanning the grid.
+    def measure_coma(
+        self, *, position: tuple[float, float] = (0.0, 0.0)
+    ) -> Iterator[ComaCalibrationMeasurements]:
+        """Read a Cartesian field position in arcseconds at every configured zenith.
+
+        Full telemetry supplies on-axis wavefronts and WFS draws. Reduced
+        telemetry supplies the paired OPD coefficients and detector-batch means
+        for the requested position. Both yield the same regression inputs.
         """
         dtype = self.configuration.dtype
         pupil = None
-        if self._pupil_mask_path is not None:
-            with h5py.File(self._pupil_mask_path, "r") as file:
-                pupil = file["pupil"][:]
         for plane in self._planes.values():
             with h5py.File(plane.coma_path, "r") as telemetry:
-                wavefront = telemetry["wavefront"][:]
-                coma = telemetry["coma"][:]
-                magnitudes = telemetry["magnitudes"][:] * u.mag
-                measured = ComaWfsMeasurements(
-                    measured=telemetry["tilt"][:] * u.mas,
-                    noiseless=telemetry["tilt_noiseless"][:] * u.mas,
-                    dtype=dtype,
-                )
+                if _is_reduced_coma(telemetry):
+                    reduced = self._read_reduced_coma(telemetry, plane, position)
+                else:
+                    reduced = None
+                    if position != (0.0, 0.0):
+                        raise ValueError("Full coma telemetry supplies the on-axis position.")
+                    if self._pupil_mask_path is not None and pupil is None:
+                        with h5py.File(self._pupil_mask_path, "r") as file:
+                            pupil = file["pupil"][:]
+                    wavefront = telemetry["wavefront"][:]
+                    coma = telemetry["coma"][:]
+                    magnitudes = telemetry["magnitudes"][:] * u.mag
+                    measured = ComaWfsMeasurements(
+                        measured=telemetry["tilt"][:] * u.mas,
+                        noiseless=telemetry["tilt_noiseless"][:] * u.mas,
+                        dtype=dtype,
+                    )
+            if reduced is not None:
+                yield reduced
+                continue
             if wavefront.ndim != 3 or wavefront.shape[1] != wavefront.shape[2]:
                 raise ValueError("Coma telemetry requires square wavefront arrays.")
 
@@ -361,6 +392,94 @@ class TelemetryCalibration(_CalibrationWorkflow):
                 sampling=sampling,
                 settings=settings,
             )
+
+    def _read_reduced_coma(self, telemetry, plane, position):
+        """Restore one paired response from a reduced telemetry plane."""
+        positions = _coma_positions(telemetry)
+        if telemetry.attrs["zenith_deg"] != plane.zenith_angle.to_value(u.deg):
+            raise ValueError(f"Reduced coma telemetry zenith differs from {plane.coma_path}.")
+        index = np.flatnonzero(np.all(positions == position, axis=1))
+        if len(index) != 1:
+            raise ValueError(f"Coma field position {position} is absent in {plane.coma_path}.")
+        index = int(index[0])
+        noise_draws = telemetry.attrs["noise_draws"]
+        if not isinstance(noise_draws, np.integer):
+            raise TypeError(f"Invalid reduced coma detector draw count in {plane.coma_path}.")
+        phase_numbers = telemetry["phase_numbers"][:]
+        magnitudes = telemetry["magnitudes"][:]
+        samples = len(phase_numbers)
+        shape = (len(positions), samples)
+        if (
+            not np.array_equal(phase_numbers, np.arange(1, samples + 1))
+            or telemetry["coma"].shape != (*shape, 6)
+            or telemetry["tilt_batches"].shape != (*shape, len(magnitudes), 4, 2)
+            or telemetry["tilt_noiseless"].shape != (*shape, len(magnitudes), 2)
+        ):
+            raise ValueError(f"Invalid reduced coma measurement axes in {plane.coma_path}.")
+        dtype = self.configuration.dtype
+        batches = np.asarray(telemetry["tilt_batches"][index], dtype=dtype)
+        return ComaCalibrationMeasurements(
+            dtype=dtype,
+            zenith_angle=plane.zenith_angle,
+            sensing_wavelength=self._sensing_wavelength,
+            photometry=self._photometry,
+            response=ComaResponseMeasurements(
+                dtype=dtype,
+                coma=telemetry["coma"][index] * u.nm,
+                magnitudes=magnitudes * u.mag,
+                tilt_mean=batches.mean(axis=2) * u.mas,
+                tilt_batches=batches * u.mas,
+                tilt_noiseless=telemetry["tilt_noiseless"][index] * u.mas,
+            ),
+            settings=replace(
+                self.configuration.coma,
+                samples=samples,
+                noise_draws=int(noise_draws),
+            ),
+        )
+
+    def fit_coma(self, *, magnitude_grid: u.Quantity | None = None) -> ComaCalibrationResult:
+        """Fit the coma law at each field knot and combine the fitted responses.
+
+        The field axes must form a complete Cartesian grid across all zeniths.
+        On-axis records continue to produce the ordinary field-independent fit.
+        """
+        positions = self.coma_positions()
+        if np.array_equal(positions, [[0.0, 0.0]]):
+            return self.build_coma(self.measure_coma(), magnitude_grid=magnitude_grid)
+        x, y = (np.unique(axis) for axis in positions.T)
+        if len(x) * len(y) != len(positions):
+            raise ValueError("Coma field calibration requires a complete Cartesian grid.")
+        fits = {}
+        for px, py in product(x, y):
+            fits[px, py] = self.build_coma(
+                self.measure_coma(position=(px, py)), magnitude_grid=magnitude_grid
+            )
+        first = fits[x[0], y[0]].model
+        if not isinstance(first, GriddedComaResponse):
+            raise TypeError("Coma field calibration requires three coma orders.")
+        arrays = first.arrays
+        response = np.stack([
+            np.stack([
+                fits[px, py].model.arrays["response_mas_per_nm"][:, 0, 0, :, :]
+                for py in y
+            ], axis=1)
+            for px in x
+        ], axis=1)
+        return ComaCalibrationResult(
+            model=GriddedComaResponse.from_samples(
+                zenith=arrays["zenith_deg"],
+                x=x,
+                y=y,
+                magnitude=arrays["magnitude"],
+                response=response,
+                photometry=first.photometry,
+                grid_precision=first.grid_precision,
+            ),
+            diagnostics={
+                f"{px:.17g},{py:.17g}": fit.diagnostics for (px, py), fit in fits.items()
+            },
+        )
 
     def read_sensing(self) -> Iterator[SensingCalibrationMeasurements]:
         """Yield fixed-spot WFS draws and spot metrics at each measured grid point.
@@ -631,6 +750,28 @@ def _noise_asterisms(rows, field_radius, counts):
                 positions[list(geometry)],
                 magnitudes[list(brightness)],
             )
+
+
+def _is_reduced_coma(telemetry: h5py.File) -> bool:
+    schema = telemetry.attrs.get("schema")
+    if schema is not None and schema != _REDUCED_COMA_SCHEMA:
+        raise ValueError(f"Unsupported coma telemetry schema {schema!r} in {telemetry.filename}.")
+    return schema == _REDUCED_COMA_SCHEMA
+
+
+def _coma_positions(telemetry: h5py.File) -> np.ndarray:
+    if not _is_reduced_coma(telemetry):
+        return np.zeros((1, 2))
+    positions = telemetry["positions"][:]
+    if (
+        positions.ndim != 2
+        or positions.shape[1] != 2
+        or not len(positions)
+        or not np.isfinite(positions).all()
+        or len(np.unique(positions, axis=0)) != len(positions)
+    ):
+        raise ValueError(f"Invalid coma field positions in {telemetry.filename}.")
+    return positions
 
 
 def _telemetry_planes(directory: Path) -> list[ZenithTelemetry]:
