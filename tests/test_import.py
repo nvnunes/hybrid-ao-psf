@@ -55,6 +55,7 @@ def test_package_root_exports_supported_contracts() -> None:
         "SensingResponseModel",
         "SensingResponseResult",
         "build_sensing_response",
+        "fit_calibrated_fourier",
         "SensingNoiseRequest",
         "SensingNoiseMeasurements",
         "simulate_sensing_noise",

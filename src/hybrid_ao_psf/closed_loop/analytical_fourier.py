@@ -6,16 +6,19 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from ao_core.models.lo import CentroidErrorFourierTable
 from astropy import units as u
 
-from ..fitted.fourier import FOURIER_TABLE_FILE, _checked_axes, save_fourier_tables
+from ..fitted.fourier import (
+    FOURIER_FREQUENCY_BAND,
+    FOURIER_FREQUENCY_SPACING,
+    FOURIER_TABLE_FILE,
+    _checked_axes,
+    _packed_centroid_table,
+    save_fourier_tables,
+)
 from ..ho_psf_driven.noise import _noise_frames
 from .analytical import AnalyticalInputs
 
-_FFT_SIDE = 1024
-_SPACING = 0.05
-_BAND = 4.5
 _provider = None
 
 
@@ -30,11 +33,7 @@ def _packed_table(errors):
     if values[0] <= 0:
         raise ValueError("A Fourier table requires full-rank centroid errors.")
     normalized = errors @ ((vectors / np.sqrt(values)) @ vectors.T)
-    table = CentroidErrorFourierTable.from_samples(
-        normalized * u.mas, fft_side=_FFT_SIDE,
-        frequency_band=_BAND / u.mas, frequency_spacing=_SPACING / u.mas,
-    )
-    return table.coefficients[len(table.coefficients) // 2:].astype(np.complex64)
+    return _packed_centroid_table(normalized)
 
 
 def _sample_worker_job(job):
@@ -81,11 +80,11 @@ def sample_analytical_fourier(
     if workers == 1:
         provider = AnalyticalInputs(configuration, dtype=np.float64)
         batches = (_sample_plane_magnitude(provider, job) for job in jobs)
-        save_fourier_tables(path, axes, _SPACING, _BAND, (table for batch in batches for table in batch))
+        save_fourier_tables(path, axes, FOURIER_FREQUENCY_SPACING, FOURIER_FREQUENCY_BAND, (table for batch in batches for table in batch))
     else:
         with ProcessPoolExecutor(
             max_workers=workers, initializer=_initialize, initargs=(configuration,),
         ) as pool:
             batches = pool.map(_sample_worker_job, jobs)
-            save_fourier_tables(path, axes, _SPACING, _BAND, (table for batch in batches for table in batch))
+            save_fourier_tables(path, axes, FOURIER_FREQUENCY_SPACING, FOURIER_FREQUENCY_BAND, (table for batch in batches for table in batch))
     return path

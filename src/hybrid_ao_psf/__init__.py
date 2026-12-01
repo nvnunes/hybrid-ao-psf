@@ -74,6 +74,7 @@ from .e2e_calibrated.calibration.covariance import (
     save_covariance_calibration,
     save_covariance_measurements,
 )
+from .e2e_calibrated.calibration.fourier import fit_calibrated_fourier
 from .e2e_calibrated.calibration.io import load_calibration_data, save_calibration_data
 from .e2e_calibrated.calibration.reconstructor import (
     ReconstructorCalibrationMeasurements,
@@ -290,6 +291,7 @@ __all__ = [  # noqa: RUF022
     "save_sensing_measurements",
     "load_sensing_measurements",
     "build_sensing_response",
+    "fit_calibrated_fourier",
     "SensingResponseResult",
     "SensingResponseModel",
     "SensingPrediction",

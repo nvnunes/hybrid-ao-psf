@@ -376,6 +376,15 @@ Lyapunov covariance; the fitted mixture changes shape while preserving it.
 noise-command covariance. `NoiseBlurModel.otf()` requires an angular-squared
 covariance and angular pixel scale as quantities.
 
+## Fourier Centroid Error Tables
+
+Use `fit_calibrated_fourier()` with the reader returned by
+`load_telemetry_calibration()` and one Cartesian field axis in arcseconds.
+The builder uses the retained paired sensing draws, the configured spot
+offsets and the shared Precomputed Fourier grid. It writes `fourier.h5`
+alongside the sensing manifest. The field axis may be coarser than the
+captured grid. [Precomputed prediction](e2e-model.md)
+
 ## Product Persistence
 
 The Calibrated workflow writes the [shared fitted product format](e2e-model.md#fitted-products).

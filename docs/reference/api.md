@@ -10,7 +10,8 @@
   [live E2E measurements](#hybrid_ao_psf.E2ECalibration).
 - [Sample Analytical LO inputs](#hybrid_ao_psf.sample_analytical_inputs) and
   [fit their retained arrays](#hybrid_ao_psf.fit_analytical_inputs).
-- Build [fitted Analytical Fourier tables](#hybrid_ao_psf.sample_analytical_fourier).
+- Build Fourier tables from [Analytical detector draws](#hybrid_ao_psf.sample_analytical_fourier)
+  or [Calibrated sensing telemetry](#hybrid_ao_psf.fit_calibrated_fourier).
 - Evaluate [closed-loop low-order motion](#hybrid_ao_psf.ClosedLoopModel)
   or [simulate the final science PSFs](#hybrid_ao_psf.simulate).
 - Run [one configured simulation](#hybrid_ao_psf.run_configuration) and

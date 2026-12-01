@@ -14,6 +14,7 @@ from hybrid_ao_psf import (
     SensingCalibrationSettings,
     TelemetryCalibration,
     ZenithTelemetry,
+    fit_calibrated_fourier,
     load_reconstructor_measurements,
     load_sensing_measurements,
     load_telemetry_calibration,
@@ -110,6 +111,37 @@ def test_sensing_infers_draws_and_orders_shifts_from_the_file(tmp_path, wide):
     if wide:
         ordered += [[20, 0], [-20, 0], [0, 20], [0, -20]]
     np.testing.assert_array_equal(measurement.samples.shifted.value[:, 0], ordered)
+
+
+def test_calibrated_fourier_blends_normalized_tables_on_the_output_grid(tmp_path):
+    rng = np.random.default_rng(22)
+    shifts = np.concatenate([
+        [[r, 0], [-r, 0], [0, r], [0, -r]] for r in (10, 20, 30, 40, 50, 70)
+    ])
+    path = tmp_path / "detector-draws.h5"
+    with h5py.File(path, "w") as telemetry:
+        telemetry["positions"] = [[-12, -12], [-12, 12], [12, -12], [12, 12]]
+        telemetry["magnitudes"] = [14.0]
+        telemetry["ee"] = [0.5] * 4
+        telemetry["fwhm"] = [100.0] * 4
+        telemetry["shifts"] = shifts
+        telemetry["tilt_unshifted"] = rng.normal(size=(4, 1, 16, 2))
+        telemetry["tilt_shifted"] = shifts[None, None, :, None, :] + rng.normal(size=(4, 1, 24, 32, 2))
+    plane = ZenithTelemetry(
+        zenith_angle=20 * u.deg,
+        covariance_path=tmp_path / "covariance.h5",
+        coma_path=tmp_path / "coma.h5",
+        sensing_path=path,
+    )
+    calibration = _calibration(tmp_path, [plane])
+    native = fit_calibrated_fourier(calibration, tmp_path / "native", field=[-12, 12])
+    coarse = fit_calibrated_fourier(calibration, tmp_path / "coarse", field=[0])
+    with h5py.File(native, "r") as reference, h5py.File(coarse, "r") as fitted:
+        expected = reference["coefficients"][:, 0, :, :, 0].astype(np.complex128).mean(axis=(1, 2))
+        actual = fitted["coefficients"][:, 0, 0, 0, 0]
+        assert actual.shape == (2, 94, 187)
+        assert not np.array_equal(expected[0], expected[1])
+        np.testing.assert_array_equal(actual, expected.astype(np.complex64))
 
 
 def test_ini_loader_discovers_matching_zenith_files_and_optional_pupil(tmp_path):
