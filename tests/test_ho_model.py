@@ -142,6 +142,7 @@ def physical_model(tmp_path, monkeypatch):
         source=tmp_path / "test.ini",
         base_config="",
         lo_model=LowOrderModel.ANALYTICAL,
+        noise_model="gaussian",
         ngs_magnitude_zeropoint=1e10 * u.photon / (u.m**2 * u.s),
     )
     return config, provider
@@ -632,9 +633,12 @@ def test_ini_runs_with_standard_physical_sections_and_no_calibration_files(
         from hybrid_ao_psf.ho_psf_driven import noise
 
         monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 4096)
-        ini.write_text(ini.read_text() + "NoiseModel = numerical\n")
+    else:
+        ini.write_text(ini.read_text() + "NoiseModel = gaussian\n")
     parsed = load_configuration("analytical", ini)
     assert parsed.noise_model == noise_mode
+    assert load_model_configuration("analytical", ini).noise_model == noise_mode
+    assert replace(parsed, noise_model=None).noise_model == "numerical"
     assert parsed.reconstructor_noise_variance_multiplier == 1
     ini_text = ini.read_text()
     for invalid in ("0", "-1", "nan", "inf"):
@@ -679,6 +683,23 @@ def test_ini_runs_with_standard_physical_sections_and_no_calibration_files(
     np.testing.assert_array_equal(counted.jitter.value, result.jitter.value)
     with h5py.File(counted_path) as saved:
         np.testing.assert_allclose(saved["options/ngs_magnitude"][()], [12, 13])
+
+
+def test_fourier_noise_from_ini_predicts_in_memory(physical_ini, monkeypatch):
+    from ao_core.models.lo import FourierCentroidErrorDistribution
+
+    from hybrid_ao_psf import load_configuration, simulate_configuration
+    from hybrid_ao_psf.ho_psf_driven import noise
+
+    monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 4096)
+    physical_ini.write_text(physical_ini.read_text() + "NoiseModel = fourier\n")
+    configuration = load_configuration("analytical", physical_ini)
+    assert configuration.noise_model == "fourier"
+    result = simulate_configuration(configuration, diagnostics="debug")
+    distribution = result.diagnostics.ho_psf_driven.displacement_distribution
+    assert isinstance(distribution, FourierCentroidErrorDistribution)
+    assert len(distribution.tables) == len(configuration.request.ngs_positions)
+    assert np.isfinite(result.psfs).all()
 
 
 def test_standalone_uses_psf_libraries_for_both_image_sources(physical_ini, tmp_path):
@@ -1110,7 +1131,7 @@ def test_analytical_configuration_precision(
 @pytest.mark.parametrize(
     "field,value,match",
     [
-        ("NoiseModel", "invalid", "gaussian or numerical"),
+        ("NoiseModel", "invalid", "gaussian, numerical or fourier"),
         ("Unexpected", "1", "Unsupported"),
     ],
 )

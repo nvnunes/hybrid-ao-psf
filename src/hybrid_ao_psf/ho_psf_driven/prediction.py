@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, fields, replace
 
 import numpy as np
+from ao_core.models.lo import FourierCentroidErrorDistribution
 from astropy import units as u
 
 from .._lo_model import _ControlSolution, _LowOrderCovariances
@@ -226,5 +227,7 @@ class HoPsfDrivenPrediction:
     requires neither science pixel scale nor image dimensions.
     """
 
-    displacement_distribution: LowOrderDistribution | NumericalLowOrderDistribution
+    displacement_distribution: (
+        LowOrderDistribution | NumericalLowOrderDistribution | FourierCentroidErrorDistribution
+    )
     diagnostics: HoPsfDrivenDiagnostics | None = None

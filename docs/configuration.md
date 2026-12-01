@@ -231,7 +231,7 @@ MagnitudeZeropoint = 1e10
 [hybrid]
 ScienceHOPSFPath = science.pkl
 NGSHOPSFPath = ngs.pkl
-NoiseModel = gaussian
+NoiseModel = numerical
 ```
 
 Use `load_model_configuration("analytical", path, dtype=...)` to resolve model settings independently of an observation.
@@ -249,7 +249,9 @@ metre per second. AO Core applies telescope area scaling and the configured
 LO frame rate when converting magnitudes. Explicit `NumberPhotons` values
 enter the detector calculation directly. Paths resolve relative to the INI.
 Shared source sections provide observation coordinates and wavelengths.
-Gaussian noise is the default.
+Sampled Numerical Noise is the default. Set `NoiseModel = gaussian` to use
+Single Gaussian blur. Set `NoiseModel = fourier` to build and apply a
+fresh Fourier table per guide star in memory during prediction.
 
 `OneNGSDisplacements` defaults to `[0, 10, 30, 50, 70]` and
 `MultiNGSDisplacements` to `[20, 40]`, in mas. Each nonzero magnitude generates

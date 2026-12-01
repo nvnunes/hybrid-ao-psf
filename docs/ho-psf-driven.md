@@ -117,12 +117,13 @@ semidefinite, with interleaved x/y axes for each NGS. Instability and invalid re
 
 The returned `HoPsfDrivenPrediction.displacement_distribution` contains the
 applied angular distribution. Gaussian mode has one covariance per science
-position. The noiseless covariance can be singular in both blur modes.
+position. The noiseless covariance can be singular in all blur modes.
 `simulate()` renders the distribution on the supplied science grid.
 
 ## Numerical Noise
 
-Set `NoiseModel = numerical` to use `NumericalLowOrderDistribution`. Its
+Direct Analytical uses `NoiseModel = numerical` by default and returns a
+`NumericalLowOrderDistribution`. Its
 `noiseless_covariance` contains one float64 matrix per science point;
 `noise_displacements` retains float64 angular noise samples common to the
 asterism; `noise_covariance` is the analytical Lyapunov covariance. Its

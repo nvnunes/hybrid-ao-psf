@@ -14,6 +14,8 @@ from ao_core.models.atmosphere import project_atmosphere
 from ao_core.models.control import FixedGainIntegrator, TipTiltControl
 from ao_core.models.lo import (
     AtmosphericTiltCovarianceModel,
+    CentroidErrorFourierTable,
+    FourierCentroidErrorBlurModel,
     GaussianBlurModel,
     LoBlurModel,
     NgsSensingModel,
@@ -251,8 +253,8 @@ def _validate_configuration(configuration):
         raise ValueError("HO PSF-Driven requires NGSHOPSFPath")
     if configuration.ngs_magnitude_zeropoint is None:
         raise ValueError("HO PSF-Driven requires a magnitude zeropoint")
-    if configuration.noise_model not in ("gaussian", "numerical"):
-        raise ValueError("noise_model must be gaussian or numerical")
+    if configuration.noise_model not in ("gaussian", "numerical", "fourier"):
+        raise ValueError("noise_model must be gaussian, numerical or fourier")
     if (
         not np.isfinite(configuration.lo_actuation_gain)
         or configuration.lo_actuation_gain <= 0
@@ -650,15 +652,17 @@ class AnalyticalInputs:
     def _blur_model(self, sensors: tuple[NgsSensingModel.Measurement, ...]) -> LoBlurModel:
         if self.configuration.noise_model == "gaussian":
             return GaussianBlurModel(dtype=self.dtype)
-        return NumericalBlurModel(
-            dtype=self.dtype,
-            sample_noise=partial(
-                _sample_centroid_noise,
-                sensors,
-                self._sensing,
-            ),
-            frames=_noise_frames(len(sensors)),
-        )
+        sample_noise = partial(_sample_centroid_noise, sensors, self._sensing)
+        frames = _noise_frames(len(sensors))
+        if self.configuration.noise_model == "fourier":
+            tables = tuple(
+                CentroidErrorFourierTable.from_samples(
+                    history * u.mas, fft_side=2048, frequency_band=0.025 / u.mas
+                )
+                for history in sample_noise(frames)
+            )
+            return FourierCentroidErrorBlurModel(tables=tables, dtype=self.dtype)
+        return NumericalBlurModel(dtype=self.dtype, sample_noise=sample_noise, frames=frames)
 
     @staticmethod
     def _save_solution(path, sensors, control, residual):

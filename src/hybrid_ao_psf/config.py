@@ -81,8 +81,8 @@ class HybridConfiguration(Configuration):
         ngs_magnitude_zeropoint: MASTSEL/HO PSF-Driven zero-magnitude flux
             before WFS area scaling, in photon per square metre per second.
         ngs_psf_file: NGS PSF library or interpolator path for HO PSF-Driven.
-        noise_model: Analytical blur is gaussian by default and also accepts
-            numerical. Precomputed blur accepts gaussian or dual-gaussian and
+        noise_model: Analytical blur is numerical by default and also accepts
+            gaussian or fourier. Precomputed blur accepts gaussian or dual-gaussian and
             defaults to dual-gaussian when the sensing product has a mixture.
         one_ngs_displacements: Signed-axis displacement magnitudes in mas for
             measuring sensing responses with one NGS; a configured zero appears once.
@@ -115,7 +115,7 @@ class HybridConfiguration(Configuration):
         super().__post_init__()
         object.__setattr__(self, "dtype", validate_psf_dtype(self.dtype))
         if self.lo_model is LowOrderModel.ANALYTICAL and self.noise_model is None:
-            object.__setattr__(self, "noise_model", "gaussian")
+            object.__setattr__(self, "noise_model", "numerical")
         if (
             self.lo_model is LowOrderModel.PRECOMPUTED
             and self.calibrated_inputs is not None
@@ -528,9 +528,9 @@ def _decode_ho_model_configuration(ini_source, physical, *, dtype):
         raise ValueError(
             f"Unsupported HO PSF-Driven [hybrid] keys: {sorted(set(section) - allowed)}"
         )
-    noise_model = section.get("NoiseModel", "gaussian")
-    if noise_model not in ("gaussian", "numerical"):
-        raise ValueError("hybrid.NoiseModel must be gaussian or numerical")
+    noise_model = section.get("NoiseModel")
+    if noise_model not in (None, "gaussian", "numerical", "fourier"):
+        raise ValueError("hybrid.NoiseModel must be gaussian, numerical or fourier")
     actuation = (
         read_ini_scalar(section, "LOActuationGain", label="hybrid.LOActuationGain")
         if "LOActuationGain" in section
