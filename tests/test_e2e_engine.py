@@ -682,14 +682,14 @@ def test_standalone_and_cli_are_native_free_and_analysis_is_self_contained(
     configured, tmp_path
 ):
     config = load_configuration("precomputed", configured)
-    assert config.dtype == np.float32 and config.mastsel_ini is None
+    assert config.dtype == np.float64 and config.mastsel_ini is None
     np.testing.assert_allclose(
         config.request.science_positions.to_value(u.arcsec), [[0, 0], [0, 1]], atol=1e-14
     )
     np.testing.assert_allclose(
         config.request.ngs_positions.to_value(u.arcsec), [[-1, -1], [1, 1]], atol=1e-14
     )
-    assert load_configuration("precomputed", configured, dtype=np.float64).dtype == np.float64
+    assert load_configuration("precomputed", configured, dtype=np.float32).dtype == np.float32
     memory_result = simulate_configuration(config, diagnostics="validation")
     result_path = tmp_path / "standalone.h5"
     assert not result_path.exists()
@@ -717,7 +717,7 @@ def test_standalone_and_cli_are_native_free_and_analysis_is_self_contained(
         } == expected_files
         assert output["options/zenith_angle"][()] == 20.0
         np.testing.assert_allclose(output["options/ngs_r"], [np.sqrt(2), np.sqrt(2)])
-        np.testing.assert_array_equal(output["options/ngs_theta"], [225.0, 45.0])
+        np.testing.assert_allclose(output["options/ngs_theta"], [225.0, 45.0], rtol=0, atol=1e-12)
         np.testing.assert_array_equal(output["options/ngs_magnitude"], [9.0, 9.0])
         assert "ngs_flux" not in output["options"]
     code = """

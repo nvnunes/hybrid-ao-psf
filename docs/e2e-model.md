@@ -32,8 +32,8 @@ The loader binds the science PSFs and opens the four fitted manifests
 and the NGS HO metric interpolator. Missing products and conflicting
 controller or photometry settings raise.
 
-The model uses float32 by default. Supply `dtype` when loading it to
-select another precision. `model.prepare(dtype=...)` converts immutable runtime state
+The model uses `float64` by default. Supply `dtype=np.float32` when loading
+it to select single precision. `model.prepare(dtype=...)` converts immutable runtime state
 without changing saved products or recovering information lost during earlier
 rounding. Gaussian prediction uses the loaded products in memory. Fourier
 prediction also reads the neighboring table chunks from `fourier.h5` for

@@ -9,10 +9,12 @@ for `HybridRequest.science_positions` and `HybridRequest.ngs_positions`.
 ## Prediction Precision
 
 Use CLI `--precision` or Python `dtype` when loading the prediction model.
-The default is float32. Standalone `run_configuration(..., dtype=...)` passes the
-selection to the model. Loaded providers use the model dtype and preserve their
-saved producer precision. Use [calibration settings](calibration.md#numerical-precision)
-to choose the precision of a calibration run.
+CPU prediction defaults to `float64` for all models. Set `--precision float32`
+or `dtype=np.float32` to use single precision. Standalone
+`run_configuration(..., dtype=...)` passes the selection to the model. Loaded
+providers use the model dtype and preserve their saved producer precision.
+Use [calibration settings](calibration.md#numerical-precision) to choose the
+precision of a calibration run.
 
 ## Diagnostics
 

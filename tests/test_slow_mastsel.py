@@ -85,7 +85,7 @@ def test_real_mastsel_engine_matches_retained_hybrid_golden(tmp_path: Path) -> N
     configuration_path.write_text(_reference_ini(), encoding="utf-8")
     result_path = tmp_path / "results" / "hybrid.h5"
     result = run_configuration(
-        "mastsel", configuration_path, output=result_path, dtype=np.float64, diagnostics="debug"
+        "mastsel", configuration_path, output=result_path, diagnostics="debug"
     )
     persisted = load_result(result_path)
     cli_output = tmp_path / "results" / "cli.h5"

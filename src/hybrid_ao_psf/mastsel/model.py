@@ -52,7 +52,7 @@ class MastselModel(_PhysicalRecord, BaseModel):
             observation's atmosphere, field coordinates, wavelength and zenith angle
             to a separate copy of this configuration.
         ngs_metrics: Provider of NGS high-order EE, FWHM and Strehl.
-        dtype: Prediction output precision, float32 by default or float64.
+        dtype: Prediction output precision. Defaults to float64.
         ngs_magnitude_zeropoint: Pre-aperture photon flux per area and second at
             magnitude zero, used when a magnitude request omits its zeropoint.
         non_psd_policy: Handling of materially non-PSD MASTSEL covariance.
@@ -129,7 +129,7 @@ class MastselModel(_PhysicalRecord, BaseModel):
             mastsel_ini: Complete MASTSEL INI text.
             science_psfs: Optional science HO image source for simulation.
             ngs_metric_file: Trusted file containing the NGS EE, FWHM and Strehl.
-            dtype: Prediction and metric evaluation precision. Defaults to float32.
+            dtype: Prediction and metric evaluation precision. Defaults to float64.
             ngs_magnitude_zeropoint: Photon flux per area and second at magnitude zero.
             non_psd_policy: Handling of materially non-PSD covariance.
             ctot_correction: Optional correction to the native covariance.
@@ -138,7 +138,7 @@ class MastselModel(_PhysicalRecord, BaseModel):
             A model ready to evaluate NGS metrics for successive observations.
         """
         path = Path(ngs_metric_file).expanduser().resolve()
-        dtype = validate_psf_dtype(np.float32 if dtype is None else dtype)
+        dtype = validate_psf_dtype(np.float64 if dtype is None else dtype)
         metrics = load_psf_metric_interpolator(path, dtype=dtype)
         return cls(
             mastsel_ini=mastsel_ini,

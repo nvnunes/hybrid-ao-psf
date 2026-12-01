@@ -294,6 +294,7 @@ def test_precision_conversion_reuses_loaded_inputs_without_reopening(physical_mo
     assert prepared.inputs._ngs_psfs is model.inputs._ngs_psfs
     assert prepared.inputs._at_zenith(20 * u.deg) is model.inputs._at_zenith(20 * u.deg)
     assert model.dtype == np.dtype("float64")
+    assert ClosedLoopModel(inputs=prepared.inputs).dtype == np.dtype("float64")
 
 
 def test_zenith_states_share_fixed_coma_fourier_response(physical_model):
@@ -659,7 +660,7 @@ def test_ini_runs_with_standard_physical_sections_and_no_calibration_files(
     )
     with h5py.File(result_path) as saved:
         assert saved["simulation/name"].asstr()[()] == "analytical"
-        assert saved["simulation/precision"].asstr()[()] == "float32"
+        assert saved["simulation/precision"].asstr()[()] == "float64"
 
     photons = result.diagnostics.analytical.diagnostics.ngs.photons_per_frame
     ini.write_text(
@@ -1104,8 +1105,8 @@ def test_model_only_loader_matches_standalone_without_observation_inputs(
 @pytest.mark.parametrize(
     "configured,override,expected",
     [
-        (None, None, np.float32),
-        ("float64", None, np.float32),
+        (None, None, np.float64),
+        ("float32", None, np.float64),
         ("float64", np.float32, np.float32),
         ("float32", np.float64, np.float64),
     ],

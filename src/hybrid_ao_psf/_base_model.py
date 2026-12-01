@@ -35,13 +35,13 @@ class BaseModel:
     Attributes:
         science_psfs: Image provider shared across observations. Low-order
             prediction alone requires no science PSFs.
-        dtype: Prediction output precision, float32 by default or float64.
+        dtype: Prediction output precision. Defaults to float64.
     """
 
     kind: ClassVar[LowOrderModel]
     accepts_observation_atmosphere: ClassVar[bool] = False
     science_psfs: PsfProvider | None = field(default=None, repr=False, compare=False)
-    dtype: DTypeLike = np.float32
+    dtype: DTypeLike = np.float64
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "dtype", validate_psf_dtype(self.dtype))

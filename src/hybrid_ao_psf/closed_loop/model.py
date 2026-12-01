@@ -65,6 +65,7 @@ class ClosedLoopModel(BaseModel):
 
     Attributes:
         inputs: Analytical calculations or fitted inputs for the loop solve.
+        dtype: Prediction output precision. Defaults to float64.
     """
 
     inputs: AnalyticalInputs | PrecomputedInputs

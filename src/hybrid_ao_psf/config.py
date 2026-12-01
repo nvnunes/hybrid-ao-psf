@@ -75,8 +75,8 @@ class HybridConfiguration(Configuration):
         ngs_metric_file: NGS metric library for MASTSEL or E2E-Calibrated.
             Analytical uses NGS images instead.
         source: Source INI path for resolving relative file references, when available.
-        dtype: Float32 or float64 model output precision, supplied by the caller.
-            Physical HO calculations stay float64.
+        dtype: Prediction precision. Defaults to float64. Analytical physical
+            calculations stay float64.
         base_config: Source INI text.
         ngs_magnitude_zeropoint: MASTSEL/Analytical zero-magnitude flux
             before WFS area scaling, in photon per square metre per second.
@@ -102,7 +102,7 @@ class HybridConfiguration(Configuration):
     mastsel_ini: str | None = None
     non_psd_policy: NonPsdPolicy = NonPsdPolicy.ERROR
     ngs_psf_file: Path | None = None
-    dtype: DTypeLike = np.float32
+    dtype: DTypeLike = np.float64
     noise_model: str | None = None
     one_ngs_displacements: tuple[float, ...] = ONE_NGS_DISPLACEMENTS
     multi_ngs_displacements: tuple[float, ...] = MULTI_NGS_DISPLACEMENTS
@@ -270,7 +270,7 @@ def load_model_configuration(
         lo_model: Low-order model selected by the caller.
         ini: INI path or parsed AO Core IniSource. For an embedded INI, its
             original directory resolves relative paths without reopening the file.
-        dtype: Prediction precision chosen by the caller. Defaults to float32.
+        dtype: Prediction precision override. Defaults to float64.
 
     Returns:
         Model settings and library paths, with request unset.
@@ -281,7 +281,7 @@ def load_model_configuration(
     """
     source = _configuration_ini(ini)
     kind = LowOrderModel(lo_model)
-    dtype = np.float32 if dtype is None else dtype
+    dtype = np.float64 if dtype is None else dtype
     if source.text is None:
         stream = StringIO()
         source.parser.write(stream)
@@ -576,7 +576,7 @@ def _decode_ho_model_configuration(ini_source, physical, *, dtype):
         source=path,
         base_config=ini_source.text,
         lo_model=LowOrderModel.ANALYTICAL,
-        dtype=np.float32 if dtype is None else dtype,
+        dtype=dtype,
         noise_model=noise_model,
         lo_actuation_gain=float(actuation),
         reconstructor_noise_variance_multiplier=float(prior_multiplier),

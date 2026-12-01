@@ -101,7 +101,7 @@ def run_configuration(
         path: Hybrid INI containing the model settings and observation.
         output: HDF5 destination. Relative paths resolve against the working directory.
         overwrite: Whether an existing result file may be replaced.
-        dtype: Optional float32 or float64 prediction precision. Defaults to float32.
+        dtype: Prediction precision override. Defaults to float64.
         diagnostics: Optional data to retain and save. Use "none", "validation" or "debug".
 
     Returns:

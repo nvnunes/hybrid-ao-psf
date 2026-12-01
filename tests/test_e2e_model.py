@@ -631,7 +631,7 @@ def test_configured_native_free_loading_and_conflicts(synthetic, tmp_path, monke
         return original_import(name, globals, locals, fromlist, level)
 
     monkeypatch.setattr(builtins, "__import__", guarded)
-    assert _load_lo_only(ini).dtype == np.float32
+    assert _load_lo_only(ini).dtype == np.float64
     loaded = _load_lo_only(ini, dtype=np.float64)
     assert not hasattr(loaded, "model_files")
     args = {

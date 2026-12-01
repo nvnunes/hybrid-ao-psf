@@ -501,10 +501,10 @@ Label = 50% transmission
     assert result.diagnostics.mastsel.frame_rate.isscalar
     assert result.diagnostics.mastsel.frame_rate == 500.0 * u.Hz
     assert calls["kwargs"] == {"aNGS_FWHM_DL_mas": None, "doAll": True}
-    assert result.psfs.dtype == np.float32
+    assert result.psfs.dtype == np.float64
     assert result.psfs.shape == (2, 9, 9)
     assert np.all(np.sum(result.psfs, axis=(-2, -1)) < 1.0)
-    expected_psfs = science.prediction.psfs.copy()
+    expected_psfs = science.prediction.psfs.astype(np.float64)
     engine.apply_ctot_blur(
         expected_psfs,
         np.stack([400.0 * np.eye(2), 800.0 * np.eye(2)]) * u.nm**2,
@@ -655,6 +655,7 @@ def test_directional_field_pairs_and_covariance_axes_reach_mastsel(
         ctot * u.nm**2,
         pixel_scale=8.0 * u.mas,
         angle_to_wavefront_scale=2.0 * u.nm / u.mas,
+        dtype=np.float64,
     )
     np.testing.assert_array_equal(result.psfs, expected)
 
