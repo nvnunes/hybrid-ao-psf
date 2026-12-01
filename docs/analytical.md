@@ -2,9 +2,9 @@
 
 The analytical provider resolves the physical AO configuration and NGS HO
 PSFs. AO Core calculates the tilt and residual-coma covariances and the WFS
-responses. The common HO calculation uses ideal LGS modal sensing through
-radial order 9 and a field-optimized minimum-variance correction. Residual
-coma retains orders 3, 5 and 7.
+responses. The residual-coma calculation uses the finite-aperture LGS
+sensing, physical common mirror and projected loop response from AO Core's
+high-order model. It projects the correction onto coma orders 3, 5 and 7.
 
 ## Construction And Reuse
 
@@ -34,7 +34,7 @@ result = simulate(configuration.request, lo_model=model)
 ```
 
 The provider prepares pupil projections, coma orders 3/5/7, diffraction-based
-centroid calibration, and fixed tilt, coma and LGS Fourier inputs once.
+centroid calibration, and fixed tilt and coma Fourier inputs once.
 For batches, pass either `ngs_magnitude` or `ngs_photons_per_frame` for each
 observation to `prepare_requests()`. The model retains the common HO correction
 and centroid quadrature for repeated zenith angles and incident photon counts.
@@ -79,8 +79,9 @@ default when the bank is present. Set `NoiseModel = gaussian` under
 ## Physical Inputs
 
 The shared AO sections supply telescope diameter, a sampled pupil, nominal
-zenith atmosphere, LGS directions and beacon height, sensor-grid offsets,
-fitting directions and weights, separate HO/LO controller settings, NGS
+zenith atmosphere, LGS directions, wavelength and beacon height, HO
+lenslet geometry, a common ground-conjugate Gaussian DM, fitting directions
+and weights, separate HO/LO controller settings, NGS
 sensing wavelength and detector properties. The nominal profile must not
 already include the observing-angle projection. Layer winds are transverse
 speeds and directions in the same physical coordinate frame as the field.

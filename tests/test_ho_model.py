@@ -9,6 +9,7 @@ import pytest
 from ao_core.models.config import (
     AtmosphereConfig,
     Configuration,
+    DeformableMirrorConfig,
     DetectorConfig,
     FittingConfig,
     LensletConfig,
@@ -102,9 +103,17 @@ def physical_model(tmp_path, monkeypatch):
         ),
         pupil=Pupil(amplitude=pupil, pitch=(8 / 24) * u.m),
         high_order_sources=SourceConfig(
-            directions=[[0, 0], [20, -10]] * u.arcsec, height=90000 * u.m
+            directions=[[0, 0], [20, -10]] * u.arcsec,
+            height=90000 * u.m, wavelengths=[589] * u.nm,
         ),
-        high_order_lenslets=LensletConfig(grid_offsets=[[0.1, 0.2], [-0.2, 0.3]] * u.m),
+        high_order_lenslets=LensletConfig(
+            pitches=[1] * u.m, counts=(8, 8),
+            grid_offsets=[[0.1, 0.2], [-0.2, 0.3]] * u.m,
+        ),
+        mirrors=(DeformableMirrorConfig(
+            pitch=1 * u.m, actuator_count=9,
+            influence_model="gaussian", influence_coupling=0.25 * u.one,
+        ),),
         low_order_sources=SourceConfig(wavelengths=[710] * u.nm),
         fitting=FittingConfig(
             directions=[[0, 0], [5, 10]] * u.arcsec, weights=[0.4, 0.6] * u.one
@@ -237,21 +246,21 @@ def test_prediction_is_physical_and_self_contained(
 def test_physical_calculation_and_cached_state_retain_reference_precision(
     physical_model, monkeypatch
 ):
-    from ao_core.models.lo import _covariance as covariance
+    from ao_core.models.ho import _components
 
     config, _ = physical_model
-    solve = covariance.factor_modal_covariance
+    solve = _components.solve_commands
     observed = []
 
-    def capture(matrix):
-        observed.append(matrix.dtype)
-        return solve(matrix)
+    def capture(factor, target_slope_covariance):
+        observed.append((factor[0].dtype, target_slope_covariance.dtype))
+        return solve(factor, target_slope_covariance)
 
-    monkeypatch.setattr(covariance, "factor_modal_covariance", capture)
+    monkeypatch.setattr(_components, "solve_commands", capture)
     model = analytical_model(config, dtype="float32")
     _prepare_requests(model, config.request, config.request)
     state = model.inputs._zenith_states.get(20.0)
-    assert observed == [np.dtype("float64")]
+    assert observed == [(np.dtype("float64"), np.dtype("float64"))]
     assert state.coma.tilt.dtype == np.complex128
     assert all(layer.weight.dtype == np.float64 for layer in state.coma.layers)
     assert state.coma.coma.dtype == np.complex128
@@ -557,11 +566,12 @@ Cn2Weights = [.7, .3]
 WindSpeed = [8, 15]
 WindDirection = [0, 45]
 [sources_HO]
+Wavelength = [589e-9]
 Zenith = [0, 22.360679775]
 Azimuth = [0, 333.434948823]
 Height = 90000
 [sensor_HO]
-NumberLenslets = [16, 16]
+NumberLenslets = [8, 8]
 GridOffsets = [[.1,.2],[-.2,.3]]
 [sources_LO]
 Zenith = [10, 10]
@@ -580,6 +590,10 @@ SigmaRON = .5
 ThresholdWCoG = 0
 NumberLenslets = [1]
 [DM]
+DmPitchs = [1.0]
+NumberActuators = [9]
+InfModel = 'gaussian'
+InfCoupling = [0.25]
 OptimizationZenith = [0, 11.180339887]
 OptimizationAzimuth = [0, 63.434948823]
 OptimizationWeight = [.4,.6]
@@ -760,33 +774,34 @@ def test_standalone_uses_psf_libraries_for_both_image_sources(physical_ini, tmp_
 def test_asymmetric_lgs_directions_and_offsets_reach_physical_geometry_unchanged(
     physical_model, monkeypatch
 ):
-    from ao_core.models.lo import _covariance as covariance
+    from ao_core.models.ho import PreparedWfs
 
     config, _ = physical_model
-    original = covariance.lgs_footprint_phase
+    original = PreparedWfs.layer_response
     calls = []
 
-    def capture(kx, ky, height, directions, *, cone, offsets):
-        calls.append((height, directions.copy(), cone, offsets.copy()))
-        return original(kx, ky, height, directions, cone=cone, offsets=offsets)
+    def capture(self, *, layer_height, fx, fy):
+        result = original(self, layer_height=layer_height, fx=fx, fy=fy)
+        calls.append((layer_height, self.layout, result.cone_scale))
+        return result
 
-    monkeypatch.setattr(covariance, "lgs_footprint_phase", capture)
+    monkeypatch.setattr(PreparedWfs, "layer_response", capture)
     model = analytical_model(config)
     state = model.inputs._at_zenith(20 * u.deg)
     airmass = 1 / np.cos((20 * u.deg).to_value(u.rad))
-    for (height, directions, cone, offsets), expected_height in zip(
-        calls, state.tilt.atmosphere.layer_heights.value, strict=True
+    heights = state.tilt.atmosphere.layer_heights
+    assert len(calls) == 2 * len(heights)
+    for (height, layout, cone), expected_height in zip(
+        calls, (*heights, *heights), strict=True
     ):
         np.testing.assert_array_equal(
-            directions, config.high_order_sources.directions.to_value(u.rad)
+            layout.guide_directions, config.high_order_sources.directions
         )
         np.testing.assert_array_equal(
-            offsets, config.high_order_lenslets.grid_offsets.to_value(u.m)
+            layout.grid_offsets, config.high_order_lenslets.grid_offsets
         )
         assert height == expected_height
-        assert cone == 1 - height / (
-            config.high_order_sources.height.to_value(u.m) * airmass
-        )
+        assert cone == 1 - height / (config.high_order_sources.height * airmass)
 
 
 def test_output_precision_does_not_round_physical_ho_observations(physical_model):

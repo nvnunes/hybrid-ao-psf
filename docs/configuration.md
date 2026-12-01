@@ -216,8 +216,10 @@ To substitute your own captured files, follow
 ## Analytical Configuration
 
 Select `analytical` on the command line and provide standard AO Core physical sections
-for the telescope/pupil, atmosphere, HO/LO sources, detector, RTC and fitting
-field. Supply either one `Magnitude` per NGS in `[sources_LO]` or one
+for the telescope/pupil, atmosphere, HO/LO sources, lenslet geometry, LO
+detector, common DM, RTC and fitting field. The common HO correction uses
+`TomographicRegularizationFloor` and `ReconstructionRegularization` from
+`[sensor_HO]` when supplied. Supply either one `Magnitude` per NGS in `[sources_LO]` or one
 `NumberPhotons` per NGS in `[sensor_LO]`. `NumberPhotons` gives the incident
 photons per frame at the LO detector. Include `MagnitudeZeropoint` in
 `[sources_LO]` for magnitude conversion and the saved asterism metadata.

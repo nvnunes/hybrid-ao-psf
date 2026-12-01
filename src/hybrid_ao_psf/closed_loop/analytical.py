@@ -148,16 +148,22 @@ def _zenith_configuration_key(configuration):
     atmosphere = configuration.atmosphere
     lgs = configuration.high_order_sources
     lenslets = configuration.high_order_lenslets
+    mirror = configuration.mirrors[0]
     fitting = configuration.fitting
     loop = configuration.high_order_loop
     return _cache_key(
+        "finite-common-ho-correction",
         *(getattr(atmosphere, field.name) for field in fields(atmosphere)),
         configuration.telescope.diameter,
         configuration.pupil.amplitude,
         configuration.pupil.pitch,
         lgs.directions,
         lgs.height,
-        None if lenslets is None else lenslets.grid_offsets,
+        lgs.wavelengths,
+        *(getattr(lenslets, field.name) for field in fields(lenslets)),
+        *(getattr(mirror, field.name) for field in fields(mirror)),
+        configuration.inversion_floor,
+        configuration.estimator_regularization,
         fitting.directions,
         fitting.weights,
         loop.gain,
@@ -208,12 +214,23 @@ def _validate_configuration(configuration):
     if np.any(atmosphere.wind_speeds.value <= 0):
         raise ValueError("Analytical requires positive layer wind speeds")
     sources = _require(
-        configuration.high_order_sources, "LGS sources", "directions", "height"
+        configuration.high_order_sources, "LGS sources", "directions", "height", "wavelengths"
     )
     if not len(sources.directions) or sources.height.value <= 0:
         raise ValueError(
             "Analytical requires LGS directions and a positive beacon height"
         )
+    _require(configuration.high_order_lenslets, "HO lenslets", "pitches")
+    if not configuration.mirrors:
+        raise ValueError("Analytical requires a common HO mirror")
+    _require(
+        configuration.mirrors[0], "common HO mirror",
+        "pitch", "actuator_count", "influence_coupling",
+    )
+    for name in ("inversion_floor", "estimator_regularization"):
+        value = getattr(configuration, name)
+        if not np.isfinite(value) or value < 0:
+            raise ValueError(f"{name} must be finite and nonnegative")
     _require(configuration.low_order_sources, "NGS sources", "wavelengths")
     wavelengths = configuration.low_order_sources.wavelengths
     if wavelengths.size != 1 or wavelengths.value[0] <= 0:
@@ -414,14 +431,19 @@ class AnalyticalInputs:
         return _cache_key(self._zenith_configuration_key, degrees)
 
     def _build_zenith_state(self, degrees: float) -> _ZenithState:
-        nominal = self.configuration.atmosphere
+        zenith = degrees * u.deg
+        configuration = replace(
+            self.configuration,
+            telescope=replace(self.configuration.telescope, zenith_angle=zenith),
+        )
+        nominal = configuration.atmosphere
         cache_path = None
         arrays = None
         if self._cache_dir is not None:
             cache_path = self._cache_dir / f"zenith-{self._zenith_key(degrees)}.npz"
             arrays = _read_cache(cache_path)
         if arrays is None:
-            atmosphere, airmass = project_atmosphere(nominal, degrees * u.deg)
+            atmosphere, _ = project_atmosphere(nominal, zenith)
             prepared = {}
         else:
             atmosphere = replace(
@@ -429,12 +451,14 @@ class AnalyticalInputs:
                 fried_parameter=arrays["fried_parameter"] * u.m,
                 layer_heights=arrays["layer_heights"] * u.m,
             )
-            airmass = None
             prepared = {"weights": arrays["weights"], "corrections": arrays["corrections"]}
         tilt = AtmosphericTiltCovarianceModel(atmosphere, self._controller, self._tilt_response)
         coma = ResidualComaCovarianceModel(
-            self._pupil, atmosphere, self.configuration, airmass,
-            self._controller, self._coma_fourier, **prepared,
+            self._pupil, atmosphere, configuration,
+            self._controller, self._coma_fourier,
+            inversion_floor=configuration.inversion_floor,
+            estimator_regularization=configuration.estimator_regularization,
+            **prepared,
         )
         if cache_path is not None and arrays is None:
             _write_cache(

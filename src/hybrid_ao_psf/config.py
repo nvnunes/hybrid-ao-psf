@@ -20,6 +20,7 @@ from ao_core.io.ini import (
     resolve_ini_path,
 )
 from ao_core.models.config import Configuration
+from ao_core.models.ho import read_ho_reconstruction_settings
 from ao_core.photometry import WFSPhotometryConfig, photons_per_frame_to_magnitudes
 from astropy import units as u
 from numpy.typing import DTypeLike
@@ -81,6 +82,9 @@ class HybridConfiguration(Configuration):
         ngs_magnitude_zeropoint: MASTSEL/Analytical zero-magnitude flux
             before WFS area scaling, in photon per square metre per second.
         ngs_psf_file: NGS PSF library or interpolator path for Analytical.
+        inversion_floor: Relative numerical floor for the common HO reconstructor.
+        estimator_regularization: Common HO reconstructor's diagonal regularization
+            as a fraction of the mean prior slope variance.
         noise_model: Analytical blur uses Sampled Centroid Error by default and also accepts
             gaussian or fourier. Precomputed blur defaults to Fourier when
             a fitted bank is present and to Single Gaussian otherwise.
@@ -106,6 +110,8 @@ class HybridConfiguration(Configuration):
     noise_model: str | None = None
     one_ngs_displacements: tuple[float, ...] = ONE_NGS_DISPLACEMENTS
     multi_ngs_displacements: tuple[float, ...] = MULTI_NGS_DISPLACEMENTS
+    inversion_floor: float = 1e-12
+    estimator_regularization: float = 0.0
     lo_actuation_gain: float = 1.0
     reconstructor_noise_variance_multiplier: float = 1.0
 
@@ -567,6 +573,7 @@ def _decode_ho_model_configuration(ini_source, physical, *, dtype):
         ) * _ZEROPOINT_UNIT
     if zeropoint is None:
         raise ValueError("Analytical requires [sources_LO] MagnitudeZeropoint.")
+    inversion_floor, regularization = read_ho_reconstruction_settings(ini_source)
     return HybridConfiguration.from_config(
         physical,
         request=None,
@@ -578,6 +585,8 @@ def _decode_ho_model_configuration(ini_source, physical, *, dtype):
         lo_model=LowOrderModel.ANALYTICAL,
         dtype=dtype,
         noise_model=noise_model,
+        inversion_floor=inversion_floor,
+        estimator_regularization=regularization,
         lo_actuation_gain=float(actuation),
         reconstructor_noise_variance_multiplier=float(prior_multiplier),
         one_ngs_displacements=one_ngs_displacements,
