@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import h5py
@@ -80,17 +81,18 @@ def save_fourier_tables(path, axes, spacing, band, tables):
 
 @dataclass(frozen=True, eq=False)
 class FittedFourierTables:
-    """Immutable grid metadata. Read the required HDF5 chunks during prediction."""
+    """Immutable grid metadata with resident or HDF5-backed packed coefficients."""
 
     path: Path
     zenith: np.ndarray
     axes: tuple[np.ndarray, ...]
     spacing: float
     band: float
+    _coefficients: np.ndarray | None = field(default=None, repr=False)
 
     @classmethod
-    def load(cls, path):
-        """Validate the fitted table schema without reading coefficient chunks."""
+    def load(cls, path, *, eager: bool = False):
+        """Validate the fitted table schema and preload coefficients when requested."""
         path = Path(path).resolve()
         with h5py.File(path, "r") as file:
             if file.attrs.get("schema") != _SCHEMA or file.attrs.get("schema_version") != 1:
@@ -106,10 +108,21 @@ class FittedFourierTables:
                 or coefficients.chunks != (1, 1, 1, 1, 1, *packed)
             ):
                 raise ValueError(f"Invalid packed Fourier coefficient dataset: {path}")
+            packed_coefficients = coefficients[...] if eager else None
         axes = (1 / np.cos(np.deg2rad(zenith)), x, y, magnitude)
         for axis in (zenith, *axes):
             axis.setflags(write=False)
-        return cls(path, zenith, axes, spacing, band)
+        if packed_coefficients is not None:
+            packed_coefficients.setflags(write=False)
+        return cls(path, zenith, axes, spacing, band, packed_coefficients)
+
+    @contextmanager
+    def _coefficient_source(self):
+        if self._coefficients is not None:
+            yield self._coefficients
+        else:
+            with h5py.File(self.path, "r") as file:
+                yield file["coefficients"]
 
     def predict(self, positions, magnitudes, zenith_angle, variance):
         """Blend the needed chunks, then restore each star's fitted angular variance."""
@@ -129,8 +142,7 @@ class FittedFourierTables:
         ])
         family = int(len(points) > 1)
         result = []
-        with h5py.File(self.path, "r") as file:
-            dataset = file["coefficients"]
+        with self._coefficient_source() as dataset:
             for point, var in zip(points, variance.to_value(u.mas**2), strict=True):
                 packed = np.zeros(dataset.shape[-2:], dtype=np.complex128)
                 for corner, weight in rectangular_neighbors(point, self.axes):

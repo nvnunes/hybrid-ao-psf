@@ -566,6 +566,19 @@ def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path):
     with pytest.raises(TypeError, match="Saved Fourier results"):
         save_result(tmp_path / "fourier-debug.h5", result)
 
+    with pytest.raises(ValueError, match="loading must be"):
+        load_model(default, loading="invalid")
+    ondemand = load_model(default, loading="ondemand")
+    eager = load_model(default, loading="eager")
+    path.unlink()
+    with pytest.raises(FileNotFoundError, match="fourier.h5"):
+        simulate(default.request, lo_model=ondemand)
+    loaded = simulate(default.request, lo_model=eager, diagnostics="debug")
+    np.testing.assert_array_equal(loaded.psfs, result.psfs)
+    loaded_distribution = loaded.diagnostics.e2e_calibrated.displacement_distribution
+    for actual, expected in zip(loaded_distribution.tables, distribution.tables, strict=True):
+        np.testing.assert_array_equal(actual.coefficients, expected.coefficients)
+
 
 def test_precomputed_defaults_to_single_gaussian_without_fourier(configured):
     config = load_configuration("precomputed", configured)

@@ -73,8 +73,10 @@ class PrecomputedInputs:
     _input_files: Mapping[str, str] = field(default_factory=dict, repr=False)
 
     @classmethod
-    def from_configuration(cls, configuration: HybridConfiguration, *, dtype: DTypeLike) -> PrecomputedInputs:
-        """Open the four fitted products and their NGS metrics at the requested precision."""
+    def from_configuration(
+        cls, configuration: HybridConfiguration, *, dtype: DTypeLike, eager: bool = False
+    ) -> PrecomputedInputs:
+        """Open the fitted products and optionally preload their Fourier coefficients."""
         if configuration.calibrated_inputs is None:
             raise ValueError("Precomputed prediction requires fitted model inputs.")
         return _load_fitted_products(
@@ -82,6 +84,7 @@ class PrecomputedInputs:
             dtype,
             configuration.atmosphere,
             configuration.noise_model,
+            eager=eager,
         )
 
     def __post_init__(self):
@@ -335,7 +338,7 @@ def _evaluate_filtered_covariances(
     )
 
 
-def _load_fitted_products(config, dtype, atmosphere, noise_model) -> PrecomputedInputs:
+def _load_fitted_products(config, dtype, atmosphere, noise_model, *, eager: bool) -> PrecomputedInputs:
     """Construct the provider from resolved paths and verify its fitted files."""
     ngs_metrics_path = config.ngs_metrics
     if ngs_metrics_path is None:
@@ -347,7 +350,9 @@ def _load_fitted_products(config, dtype, atmosphere, noise_model) -> Precomputed
     ngs_metrics_file = CalibrationFile(
         ngs_metrics_path, hashlib.sha256(ngs_metrics_path.read_bytes()).hexdigest()
     )
-    fourier_tables = FittedFourierTables.load(config.fourier_tables) if noise_model == "fourier" else None
+    fourier_tables = (
+        FittedFourierTables.load(config.fourier_tables, eager=eager) if noise_model == "fourier" else None
+    )
     covariance = load_covariance_calibration(paths["covariance"])
     calibrated_atmosphere = covariance.atmosphere
     if atmosphere is not None and calibrated_atmosphere is not None:

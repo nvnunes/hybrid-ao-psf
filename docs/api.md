@@ -191,8 +191,13 @@ and converts the polar source positions to a Cartesian observation request. See
 
 `load_model(configuration, dtype=...)` requires a science PSF library and the
 NGS inputs for the selected model. Reuse the loaded model for successive
-calls to `simulate(request, lo_model=model)`. Precomputed Fourier reads
-its table chunks on demand. The default precision is `configuration.dtype`.
+calls to `simulate(request, lo_model=model)`. The default precision is
+`configuration.dtype`.
+
+Use `load_model(configuration, loading="eager")` to keep the fitted Fourier
+coefficients in memory. The default, `loading="ondemand"`, reads the
+required Fourier chunks during prediction. Both modes load all other inputs
+the same way.
 
 For batch prediction, call `load_model_configuration(lo_model, ini)`, then
 `model = load_model(configuration)`. Supply each observation to
