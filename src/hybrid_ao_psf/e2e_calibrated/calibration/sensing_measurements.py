@@ -14,21 +14,16 @@ from numpy.typing import DTypeLike
 from ..._io import atomic_output_path
 from ..._units import _angle, _quantity
 from ..._validation import validate_psf_dtype
-from .config import _sensing_amplitudes
-from .contracts import (
-    CalibrationPhotometry,
-    SensingWfsMeasurements,
-    SensingWfsSampling,
-    _controller_at_precision,
-    _PhysicalRecord,
-)
-from .io import validate_calibration_data_precision
-from .products import (
+from ...fitted.contracts import CalibrationPhotometry, _controller_at_precision
+from ...fitted.products import (
     controller_header,
     photometry_header,
     read_controller_header,
     read_photometry_header,
 )
+from .config import _sensing_amplitudes
+from .contracts import SensingWfsMeasurements, SensingWfsSampling, _PhysicalRecord
+from .io import validate_calibration_data_precision
 from .sensing_statistics import measurement_statistics
 
 _KIND = "hybrid-ao-psf-sensing-measurements"

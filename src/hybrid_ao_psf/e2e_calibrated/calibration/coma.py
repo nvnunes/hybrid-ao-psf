@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field, replace
@@ -10,11 +11,18 @@ from pathlib import Path
 import numpy as np
 from astropy import units as u
 from numpy.typing import DTypeLike
-from scipy.interpolate import RegularGridInterpolator
 
 from ..._io import atomic_output_path
 from ..._units import _angle, _quantity
-from ..._validation import coarsest_precision, snap_coordinate_range, validate_psf_dtype
+from ..._validation import coarsest_precision, validate_psf_dtype
+from ...fitted.coma import ComaResponseModel, GriddedComaResponse
+from ...fitted.coma import save_coma_calibration as save_coma_calibration_product
+from ...fitted.contracts import CalibrationPhotometry, _count
+from ...fitted.products import (
+    immutable_metadata,
+    photometry_header,
+    read_photometry_header,
+)
 from .coma_fitting import (
     _ResponseArrays,
     fit_airmass,
@@ -23,26 +31,18 @@ from .coma_fitting import (
 )
 from .config import ComaCalibrationSettings
 from .contracts import (
-    CalibrationPhotometry,
     ComaResponseMeasurements,
     ComaWavefronts,
     ComaWfsMeasurements,
     ComaWfsSampling,
-    _count,
     _PhysicalRecord,
 )
 from .io import validate_calibration_data_precision
-from .products import (
-    immutable_metadata,
-    load_product,
-    photometry_header,
-    read_photometry_header,
-    save_product,
-)
 
 _KIND = "hybrid-ao-psf-coma-response"
 _MEASUREMENTS = "hybrid-ao-psf-coma-measurements"
 _BOOTSTRAP_SEED = 901732
+_PRIMARY_COMA_MAGNITUDE_STEP = 0.02
 _FIELDS = ("coma", "magnitudes", "tilt_mean", "tilt_batches", "tilt_noiseless")
 _UNITS = {
     "coma": "nm",
@@ -113,192 +113,6 @@ class ComaCalibrationMeasurements(_PhysicalRecord):
         object.__setattr__(self, "sensing_wavelength", wavelength)
 
 
-def _airmass_offset(zenith_deg):
-    """Compute secant minus one without collapsing knots near zero zenith."""
-    radians = np.deg2rad(np.asarray(zenith_deg, dtype=np.float64))
-    return 2 * np.sin(radians / 2) ** 2 / np.cos(radians)
-
-
-@dataclass(frozen=True, kw_only=True, eq=False)
-class ComaResponseModel(_PhysicalRecord):
-    """Primary-coma response law and optional measured higher-order responses.
-
-    Attributes:
-        producer_dtype: Recorded calibration precision, or None when unknown.
-        grid_precision: Coarsest coordinate precision retained through preparation.
-        dtype: Real calculation/state precision, float32 by default or float64.
-        a0: Zenith bright-star response in angular tilt per OPD length.
-        b: Response change per unit increase in airmass, in the same units.
-        m_half: Magnitude at half response, inside the measured magnitude range.
-        magnitude_range: Two increasing measured magnitude limits.
-        zenith_range: Two increasing measured angular viewing limits.
-        photometry: Incident photon-count zeropoint used for fitting.
-        response_magnitudes: Measured magnitude grid for orders 5 and 7.
-        response_zeniths: Measured zenith grid for orders 5 and 7.
-        higher_order_response: Responses in mas/nm with axes
-            (zenith, magnitude, order), ordered 5 then 7.
-
-    The primary response is (a0+b*(airmass-1))/(1+10**(0.4*(m-m_half))).
-    The higher orders interpolate linearly in magnitude and airmass.
-    """
-
-    a0: u.Quantity
-    b: u.Quantity
-    m_half: u.Quantity
-    magnitude_range: u.Quantity
-    zenith_range: u.Quantity
-    photometry: CalibrationPhotometry
-    response_magnitudes: u.Quantity | None = None
-    response_zeniths: u.Quantity | None = None
-    higher_order_response: u.Quantity | None = None
-
-    dtype: DTypeLike = field(default=np.float32, kw_only=True)
-    producer_dtype: DTypeLike | None = field(default=None, kw_only=True)
-    grid_precision: DTypeLike | None = field(default=None, kw_only=True)
-    _higher_order_interpolator: RegularGridInterpolator | None = field(
-        init=False, default=None, repr=False,
-    )
-
-    def __post_init__(self):
-        object.__setattr__(self, "dtype", validate_psf_dtype(self.dtype))
-        if self.producer_dtype is not None:
-            object.__setattr__(
-                self, "producer_dtype", validate_psf_dtype(self.producer_dtype)
-            )
-        object.__setattr__(
-            self,
-            "grid_precision",
-            coarsest_precision(self.dtype, self.producer_dtype, self.grid_precision),
-        )
-        values = {
-            name: _quantity(getattr(self, name), unit, name, ndim, dtype=self.dtype)
-            for name, unit, ndim in (
-                ("a0", u.mas / u.nm, 0),
-                ("b", u.mas / u.nm, 0),
-                ("m_half", u.mag, 0),
-                ("magnitude_range", u.mag, 1),
-                ("zenith_range", u.deg, 1),
-            )
-        }
-        magnitude, angles = (
-            values["magnitude_range"].value,
-            values["zenith_range"].value,
-        )
-        if (
-            magnitude.shape != (2,)
-            or angles.shape != (2,)
-            or magnitude[0] >= magnitude[1]
-            or not 0 <= angles[0] < angles[1] < 90
-        ):
-            raise ValueError("increasing measured magnitude/zenith ranges required")
-        if not magnitude[0] < values["m_half"].value < magnitude[1]:
-            raise ValueError("half-response magnitude must lie inside measured range")
-        amplitude = values["a0"].value + values["b"].value * (
-            1 / np.cos(np.deg2rad(angles)) - 1
-        )
-        if np.min(amplitude) <= 0:
-            raise ValueError("coma response must be positive over its measured range")
-        if not isinstance(self.photometry, CalibrationPhotometry):
-            raise TypeError("photometry must be CalibrationPhotometry")
-        for name, value in values.items():
-            object.__setattr__(self, name, value)
-        if any(value is not None for value in (
-            self.response_magnitudes, self.response_zeniths, self.higher_order_response
-        )):
-            mag_grid = _quantity(self.response_magnitudes, u.mag, "response_magnitudes", 1, dtype=self.dtype)
-            za_grid = _quantity(self.response_zeniths, u.deg, "response_zeniths", 1, dtype=self.dtype)
-            grid = _quantity(self.higher_order_response, u.mas / u.nm, "higher_order_response", 3, dtype=self.dtype)
-            for axis, bounds in ((mag_grid.value, magnitude), (za_grid.value, angles)):
-                if len(axis) < 2 or np.any(np.diff(axis) <= 0) or not np.array_equal(axis[[0, -1]], bounds):
-                    raise ValueError("higher-order response axes must span the measured ranges")
-            if grid.shape != (len(za_grid), len(mag_grid), 2):
-                raise ValueError("higher-order response grid must contain orders 5 and 7")
-            object.__setattr__(self, "response_magnitudes", mag_grid)
-            object.__setattr__(self, "response_zeniths", za_grid)
-            object.__setattr__(self, "higher_order_response", grid)
-            object.__setattr__(self, "_higher_order_interpolator", RegularGridInterpolator(
-                (_airmass_offset(za_grid.value), mag_grid.value), grid.value,
-            ))
-
-    @property
-    def num_orders(self) -> int:
-        """Number of fitted coma orders supplied by this calibration."""
-        return 1 if self.higher_order_response is None else 3
-
-    def prepare(self, *, dtype: DTypeLike = np.float32) -> ComaResponseModel:
-        """Copy runtime coefficients while retaining producer precision.
-
-        Args:
-            dtype: Numerical precision, either float32 or float64.
-
-        Returns:
-            A separate response model with the same measured range at the requested precision.
-
-        Raises:
-            ValueError: If the precision is unsupported or conversion invalidates the calibrated range.
-        """
-        return replace(
-            self,
-            dtype=validate_psf_dtype(dtype),
-            photometry=replace(self.photometry, dtype=dtype),
-        )
-
-    def predict(self, *, magnitude: u.Quantity, zenith_angle: u.Quantity) -> u.Quantity:
-        """Return the WFS coma responses in mas/nm OPD.
-
-        Require finite physical magnitude/angle values inside actual measured
-        ranges. The caller uses this model's explicit magnitude convention.
-
-        Args:
-            magnitude: Magnitude quantities in the calibrated photometric convention.
-            zenith_angle: Angular viewing coordinate, broadcast with magnitude.
-
-        Returns:
-            Angular WFS tilt per unit coma OPD. Three-order models append an
-            axis in order 3, 5, 7 to the broadcast query shape.
-
-        Raises:
-            TypeError: If a required physical quantity is missing.
-            ValueError: If query values or units are invalid or outside measured range.
-        """
-        if not isinstance(magnitude, u.Quantity) or not isinstance(
-            zenith_angle, u.Quantity
-        ):
-            raise TypeError("magnitude and zenith_angle must be physical quantities")
-        mag, angle = np.broadcast_arrays(
-            np.asarray(magnitude.to_value(u.mag), dtype=self.dtype),
-            np.asarray(zenith_angle.to_value(u.deg), dtype=self.dtype),
-        )
-        if any(
-            v.dtype.kind not in "fiu" or not np.isfinite(v).all() for v in (mag, angle)
-        ):
-            raise ValueError("finite real magnitude/angle values required")
-        precision = self.grid_precision
-        mag = snap_coordinate_range(
-            mag,
-            self.magnitude_range.value,
-            dtype=precision,
-            label="coma-response magnitude",
-        )
-        angle = snap_coordinate_range(
-            angle,
-            self.zenith_range.value,
-            dtype=precision,
-            label="coma-response zenith angle",
-        )
-        airmass = 1 / np.cos(np.deg2rad(angle))
-        amplitude = self.a0 + self.b * (airmass - 1)
-        primary = (amplitude / (1 + 10 ** (0.4 * (mag - self.m_half.value)))).to(
-            u.mas / u.nm
-        )
-        if self._higher_order_interpolator is None:
-            return primary
-        higher = self._higher_order_interpolator(
-            np.column_stack((_airmass_offset(angle).ravel(), mag.ravel()))
-        ).reshape(*mag.shape, 2).astype(self.dtype, copy=False)
-        return np.concatenate((primary.value[..., None], higher), axis=-1) * primary.unit
-
-
 def _diagnostics(value):
     """Represent undefined matrix/half uncertainties as explicit JSON nulls."""
     if isinstance(value, np.ndarray):
@@ -316,21 +130,21 @@ def _diagnostics(value):
 
 @dataclass(frozen=True, kw_only=True)
 class ComaCalibrationResult:
-    """Standalone response law and immutable regression/fit diagnostics.
+    """Fitted coma response and immutable regression diagnostics.
 
     Attributes:
-        model: Accepted response law with bounds from actual measured planes.
+        model: Fitted response law for primary coma or a table for three orders.
         diagnostics: Per-plane scalar/matrix/bootstrap estimates and joint-law
             checks. Array dimensions are retained as tuples; undefined optional
             matrix/half uncertainties are None, never invented finite values.
     """
 
-    model: ComaResponseModel
+    model: ComaResponseModel | GriddedComaResponse
     diagnostics: Mapping
 
     def __post_init__(self):
-        if not isinstance(self.model, ComaResponseModel):
-            raise TypeError("model must be ComaResponseModel")
+        if not isinstance(self.model, (ComaResponseModel, GriddedComaResponse)):
+            raise TypeError("model must be a fitted coma response")
         object.__setattr__(
             self, "diagnostics", immutable_metadata(_diagnostics(self.diagnostics))
         )
@@ -371,18 +185,51 @@ def _reduce_coma_measurements(
     )
 
 
+def _grid_coma_response(
+    model: ComaResponseModel, magnitude_grid: u.Quantity | None
+) -> GriddedComaResponse:
+    """Tabulate the three fitted responses at the requested magnitude knots."""
+    zeniths = model.response_zeniths.to_value(u.deg)
+    if magnitude_grid is None:
+        measured = model.response_magnitudes.to_value(u.mag)
+        # Sample the primary law finely and keep the measured higher-order knots.
+        intervals = [
+            np.linspace(
+                lower, upper, int(np.ceil((upper - lower) / _PRIMARY_COMA_MAGNITUDE_STEP)),
+                endpoint=False, dtype=model.dtype,
+            )
+            for lower, upper in itertools.pairwise(measured)
+        ]
+        magnitudes = np.concatenate([*intervals, measured[-1:]])
+    else:
+        magnitudes = _quantity(magnitude_grid, u.mag, "coma magnitude grid", 1, dtype=model.dtype).value
+    response = model.predict(
+        magnitude=magnitudes[None, :] * u.mag,
+        zenith_angle=zeniths[:, None] * u.deg,
+    ).to_value(u.mas / u.nm)
+    return GriddedComaResponse.from_samples(
+        zenith=zeniths, x=[0.0], y=[0.0], magnitude=magnitudes,
+        response=response[:, None, None, :, :],
+        photometry=replace(model.photometry, dtype=model.dtype),
+        grid_precision=model.grid_precision,
+    )
+
+
 def build_coma_calibration(
     measurements: Iterable[ComaCalibrationMeasurements],
     *,
     dtype: DTypeLike = np.float32,
+    magnitude_grid: u.Quantity | None = None,
 ) -> ComaCalibrationResult:
     """Fit coma response from paired wavefront coefficients and measured WFS tilt.
 
     The primary-only fit estimates scalar and matrix responses and uses
     wavefront and detector-batch diagnostics. The three-order fit estimates
     one scalar per order jointly and reports wavefront bootstrap and split-half
-    results. Both fit the primary magnitude–airmass law. When at least three
-    other planes are available, they also check the 30-degree primary response.
+    results. Both fit the primary magnitude–airmass law. The three-order
+    model tabulates this law alongside the higher-order measurements.
+    With three other planes available, the fits also check the 30-degree
+    primary response.
     That coefficient check is diagnostic for the three-order fit.
 
     Supply at least three zenith planes with common magnitude values,
@@ -391,9 +238,12 @@ def build_coma_calibration(
     Args:
         measurements: Compatible paired WFS measurements by zenith plane.
         dtype: Numerical precision, either float32 or float64.
+        magnitude_grid: Optional output knots in magnitudes within the measured
+            range, for the three-order response. Defaults to fine sampling of
+            the primary law with all measured knots retained.
 
     Returns:
-        The fitted response law and fit and resampling diagnostics.
+        The fitted response and its fit and resampling diagnostics.
 
     Raises:
         ValueError: If the inputs conflict or do not span the response fit.
@@ -421,6 +271,8 @@ def build_coma_calibration(
     angles = np.array([item.zenith_angle.value for item in measurements], dtype=dtype)
     magnitudes = first.response.magnitudes.value
     order_resolved = first.response.coma.shape[1] == 6
+    if magnitude_grid is not None and not order_resolved:
+        raise ValueError("A coma magnitude grid requires three-order measurements")
     if len(np.unique(angles)) != len(angles):
         raise ValueError("duplicate coma zenith planes")
     fits = []
@@ -483,7 +335,7 @@ def build_coma_calibration(
         higher_order_response=responses[..., 1:] * u.mas / u.nm if order_resolved else None,
     )
     return ComaCalibrationResult(
-        model=model,
+        model=_grid_coma_response(model, magnitude_grid) if order_resolved else model,
         diagnostics={
             "planes": {
                 f"{angle:g}": fit for angle, fit in zip(angles, fits, strict=True)
@@ -491,117 +343,6 @@ def build_coma_calibration(
             "joint": joint,
             "bootstrap_seeds": [item.bootstrap_seed for item in measurements],
         },
-    )
-
-
-def save_coma_calibration(
-    model: ComaResponseModel | ComaCalibrationResult, path: str | Path
-) -> None:
-    """Atomically save a JSON-only response model with physical ranges.
-
-    Args:
-        model: The fitted response for one or three coma orders and its measured range.
-            Pass the calibration result to save its diagnostics with the model.
-        path: Destination JSON manifest. Create its parent directories if
-            needed. Atomically replace any existing destination.
-
-    Raises:
-        TypeError: If the input is not the expected calibration record.
-    """
-    diagnostics = None
-    if isinstance(model, ComaCalibrationResult):
-        diagnostics = model.diagnostics
-        model = model.model
-    if not isinstance(model, ComaResponseModel):
-        raise TypeError("model must be ComaResponseModel")
-    higher_orders = {}
-    if model.num_orders == 3:
-        higher_orders["higher_orders"] = {
-            "magnitudes": model.response_magnitudes.value.tolist(),
-            "zenith_deg": model.response_zeniths.value.tolist(),
-            "response_mas_per_nm": model.higher_order_response.value.tolist(),
-        }
-    save_product(
-        path,
-        _KIND,
-        {
-            "precision": model.dtype.name,
-            "grid_precision": model.grid_precision.name,
-            "producer_precision": None
-            if model.producer_dtype is None
-            else np.dtype(model.producer_dtype).name,
-            "parameters": {
-                "a0_mas_per_nm": float(model.a0.value),
-                "b_mas_per_nm": float(model.b.value),
-                "m_half_mag": float(model.m_half.value),
-            },
-            "magnitude_range": model.magnitude_range.value.tolist(),
-            "zenith_range_deg": model.zenith_range.value.tolist(),
-            "photometry": photometry_header(model.photometry),
-            "units": {"response": "mas/nm", "magnitude": "mag", "zenith": "deg"},
-            **higher_orders,
-        },
-        diagnostics=diagnostics,
-        version=3 if model.num_orders == 3 else 2,
-    )
-
-
-def load_coma_calibration(path: str | Path) -> ComaResponseModel:
-    """Load exactly the shared response schema; never search native output trees.
-
-    Args:
-        path: Path to the saved JSON manifest.
-
-    Returns:
-        The fitted response and its measured range at the stored precision.
-
-    Raises:
-        FileNotFoundError: If a required file is missing.
-        ValueError: If its schema or numerical contents are invalid.
-    """
-    header, arrays = load_product(path, _KIND)
-    order_resolved = header["version"] == 3
-    if (
-        arrays is not None
-        or (set(header) - {"precision", "producer_precision", "grid_precision"})
-        != ({
-            "schema",
-            "version",
-            "parameters",
-            "magnitude_range",
-            "zenith_range_deg",
-            "photometry",
-            "units",
-        } | ({"higher_orders"} if order_resolved else set()))
-        or header["units"]
-        != {"response": "mas/nm", "magnitude": "mag", "zenith": "deg"}
-        or set(header["parameters"]) != {"a0_mas_per_nm", "b_mas_per_nm", "m_half_mag"}
-    ):
-        raise ValueError("invalid coma model fields/units")
-    coefficients = header["parameters"]
-    options = {}
-    if order_resolved:
-        grid = header["higher_orders"]
-        if set(grid) != {"magnitudes", "zenith_deg", "response_mas_per_nm"}:
-            raise ValueError("invalid higher-order coma response fields")
-        options = {
-            "response_magnitudes": grid["magnitudes"] * u.mag,
-            "response_zeniths": grid["zenith_deg"] * u.deg,
-            "higher_order_response": grid["response_mas_per_nm"] * u.mas / u.nm,
-        }
-    return ComaResponseModel(
-        dtype=header.get("precision", np.float64),
-        producer_dtype=header.get("producer_precision"),
-        grid_precision=header.get("grid_precision"),
-        a0=coefficients["a0_mas_per_nm"] * u.mas / u.nm,
-        b=coefficients["b_mas_per_nm"] * u.mas / u.nm,
-        m_half=coefficients["m_half_mag"] * u.mag,
-        magnitude_range=header["magnitude_range"] * u.mag,
-        zenith_range=header["zenith_range_deg"] * u.deg,
-        photometry=read_photometry_header(
-            header["photometry"], dtype=header.get("precision", np.float64)
-        ),
-        **options,
     )
 
 
@@ -693,3 +434,12 @@ def load_coma_measurements(path: str | Path) -> ComaCalibrationMeasurements:
             settings=ComaCalibrationSettings(**settings),
             bootstrap_seed=bootstrap_seed,
         )
+
+def save_coma_calibration(
+    model: ComaResponseModel | GriddedComaResponse | ComaCalibrationResult, path: str | Path
+) -> None:
+    """Save the fitted model and, when supplied, its calibration diagnostics."""
+    if isinstance(model, ComaCalibrationResult):
+        save_coma_calibration_product(model.model, path, diagnostics=model.diagnostics)
+    else:
+        save_coma_calibration_product(model, path)

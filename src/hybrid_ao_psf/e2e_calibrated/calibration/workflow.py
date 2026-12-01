@@ -10,9 +10,9 @@ from typing import TYPE_CHECKING
 from ao_core.models.control import FixedGainIntegrator
 from astropy import units as u
 
+from ...fitted.contracts import CalibrationPhotometry
 from .config import E2ECalibrationConfiguration, SensingCalibrationSettings
 from .contracts import (
-    CalibrationPhotometry,
     ComaWavefronts,
     ComaWfsMeasurements,
     ComaWfsSampling,
@@ -25,16 +25,16 @@ from .contracts import (
 )
 
 if TYPE_CHECKING:
+    from ...fitted.covariance import CovarianceFunctions
+    from ...fitted.reconstructor import ReconstructorNoiseModel
     from .coma import ComaCalibrationMeasurements, ComaCalibrationResult
     from .covariance import (
         CovarianceCalibrationMeasurements,
         CovarianceCalibrationResult,
-        CovarianceFunctions,
     )
     from .reconstructor import (
         ReconstructorCalibrationMeasurements,
         ReconstructorCalibrationResult,
-        ReconstructorNoiseModel,
     )
     from .sensing import SensingCalibrationResult
     from .sensing_measurements import SensingCalibrationMeasurements
@@ -194,7 +194,10 @@ class _CalibrationWorkflow:
         return path
 
     def build_coma(
-        self, measurements: Iterable[ComaCalibrationMeasurements]
+        self,
+        measurements: Iterable[ComaCalibrationMeasurements],
+        *,
+        magnitude_grid: u.Quantity | None = None,
     ) -> ComaCalibrationResult:
         """Fit the joint coma response from retained measurements.
 
@@ -203,6 +206,8 @@ class _CalibrationWorkflow:
         Args:
             measurements: Paired WFS response records at enough zenith angles to
                 fit the joint law.
+            magnitude_grid: Optional magnitude knots for the tabulated three-order
+                response.
 
         Returns:
             The fitted response model and its fit diagnostics.
@@ -215,6 +220,7 @@ class _CalibrationWorkflow:
         return build_coma_calibration(
             measurements,
             dtype=self.configuration.dtype,
+            magnitude_grid=magnitude_grid,
         )
 
     def save_coma(

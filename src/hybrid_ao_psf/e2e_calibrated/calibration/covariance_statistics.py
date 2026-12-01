@@ -5,77 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from ao_core.models.control import scalar_filter, state_matrix
+from ao_core.models.control import scalar_filter
 
-FUNCTIONS = {
-    "C_t_t": (False, False, "mas2"),
-    "C_Tc_Tc": (True, True, "nm2"),
-    "C_t_Tc": (False, True, "mas nm"),
-    "C_Tt_Tc": (True, True, "mas nm"),
-    "C_Tt_Tt": (True, True, "mas2"),
-    "C_t_Tt": (False, True, "mas2"),
-}
-NORMALIZATION = {
-    name: "b1*b2" if left else "b2" if right else "none"
-    for name, (left, right, _) in FUNCTIONS.items()
-}
-
-
-def component_shape(name: str, coma_components: int) -> tuple[int, int]:
-    """Return the trailing tilt/OPD component counts for one covariance table."""
-    first, second = name[2:].split("_")
-    return tuple(coma_components if signal == "Tc" else 2 for signal in (first, second))
-
-
-@dataclass(frozen=True)
-class FilterSettings:
-    """The declared fixed integrator and common PH covariance window.
-
-    Feedback strengths must be positive with stable scalar transitions.
-    Discard is a saved-frame count, shared by all six functions.
-    """
-
-    strengths: tuple[float, ...] = tuple(np.arange(2, 21) / 10)
-    gain: float = 0.3
-    delay: int = 2
-    discard: int = 285
-
-    def __post_init__(self):
-        b = np.asarray(self.strengths, float)
-        if (
-            b.ndim != 1
-            or len(b) < 2
-            or not np.isfinite(b).all()
-            or np.any(b <= 0)
-            or np.any(np.diff(b) <= 0)
-        ):
-            raise ValueError("Feedback values must be increasing, finite and positive")
-        if (
-            not np.isfinite(self.gain)
-            or self.gain <= 0
-            or not isinstance(self.delay, int)
-            or self.delay < 1
-            or not isinstance(self.discard, int)
-            or self.discard < 0
-        ):
-            raise ValueError("Invalid integrator gain, delay or saved-frame cut")
-        if any(
-            max(abs(np.linalg.eigvals(state_matrix(self.gain, self.delay, value)))) >= 1
-            for value in b
-        ):
-            raise ValueError("Unstable scalar feedback response")
-
-    def record(self) -> dict:
-        return {
-            "strengths": list(self.strengths),
-            "gain": self.gain,
-            "delay": self.delay,
-            "discard": self.discard,
-            "initialization": "first-input equilibrium",
-            "centring": "pooled PH/time mean",
-            "covariance_divisor": "retained frame count",
-            "ph_weight": "equal",
-        }
+from ...fitted.covariance_grid import (
+    FUNCTIONS,
+    FilterSettings,
+)
 
 
 @dataclass(frozen=True)

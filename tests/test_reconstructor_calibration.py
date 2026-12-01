@@ -127,7 +127,7 @@ def test_measure_offline_build_roundtrip_and_support(calibration, tmp_path, sepa
 def test_interrupted_manifest_saving_preserves_accepted_prior(
     calibration, tmp_path, monkeypatch
 ):
-    from hybrid_ao_psf.e2e_calibrated.calibration import products
+    from hybrid_ao_psf.fitted import products
 
     measured = calibration.measure_reconstructor(
         20 * u.deg, photons_per_frame=[1, 1000] * u.photon, fwhm=[80, 200] * u.mas

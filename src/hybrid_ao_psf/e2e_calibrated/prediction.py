@@ -17,7 +17,7 @@ from .._lo_model import (
 )
 from .._units import _PhysicalRecord, _quantity
 from ..contracts import LowOrderDistribution, PsfMetricPrediction, _readonly_array
-from .calibration.sensing_response import SensingPrediction
+from ..fitted.sensing_response import SensingPrediction
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -240,7 +240,11 @@ def _check_saved_prediction(prediction: E2ELowOrderPrediction) -> None:
         raise ValueError("positive photon counts and primary coma response required")
 
     scales = diagnostics.noise_covariance_scales
-    DualGaussianBlurModel.validate_noise_scales(distribution.weights, scales)
+    if len(distribution.weights) == 1:
+        if scales.shape != (1,) or scales[0] != 1:
+            raise ValueError("Single Gaussian requires a unit noise covariance scale")
+    else:
+        DualGaussianBlurModel.validate_noise_scales(distribution.weights, scales)
     expected_mixture = (
         covariances.noiseless.value[:, None]
         + scales[None, :, None, None] * covariances.noise_command.value

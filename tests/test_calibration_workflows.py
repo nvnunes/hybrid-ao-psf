@@ -386,7 +386,7 @@ def test_named_array_files_preserve_prior_revision_and_reuse_current(
 def test_saving_interruption_leaves_complete_usable_product(
     pipeline, monkeypatch, family, boundary, tmp_path
 ):
-    from hybrid_ao_psf.e2e_calibrated.calibration import products
+    from hybrid_ao_psf.fitted import products
 
     _, models = pipeline
     model = models[family]
@@ -492,7 +492,7 @@ def test_each_product_rejects_wrong_declared_units(pipeline, tmp_path, family):
 def test_configured_saving_restores_model_and_diagnostics_on_cancellation(
     pipeline, monkeypatch
 ):
-    from hybrid_ao_psf.e2e_calibrated.calibration import products
+    from hybrid_ao_psf.fitted import products
 
     calibration, _ = pipeline
     path = calibration.configuration.reconstructor_model

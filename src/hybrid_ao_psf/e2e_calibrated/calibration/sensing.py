@@ -7,25 +7,20 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from ao_core.models.control import FixedGainIntegrator
-from astropy import units as u
 from numpy.typing import DTypeLike
 
-from ..._noise_blur import NoiseBlurModel
 from ..._validation import validate_psf_dtype
-from .products import (
-    controller_header,
+from ...fitted.products import (
     immutable_metadata,
-    load_product,
-    photometry_header,
-    read_controller_header,
-    read_photometry_header,
-    save_product,
+)
+from ...fitted.sensing import (
+    SensingModel,
+)
+from ...fitted.sensing import (
+    save_sensing_calibration as save_sensing_calibration_product,
 )
 from .sensing_noise import SensingNoiseMeasurements
 from .sensing_response import (
-    SensingPrediction,
-    SensingResponseModel,
     SensingResponseResult,
 )
 from .sensing_statistics import (
@@ -45,79 +40,6 @@ _UNITS = {
     "variance": "mas2",
     "gain": "",
 }
-
-
-@dataclass(frozen=True, kw_only=True)
-class SensingModel:
-    """Complete immutable sensing provider, independent of acquisition/measurement files.
-
-    Attributes:
-        response: Gain/log-variance tables with measured field/magnitude/ZA ranges,
-            photometric convention and fixed numerical controller.
-        blur: Covariance-preserving two-Gaussian shape fitted to pooled measurement
-            histories with equal single-/multiple-NGS family weights.
-
-    Runtime width is calculated with the actual feedback matrix and the
-    Lyapunov equation. Empirical shape fitting introduces no second noise scale.
-    """
-
-    response: SensingResponseModel
-    blur: NoiseBlurModel
-
-    def __post_init__(self):
-        if not isinstance(self.response, SensingResponseModel) or not isinstance(
-            self.blur, NoiseBlurModel
-        ):
-            raise TypeError("typed complete sensing response and noise shape required")
-
-    @property
-    def dtype(self) -> np.dtype:
-        """Numerical precision used by this complete runtime model."""
-        return self.response.dtype
-
-    def prepare(self, *, dtype: DTypeLike = np.float32) -> SensingModel:
-        """Create immutable runtime state at a requested precision.
-
-        Args:
-            dtype: Numerical precision, either float32 or float64.
-
-        Returns:
-            A separate sensing response and blur model at the requested precision.
-
-        Raises:
-            ValueError: If the precision is unsupported or conversion invalidates the calibrated range.
-        """
-        return SensingModel(
-            response=self.response.prepare(dtype=dtype),
-            blur=self.blur.prepare(dtype=dtype),
-        )
-
-    @property
-    def controller(self) -> FixedGainIntegrator:
-        """Return the fixed gain, delay and frame rate declared by this calibration."""
-        return self.response.controller
-
-    def predict(
-        self, *, positions: u.Quantity, magnitudes: u.Quantity, zenith_angle: u.Quantity
-    ) -> SensingPrediction:
-        """Return scalar gain and angular per-axis noise variance for each NGS.
-
-        Args:
-            positions: Cartesian x/y coordinates with shape ``(NGS, 2)``.
-            magnitudes: Calibrated-convention magnitude for each coordinate, or a scalar.
-            zenith_angle: Common angular viewing coordinate.
-
-        Returns:
-            Dimensionless gains and per-axis variances in square milliarcseconds,
-            in input order.
-
-        Raises:
-            TypeError: If a physical input lacks its required quantity.
-            ValueError: If inputs are invalid or require interpolation outside measured range.
-        """
-        return self.response.predict(
-            positions=positions, magnitudes=magnitudes, zenith_angle=zenith_angle
-        )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -283,99 +205,10 @@ def build_sensing_calibration(
     return SensingCalibrationResult(model=model, diagnostics=diagnostic)
 
 
-def save_sensing_calibration(
-    model: SensingModel | SensingCalibrationResult, path: str | Path
-) -> None:
-    """Save the complete shared response/shape product, retaining acquisition data.
 
-    Args:
-        model: The complete sensing response and displacement shape.
-            Pass the calibration result to save its diagnostics with the model.
-        path: Destination JSON manifest. Create its parent directories if
-            needed. Store the numerical array file beside the manifest. Replace
-            the manifest only after saving the array file.
-
-    Raises:
-        TypeError: If the input is not the expected calibration record.
-    """
-    diagnostics = None
+def save_sensing_calibration(model: SensingModel | SensingCalibrationResult, path: str | Path) -> None:
+    """Save the fitted model and, when supplied, its calibration diagnostics."""
     if isinstance(model, SensingCalibrationResult):
-        diagnostics = model.diagnostics
-        model = model.model
-    if not isinstance(model, SensingModel):
-        raise TypeError("complete SensingModel required")
-    response = model.response
-    save_product(
-        path,
-        _KIND,
-        {
-            "units": _UNITS,
-            "precision": model.dtype.name,
-            "grid_precision": response.grid_precision.name,
-            "producer_precision": None
-            if response.producer_dtype is None
-            else response.producer_dtype.name,
-            "controller": controller_header(model.controller),
-            "photometry": photometry_header(response.photometry),
-            "field_radius_arcsec": float(response.field_radius.value),
-            "magnitude_intervals": response.magnitude_intervals.value.tolist(),
-            "noise_blur": model.blur.parameters(),
-            "centring": "pooled",
-        },
-        response._arrays,
-        diagnostics=diagnostics,
-        version=4 if response._arrays['gain'].ndim == 5 else 3,
-    )
-
-
-def load_sensing_calibration(path: str | Path) -> SensingModel:
-    """Load the exact shared runtime schema with immutable state and no native files.
-
-    Args:
-        path: Path to the saved JSON manifest.
-
-    Returns:
-        The complete sensing response and displacement shape reconstructed at its stored precision.
-
-    Raises:
-        FileNotFoundError: If a required file is missing.
-        ValueError: If its schema or numerical contents are invalid.
-    """
-    header, arrays = load_product(path, _KIND)
-    if (
-        (set(header) - {"precision", "producer_precision", "grid_precision"})
-        != {
-            "schema",
-            "version",
-            "array_file",
-            "array_file_sha256",
-            "units",
-            "controller",
-            "photometry",
-            "field_radius_arcsec",
-            "magnitude_intervals",
-            "noise_blur",
-            "centring",
-        }
-        or header["units"] != _UNITS
-        or header["centring"] != "pooled"
-        or arrays is None
-        or set(header["noise_blur"])
-        != {"mixture_weight", "mixture_single_scale", "mixture_multi_scale"}
-    ):
-        raise ValueError("invalid sensing model fields, units or centring")
-    if (header["version"] == 4) != (arrays["gain"].ndim == 5):
-        raise ValueError("sensing product version and response layout disagree")
-    dtype = validate_psf_dtype(header.get("precision", arrays["gain"].dtype))
-    response = SensingResponseModel._from_arrays(
-        arrays,
-        read_controller_header(header["controller"], dtype=dtype),
-        read_photometry_header(header["photometry"], dtype=dtype),
-        header["field_radius_arcsec"] * u.arcsec,
-        header["magnitude_intervals"],
-        producer_dtype=header.get("producer_precision"),
-        grid_precision=header.get("grid_precision"),
-    )
-    return SensingModel(
-        response=response, blur=NoiseBlurModel(**header["noise_blur"], dtype=dtype)
-    )
+        save_sensing_calibration_product(model.model, path, diagnostics=model.diagnostics)
+    else:
+        save_sensing_calibration_product(model, path)

@@ -39,12 +39,8 @@ from .contracts import (
     NonPsdPolicy,
     _positive_scalar,
 )
-from .e2e_calibrated.calibration.config import (
-    _PREDICTION_PATHS,
-    E2ECalibrationConfiguration,
-    _read_e2e_calibration_configuration,
-)
-from .e2e_calibrated.calibration.io import read_calibration_model_files
+from .fitted.files import read_calibration_model_files
+from .fitted.paths import _PREDICTION_PATHS, FittedModelPaths, read_fitted_paths
 from .ho_psf_driven.noise import _noise_frames
 from .interpolation import load_psf_metric_interpolator
 from .psf_library import _load_psf_source
@@ -85,7 +81,9 @@ class HybridConfiguration(Configuration):
         ngs_magnitude_zeropoint: MASTSEL/HO PSF-Driven zero-magnitude flux
             before WFS area scaling, in photon per square metre per second.
         ngs_psf_file: NGS PSF library or interpolator path for HO PSF-Driven.
-        noise_model: HO PSF-Driven blur mode, gaussian by default or numerical.
+        noise_model: Analytical blur is gaussian by default and also accepts
+            numerical. Precomputed blur accepts gaussian or dual-gaussian and
+            defaults to dual-gaussian when the sensing product has a mixture.
         one_ngs_displacements: Signed-axis displacement magnitudes in mas for
             measuring sensing responses with one NGS; a configured zero appears once.
         multi_ngs_displacements: Displacement magnitudes in mas for multiple NGSs.
@@ -100,12 +98,12 @@ class HybridConfiguration(Configuration):
     lo_model: LowOrderModel
     base_config: str
     ngs_magnitude_zeropoint: u.Quantity | None = None
-    calibrated_inputs: E2ECalibrationConfiguration | None = None
+    calibrated_inputs: FittedModelPaths | None = None
     mastsel_ini: str | None = None
     non_psd_policy: NonPsdPolicy = NonPsdPolicy.ERROR
     ngs_psf_file: Path | None = None
     dtype: DTypeLike = np.float32
-    noise_model: str = "gaussian"
+    noise_model: str | None = None
     one_ngs_displacements: tuple[float, ...] = ONE_NGS_DISPLACEMENTS
     multi_ngs_displacements: tuple[float, ...] = MULTI_NGS_DISPLACEMENTS
     lo_actuation_gain: float = 1.0
@@ -116,6 +114,8 @@ class HybridConfiguration(Configuration):
     def __post_init__(self):
         super().__post_init__()
         object.__setattr__(self, "dtype", validate_psf_dtype(self.dtype))
+        if self.lo_model is LowOrderModel.ANALYTICAL and self.noise_model is None:
+            object.__setattr__(self, "noise_model", "gaussian")
         if (
             self.lo_model is LowOrderModel.PRECOMPUTED
             and self.calibrated_inputs is not None
@@ -191,6 +191,7 @@ class HybridConfiguration(Configuration):
         """Declare one batch row from the configured PSF libraries and noise mode."""
         science_shape = ngs_shape = frames = None
         coma_orders = 1
+        blur_components = 2
         if DiagnosticsLevel(level) is DiagnosticsLevel.DEBUG:
             self._check_prediction_paths()
             science_shape = BaseModel.load_science_psfs(self.science_psf_file, self.dtype).psf_shape
@@ -199,13 +200,19 @@ class HybridConfiguration(Configuration):
                 if self.noise_model == "numerical":
                     frames = _noise_frames()
             elif self.lo_model is LowOrderModel.PRECOMPUTED:
-                from .e2e_calibrated.calibration.coma import load_coma_calibration
+                from .fitted.coma import load_coma_calibration
+                from .fitted.sensing import load_sensing_calibration
 
                 coma_orders = load_coma_calibration(self.calibrated_inputs.coma_model).num_orders
+                if self.noise_model != "gaussian":
+                    sensing = load_sensing_calibration(self.calibrated_inputs.sensing_model)
+                    blur_components = sensing.blur_components(self.noise_model)
+                else:
+                    blur_components = 1
         return diagnostic_fields(
             self.lo_model, level, dtype=self.dtype, psf_shape=science_shape,
             ngs_psf_shape=ngs_shape, noise_frames=frames,
-            coma_orders=coma_orders,
+            coma_orders=coma_orders, blur_components=blur_components,
         )
 
     @property
@@ -301,12 +308,15 @@ def _calibrated_model_configuration(source, physical, dtype):
         raise ValueError("E2E-Calibrated requires the source path to resolve its fitted inputs.")
     if parser.get("hybrid", "NonPSDPolicy", fallback="error") != "error":
         raise ValueError("E2E-calibrated configuration requires NonPSDPolicy = error.")
-    inputs = _read_e2e_calibration_configuration(parser, source.path, prediction=True)
+    inputs = read_fitted_paths(parser, source.path)
+    noise_model = parser.get("hybrid", "NoiseModel", fallback=None)
+    if noise_model not in (None, "gaussian", "dual-gaussian"):
+        raise ValueError("Precomputed NoiseModel must be gaussian or dual-gaussian.")
     return HybridConfiguration.from_config(
         physical, lo_model=LowOrderModel.PRECOMPUTED, source=source.path, base_config=source.text,
         dtype=dtype, calibrated_inputs=inputs,
         science_psf_file=inputs.science_psf,
-        request=None, ngs_metric_file=inputs.ngs_metrics,
+        request=None, ngs_metric_file=inputs.ngs_metrics, noise_model=noise_model,
     )
 
 

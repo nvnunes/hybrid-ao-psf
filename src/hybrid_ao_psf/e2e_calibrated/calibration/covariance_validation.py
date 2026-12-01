@@ -14,21 +14,19 @@ from ao_core.models.control import scalar_filter, settling_cut
 from astropy import units as u
 from scipy.interpolate import RegularGridInterpolator
 
+from ...fitted.covariance_grid import FUNCTIONS, FilterSettings, rectangular_mapping
+from ...fitted.products import immutable_metadata
 from .contracts import CovarianceTelemetry
-from .covariance_grid import rectangular_mapping
 from .covariance_statistics import (
-    FUNCTIONS,
-    FilterSettings,
     HistoryArrays,
     PooledCovariances,
     covariance_tables,
     features,
 )
-from .products import immutable_metadata
 
 if TYPE_CHECKING:
-    from .covariance import CovarianceFunctions
-    from .reconstructor import ReconstructorNoiseModel
+    from ...fitted.covariance import CovarianceFunctions
+    from ...fitted.reconstructor import ReconstructorNoiseModel
 
 
 BOOTSTRAP_DRAWS = 200
@@ -643,11 +641,8 @@ def _validate_covariance_reconstructor(
         TypeError: If inputs are not the required typed records.
         ValueError: If compatibility or agreement checks fail.
     """
-    from .covariance import CovarianceFunctions
-    from .reconstructor import (
-        ReconstructorNoiseModel,
-        build_lo_reconstructor,
-    )
+    from ...fitted.covariance import CovarianceFunctions
+    from ...fitted.reconstructor import ReconstructorNoiseModel, build_lo_reconstructor
 
     if (
         not isinstance(covariances, CovarianceFunctions)

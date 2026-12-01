@@ -10,6 +10,10 @@ from ._base_model import BaseModel
 from ._diagnostic_io import diagnostic_fields, diagnostic_values
 from ._noise_blur import NoiseBlurModel
 from ._version import __version__
+from .closed_loop.analytical_fitting import (
+    fit_analytical_inputs,
+    sample_analytical_inputs,
+)
 from .closed_loop.model import ClosedLoopModel
 from .config import HybridConfiguration, load_configuration, load_model_configuration
 from .contracts import (
@@ -35,9 +39,7 @@ from .contracts import (
 from .e2e_calibrated.calibration.coma import (
     ComaCalibrationMeasurements,
     ComaCalibrationResult,
-    ComaResponseModel,
     build_coma_calibration,
-    load_coma_calibration,
     load_coma_measurements,
     save_coma_calibration,
     save_coma_measurements,
@@ -51,13 +53,11 @@ from .e2e_calibrated.calibration.config import (
     load_e2e_calibration_configuration,
 )
 from .e2e_calibrated.calibration.contracts import (
-    CalibrationPhotometry,
     ComaResponseMeasurements,
     ComaWavefronts,
     ComaWfsMeasurements,
     ComaWfsSampling,
     CovarianceTelemetry,
-    FixedGainIntegrator,
     ReconstructorNoiseInputs,
     ReconstructorNoiseMeasurements,
     SensingSpot,
@@ -67,38 +67,24 @@ from .e2e_calibrated.calibration.contracts import (
 from .e2e_calibrated.calibration.covariance import (
     CovarianceCalibrationMeasurements,
     CovarianceCalibrationResult,
-    CovarianceFunctions,
     build_covariance_calibration,
-    load_covariance_calibration,
     load_covariance_measurements,
     measure_covariance_calibration,
     save_covariance_calibration,
     save_covariance_measurements,
 )
-from .e2e_calibrated.calibration.io import (
-    CalibrationFile,
-    CalibrationModelFiles,
-    load_calibration_data,
-    read_calibration_model_files,
-    save_calibration_data,
-)
+from .e2e_calibrated.calibration.io import load_calibration_data, save_calibration_data
 from .e2e_calibrated.calibration.reconstructor import (
     ReconstructorCalibrationMeasurements,
     ReconstructorCalibrationResult,
-    ReconstructorNoiseModel,
-    build_lo_reconstructor,
     build_reconstructor_calibration,
-    load_reconstructor_calibration,
     load_reconstructor_measurements,
     save_reconstructor_calibration,
     save_reconstructor_measurements,
-    solve_lo_reconstructor,
 )
 from .e2e_calibrated.calibration.sensing import (
     SensingCalibrationResult,
-    SensingModel,
     build_sensing_calibration,
-    load_sensing_calibration,
     save_sensing_calibration,
 )
 from .e2e_calibrated.calibration.sensing_measurements import (
@@ -114,8 +100,6 @@ from .e2e_calibrated.calibration.sensing_noise import (
     simulate_sensing_noise,
 )
 from .e2e_calibrated.calibration.sensing_response import (
-    SensingPrediction,
-    SensingResponseModel,
     SensingResponseResult,
     build_sensing_response,
 )
@@ -134,6 +118,22 @@ from .engine import (
     image_plane_gaussian_otf,
     simulate,
 )
+from .fitted.coma import ComaResponseModel, load_coma_calibration
+from .fitted.contracts import CalibrationPhotometry, FixedGainIntegrator
+from .fitted.covariance import CovarianceFunctions, load_covariance_calibration
+from .fitted.files import (
+    CalibrationFile,
+    CalibrationModelFiles,
+    read_calibration_model_files,
+)
+from .fitted.reconstructor import (
+    ReconstructorNoiseModel,
+    build_lo_reconstructor,
+    load_reconstructor_calibration,
+    solve_lo_reconstructor,
+)
+from .fitted.sensing import SensingModel, load_sensing_calibration
+from .fitted.sensing_response import SensingPrediction, SensingResponseModel
 from .ho_psf_driven.prediction import (
     HoPsfDrivenDiagnostics,
     HoPsfDrivenPrediction,
@@ -220,6 +220,8 @@ __all__ = [  # noqa: RUF022
     "load_psf_metric_interpolator",
     # Calibrated low-order prediction
     "ClosedLoopModel",
+    "fit_analytical_inputs",
+    "sample_analytical_inputs",
     "HoPsfDrivenPrediction",
     "NumericalLowOrderDistribution",
     "HoPsfDrivenDiagnostics",

@@ -26,13 +26,13 @@ from .contracts import (
     MastselDiagnostics,
     PsfMetricPrediction,
 )
-from .e2e_calibrated.calibration.sensing_response import SensingPrediction
 from .e2e_calibrated.prediction import (
     E2ELowOrderDiagnostics,
     E2ELowOrderPrediction,
     _check_saved_prediction,
     _NgsDiagnostics,
 )
+from .fitted.sensing_response import SensingPrediction
 from .ho_psf_driven.diagnostic_io import (
     _ho_prediction_values,
     _read_ho_prediction,
@@ -90,12 +90,14 @@ def _mastsel_fields(
     return specs
 
 
-def _calibrated_fields(dtype: str, num_ngs: int | None, coma_orders: int = 1) -> dict[str, dict[str, Any]]:
+def _calibrated_fields(dtype: str, num_ngs: int | None, coma_orders: int = 1, blur_components: int = 2) -> dict[str, dict[str, Any]]:
     """Declare E2E diagnostics with known or batch-resolved NGS dimensions."""
     ngs_axis = "num_ngs" if num_ngs is None else num_ngs
     tilt_axes = ("num_ngs", 2) if num_ngs is None else (2 * num_ngs,)
     if coma_orders not in (1, 3):
         raise ValueError("E2E-Calibrated requires one or three coma orders")
+    if blur_components not in (1, 2):
+        raise ValueError("Precomputed Gaussian blur requires one or two components")
     coma_shape = (ngs_axis,) if coma_orders == 1 else (ngs_axis, coma_orders)
     return {
         **_metric_fields(dtype, ngs_axis),
@@ -120,10 +122,10 @@ def _calibrated_fields(dtype: str, num_ngs: int | None, coma_orders: int = 1) ->
         "atmospheric_residual_covariance": _field(dtype, ("num_sci", 2, 2), "mas2"),
         "ho_correction": _field(dtype, ("num_sci", 2, 2), "mas2"),
         "noiseless_covariance": _field(dtype, ("num_sci", 2, 2), "mas2"),
-        "noise_covariance_scales": _field(dtype, (2,), "1"),
-        "displacement_distribution/weights": _field(dtype, (2,), "1"),
+        "noise_covariance_scales": _field(dtype, (blur_components,), "1"),
+        "displacement_distribution/weights": _field(dtype, (blur_components,), "1"),
         "displacement_distribution/covariances": _field(
-            dtype, ("num_sci", 2, 2, 2), "mas2"
+            dtype, ("num_sci", blur_components, 2, 2), "mas2"
         ),
     }
 
@@ -262,7 +264,7 @@ def _read_calibrated_prediction(
     num_ngs = len(values["ngs_metrics"]["ee"])
     coma = values["coma_response_coefficients"]
     coma_orders = coma.shape[1] if coma.ndim == 2 else 1
-    for path, spec in _calibrated_fields(dtype.name, num_ngs, coma_orders).items():
+    for path, spec in _calibrated_fields(dtype.name, num_ngs, coma_orders, len(mixture["weights"])).items():
         value = values
         for name in path.split("/"):
             value = value[name]
@@ -360,6 +362,7 @@ def diagnostic_fields(
     ngs_psf_shape: tuple[int, int] | None = None,
     noise_frames: int | None = None,
     coma_orders: int = 1,
+    blur_components: int = 2,
 ) -> dict[str, dict[str, Any]]:
     """Declare the diagnostics a Hybrid simulation saves for a model and level.
 
@@ -375,6 +378,7 @@ def diagnostic_fields(
         noise_frames: Retained numerical displacement frames for HO debug.
             Omit for Gaussian blur. A mixed batch uses its maximum history length.
         coma_orders: Number of fitted E2E-Calibrated coma orders for debug.
+        blur_components: One for Single Gaussian or two for Dual Gaussian in Precomputed debug.
 
     Returns:
         AO Core field declarations keyed by paths relative to /diagnostics.
@@ -416,7 +420,7 @@ def diagnostic_fields(
         specs.update(
             {
                 f"e2e_calibrated/{name}": spec
-                for name, spec in _calibrated_fields(precision, num_ngs, coma_orders).items()
+                for name, spec in _calibrated_fields(precision, num_ngs, coma_orders, blur_components).items()
             }
         )
     if debug:

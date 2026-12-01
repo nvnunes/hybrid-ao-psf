@@ -16,16 +16,19 @@ from uuid import uuid4
 
 import numpy as np
 
-from ..._io import atomic_output_path
-from .io import _digest, _read_calibration_manifest
+from .._io import atomic_output_path
+from .files import _digest, _read_calibration_manifest
 
 _PRODUCT_VERSIONS = {
-    "hybrid-ao-psf-sensing-calibration": (3, 4),
-    "hybrid-ao-psf-coma-response": (1, 2, 3),
-    "hybrid-ao-psf-covariance-functions": (1, 2, 3, 4),
+    "hybrid-ao-psf-sensing-calibration": (3, 4, 5),
+    "hybrid-ao-psf-coma-response": (1, 2, 3, 5),
+    "hybrid-ao-psf-analytical-samples": (3,),
+    "hybrid-ao-psf-covariance-functions": (1, 2, 3, 4, 5),
 }
 
 _ARRAY_FILE_STEMS = {
+    "hybrid-ao-psf-analytical-samples": "samples",
+    "hybrid-ao-psf-coma-response": "coma-response-interpolators",
     "hybrid-ao-psf-covariance-functions": "covariance-interpolators",
     "hybrid-ao-psf-sensing-calibration": "sensing-calibration-interpolators",
     "hybrid-ao-psf-reconstructor-noise": "reconstructor-noise-interpolator",

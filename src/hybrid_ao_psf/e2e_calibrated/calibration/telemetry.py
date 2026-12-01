@@ -14,9 +14,10 @@ from ao_core.io.ini import read_ini, read_ini_scalar
 from ao_core.models.config import LoopConfig, SourceConfig, TelescopeConfig
 from ao_core.models.control import FixedGainIntegrator
 from astropy import units as u
-from numpy.typing import DTypeLike
+from numpy.typing import ArrayLike, DTypeLike
 
 from ..._units import _angle, _quantity
+from ...fitted.contracts import CalibrationPhotometry, _count
 from .coma import ComaCalibrationMeasurements, _reduce_coma_measurements
 from .config import (
     _SENSING_ASTERISM_COUNT_KEYS,
@@ -25,7 +26,6 @@ from .config import (
     _read_e2e_calibration_configuration,
 )
 from .contracts import (
-    CalibrationPhotometry,
     ComaWavefronts,
     ComaWfsMeasurements,
     ComaWfsSampling,
@@ -33,10 +33,10 @@ from .contracts import (
     ReconstructorNoiseInputs,
     SensingWfsMeasurements,
     SensingWfsSampling,
-    _count,
 )
 from .covariance import (
     CovarianceCalibrationMeasurements,
+    CovarianceCalibrationResult,
     measure_covariance_calibration,
 )
 from .reconstructor import (
@@ -246,6 +246,45 @@ class TelemetryCalibration(_CalibrationWorkflow):
             seed=None,
             grid_precision=grid_precision,
             dtype=dtype,
+        )
+
+    def fit_covariance(
+        self,
+        *,
+        field: ArrayLike,
+        separation: ArrayLike,
+        feedback: ArrayLike,
+        discard: int,
+        checkpoints: str | Path,
+    ) -> CovarianceCalibrationResult:
+        """Fit jointly positive semidefinite blocks with stationary tilt.
+
+        Read the configured covariance telemetry one realization at a time.
+        The pooled tilt variances at zero separation remain fixed. Each
+        zenith plane resumes its latest matching checkpoint when present.
+
+        Args:
+            field: Uniform Cartesian field knots in arcseconds for both axes.
+            separation: Signed Cartesian separation knots in arcseconds, including
+                each field-knot difference and zero.
+            feedback: Dimensionless feedback knots in optical tilt units.
+            discard: Initial saved frames omitted after resetting the filter.
+            checkpoints: Directory for the per-zenith resumable solver state.
+
+        Returns:
+            A float64 covariance model on the common grid and fit diagnostics.
+        """
+        from .covariance_joint_fit import fit_covariance_planes
+
+        return fit_covariance_planes(
+            {angle: plane.covariance_path for angle, plane in self._planes.items()},
+            replace(self._controller, dtype=np.float64),
+            atmosphere=self.configuration.atmosphere,
+            field=field,
+            separation=separation,
+            feedback=feedback,
+            discard=discard,
+            checkpoints=checkpoints,
         )
 
     def measure_covariance(self) -> Iterator[CovarianceCalibrationMeasurements]:

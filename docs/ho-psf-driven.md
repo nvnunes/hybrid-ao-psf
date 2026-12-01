@@ -57,6 +57,20 @@ diagnostics retain float64 calculation values.
 Science-image storage and convolution use the model precision. Changing
 output precision preserves loaded physical state and does not reopen files.
 
+## Sampling And Fitting
+
+`sample_analytical_inputs()` evaluates the Analytical LO inputs on supplied
+grids at one zenith angle. Retain its `samples.json` and companion NPZ
+together. `fit_analytical_inputs()` reads one or more sample directories and
+writes the four fitted LO products. For multiple planes, select the sampled
+zenith angle whose reconstructor noise grid covers the expected signal and
+FWHM range.
+
+The [Python reference](reference/api.md) describes the two stages.
+For [Precomputed prediction](e2e-model.md), pair the fitted products with an
+NGS metric interpolator from the same NGS HO reference PSFs. The fitted
+Analytical products use Single Gaussian.
+
 ## Physical Inputs
 
 The shared AO sections supply telescope diameter, a sampled pupil, nominal

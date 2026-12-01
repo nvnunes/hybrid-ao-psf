@@ -17,7 +17,7 @@ uses the reconstructor prior, and sensing simulation uses both products.
 | --- | --- | --- |
 | Reconstructor | Measure pre-filter centroid noise on a grid of photon counts and spot metrics. Retain measurements for the grid and interpolation checks. | `build_reconstructor_calibration()` fits a `ReconstructorNoiseModel`. |
 | Covariance | Read aligned tilt and coma histories. `measure_covariance_calibration()` filters and measures each zenith plane. | `build_covariance_calibration()` combines the measured planes into `CovarianceFunctions`. The configured build can also check the result against direct loop simulation. |
-| Coma | Read paired wavefronts and measure their WFS response. Retain the batch means at each magnitude and zenith plane. | `build_coma_calibration()` fits a joint `ComaResponseModel`. |
+| Coma | Read paired wavefronts and measure their WFS response. Retain the batch means at each magnitude and zenith plane. | `build_coma_calibration()` fits the coma response and tabulates the three-order fit. |
 | Sensing | Measure zero and signed shifts of fixed WFS spots. Retain the paired draws. | `build_sensing_response()` fits the response and retains noise samples. Simulate command histories with `simulate_sensing_noise()`, then fit the displacement shape with `build_sensing_calibration()` to obtain `SensingModel`. |
 
 Pass a destination when saving each fitted model. Keep the measurements
@@ -296,6 +296,14 @@ and settled windows must agree. Pass both `validation_telemetry` and the fitted
 `reconstructor` to `build_covariance()` to check the atmospheric tilt assembly against direct
 matrix-loop simulation at the feedback grid endpoints.
 
+For HDF5 telemetry with three coma orders, `TelemetryCalibration.fit_covariance()`
+fits all six blocks together on a supplied field and feedback grid. It pools the
+tilt-only blocks by signed separation and holds their zero-separation variances
+fixed while enforcing positive semidefiniteness on the field grid. Coma terms
+still depend on both field directions. The fit saves a checkpoint every 100
+iterations and resumes the latest checkpoint for matching telemetry and grid
+settings. Save the returned product with `save_covariance()`.
+
 The reconstructor prior uses either P×EE and FWHM or separate P, EE and FWHM
 axes. For native acquisition, the point counts specify the length of each
 axis and Hybrid selects the interpolation checks using a fixed seed. The
@@ -311,8 +319,10 @@ The primary-only coma fit estimates scalar and matrix responses with
 wavefront bootstrap and detector-batch diagnostics. The three-order fit
 uses joint least squares on the mean WFS tilts to estimate one scalar per
 coma order. It reports wavefront bootstrap and split-half estimates. Both
-fit the primary magnitude–airmass law. The three-order model interpolates the
-order-5 and order-7 responses in magnitude and airmass.
+fit the primary magnitude–airmass law. For three orders, evaluate the law
+on a magnitude grid and retain the measured order-5 and order-7 values
+at their original knots. Prediction interpolates all three orders in
+magnitude and airmass using a single field-independent response.
 
 Provide at least three distinct zenith planes. The fitted model enforces the
 measured magnitude and zenith ranges. The fit uses each plane's recorded
@@ -368,8 +378,9 @@ covariance and angular pixel scale as quantities.
 
 ## Product Persistence
 
-A saved model consists of a JSON manifest and, when needed, a
-separate array file (`.npz`). Coma coefficients fit entirely in the manifest.
+The Calibrated workflow writes the [shared fitted product format](e2e-model.md#fitted-products).
+Each model consists of a JSON manifest and, when needed, a separate
+array file (`.npz`). The Calibrated coma coefficients fit in the manifest.
 Each family saves its model using
 `save_<family>_calibration()` / `load_<family>_calibration()`. Models have strict
 versioned scientific schemas, canonical units, numerical settings and measured
@@ -382,10 +393,10 @@ array file. Existing manifests still load using their recorded array file filena
 Serialize writers.
 New files respect the process umask and replacement preserves file permissions.
 
-Covariance version 4 stores measured field pairs with a map for the filled
-rectangular grid. The tilt, filtered tilt and filtered coma autocovariances
-each store one triangle per zenith. Cross-covariances retain both field axes
-and all their entries. Prediction reads these tables directly in packed form.
+The joint Calibrated covariance fit stores tilt-only blocks by signed
+separation. The field-pair fit stores these blocks by absolute position.
+Both layouts store coma terms by field pair and pack the symmetric
+field-pair autocovariances. Prediction reads the packed tables directly.
 The `normalized_tables` property expands each requested table for inspection.
 Older dense covariance archives remain readable.
 
@@ -396,7 +407,7 @@ providers can be reused without exposing writable interpolation arrays.
 ## Model Files
 
 `read_calibration_model_files()` returns the manifest and array-file paths and
-checksums for one calibrated model. It verifies the optional relative NPZ
+checksums for one fitted product. It verifies the optional relative NPZ
 `array_file` against `array_file_sha256`. JSON-only models omit both fields.
 Scientific model loaders separately validate schema, units, coefficients and
 ranges.
@@ -436,7 +447,8 @@ from physical acceptance criteria.
 Primary-only covariance and coma NPZ records and fitted products use
 version 2 with a precision declaration. Their three-order counterparts use
 version 3. This includes generic calibration sample NPZs with six coma
-components, covariance and coma measurement NPZs, and the fitted models.
+components and covariance and coma measurement NPZs. The shared gridded
+coma product uses a version-5 JSON manifest and a companion NPZ.
 The covariance tables keep every order pairing and every cross-covariance
 with tilt. Version-1 inputs remain readable. Loaders preserve stored numeric
 values and leave producer precision unspecified when the manifest omits it.

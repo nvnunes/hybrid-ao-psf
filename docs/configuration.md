@@ -146,7 +146,7 @@ Magnitude = [15.0, 16.0, 17.0]
 [hybrid]
 ScienceHOPSFPath = products/science.pkl
 NGSMetricsPath = products/ngs-metrics.pkl
-E2ECalibratedModelPath = products/models
+PrecomputedModelPath = products/models
 ```
 
 Give `Zenith` (field radius) in arcseconds, `Azimuth` and telescope
@@ -160,10 +160,16 @@ and does not accept `clip` on this path. MASTSEL settings, external flux and
 zeropoint inputs are not used. Unsupported `[hybrid]` fields raise.
 
 A shared INI uses one `ScienceHOPSFPath` for both closed-loop paths.
-`E2ECalibratedModelPath` points to the directory containing `reconstructor.json`,
-`covariance.json`, `coma.json` and `sensing.json`. The precomputed path loads those
-models and the separate `NGSMetricsPath` library. It uses the controller and
-photometry settings saved with the fitted models.
+`PrecomputedModelPath` points to an Analytical or Calibrated directory
+containing `reconstructor.json`, `covariance.json`, `coma.json` and
+`sensing.json`. Pair it with the matching `NGSMetricsPath` library. The
+provider uses the controller and photometry settings saved with the fitted models.
+The recorded `E2ECalibratedModelPath` spelling is accepted for existing runs.
+
+Set `NoiseModel = gaussian` for Single Gaussian, or `NoiseModel = dual-gaussian`
+for Dual Gaussian. Dual Gaussian requires a fitted mixture. If `NoiseModel`
+is omitted, the fitted mixture selects Dual Gaussian when present and Single
+Gaussian otherwise.
 The requested wavelength, ZA, directions, magnitudes and feedback strengths
 must lie within the applicable provider/product supports.
 

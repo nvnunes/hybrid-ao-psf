@@ -24,8 +24,10 @@ zeropoint. Hybrid converts magnitudes using MASTSEL geometry and AO Core.
 
 `MastselModel` and `ClosedLoopModel` inherit from `BaseModel`. The closed-loop
 model uses `AnalyticalInputs` to calculate inputs during prediction or
-`PrecomputedInputs` to evaluate fitted products. E2E calibration owns the
-measurements and fits that produce Calibrated products.
+`PrecomputedInputs` to evaluate fitted products. The Analytical builder
+samples AO Core and fits from the retained arrays. E2E calibration owns the
+measurements and fits that produce Calibrated products. Both builders save
+the common fitted products consumed by the same loader.
 
 ## Dependencies
 
@@ -159,9 +161,9 @@ methods write those results to the configured destinations. Common code is
 shared by Python and native CLI workflows. Loaded calibrated products and offline builders require
 neither a native subclass nor native files/software. Numerical kernels have one
 upstream owner; calibration does not depend on downstream correction modules.
-The four calibrated products feed the precomputed provider. Its INI loader
-exposes checked model-file paths and checksums. See
-[Calibrated LO prediction](e2e-model.md) for runtime use and
+The four fitted products and the NGS metric library feed the precomputed
+provider. The INI loader resolves and verifies the prediction files.
+See [Precomputed LO prediction](e2e-model.md) for runtime use and
 [Calibration](calibration.md) for the measurement and fitting contracts.
 
 ## Coordinate And Image Orientation

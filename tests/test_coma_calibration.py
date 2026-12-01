@@ -18,6 +18,33 @@ from hybrid_ao_psf import (
     save_coma_calibration,
     save_coma_measurements,
 )
+from hybrid_ao_psf.fitted.coma import GriddedComaResponse
+
+
+def test_gridded_coma_round_trips_a_single_response_per_position(tmp_path):
+    responses = np.arange(1.0, 13.0).reshape(1, 2, 1, 2, 3)
+    model = GriddedComaResponse.from_samples(
+        zenith=[20.0], x=[0.0, 10.0], y=[0.0], magnitude=[15.0, 17.0],
+        response=responses,
+        photometry=CalibrationPhotometry(photons_per_frame_zeropoint=1e8 * u.photon),
+    )
+    path = tmp_path / "coma.json"
+    save_coma_calibration(model, path)
+    loaded = load_coma_calibration(path)
+    np.testing.assert_array_equal(loaded.arrays["response_mas_per_nm"], responses)
+    for count in (1, 2):
+        actual = loaded.predict(
+            magnitude=np.full(count, 16.0) * u.mag,
+            positions=np.array([[5.0, 0.0], [10.0, 0.0]])[:count] * u.arcsec,
+            zenith_angle=20 * u.deg,
+        )
+        expected = [[5.5, 6.5, 7.5], [8.5, 9.5, 10.5]][:count]
+        np.testing.assert_array_equal(actual.to_value(u.mas / u.nm), expected)
+    header = json.loads(path.read_text())
+    header["version"] = 4
+    path.write_text(json.dumps(header))
+    with pytest.raises(ValueError, match="unsupported .* product schema"):
+        load_coma_calibration(path)
 
 
 def measurement(angle):
@@ -147,20 +174,23 @@ def test_joint_response_fits_correlated_orders_and_round_trips(tmp_path, samples
     save_coma_calibration(model, path)
     loaded = load_coma_calibration(path)
     assert loaded.num_orders == 3
-    response = loaded.predict(magnitude=15 * u.mag, zenith_angle=30 * u.deg)
+    assert isinstance(loaded, GriddedComaResponse)
+    np.testing.assert_array_equal(loaded.arrays["x_arcsec"], [0])
+    np.testing.assert_array_equal(loaded.arrays["y_arcsec"], [0])
+    positions = [[0, 0], [-30, 50]] * u.arcsec
+    response = loaded.predict(
+        magnitude=15 * u.mag, zenith_angle=30 * u.deg, positions=positions,
+    )
     primary = (0.1 + 0.04 * (1 / np.cos(np.deg2rad(30)) - 1)) / (
         1 + 10 ** (0.4 * (15 - 18.5))
     )
-    np.testing.assert_allclose(response.value, [primary, 0.023, -0.012], rtol=3e-6)
-    narrow = replace(
-        loaded.prepare(dtype=np.float32),
-        response_zeniths=np.array([0, 0.01, 0.02]) * u.deg,
-        zenith_range=np.array([0, 0.02]) * u.deg,
+    np.testing.assert_allclose(response.value, [[primary, 0.023, -0.012]] * 2, rtol=3e-6)
+    arrays = dict(loaded.arrays, zenith_deg=np.array([0, 0.01, 0.02]))
+    narrow = replace(loaded.prepare(dtype=np.float32), arrays=arrays)
+    response = narrow.predict(
+        magnitude=15 * u.mag, zenith_angle=0.02 * u.deg, positions=positions,
     )
-    np.testing.assert_allclose(
-        narrow.predict(magnitude=15 * u.mag, zenith_angle=0.02 * u.deg).value[1:],
-        [0.023, -0.012], rtol=3e-6,
-    )
+    np.testing.assert_allclose(response.value[:, 1:], [[0.023, -0.012]] * 2, rtol=3e-6)
     header = json.loads(path.read_text())
     header["version"] = 2
     path.write_text(json.dumps(header))

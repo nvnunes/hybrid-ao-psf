@@ -26,7 +26,7 @@ For MASTSEL, one call:
 `ClosedLoopModel.predict()` uses AO Core for the control solve and
 displacement distribution at the requested science positions. Hybrid
 evaluates the covariance blocks between the two calculations. The
-[precomputed path](e2e-model.md) uses the fitted Gaussian mixture. The
+[precomputed path](e2e-model.md) uses Single Gaussian or a fitted Dual Gaussian mixture. The
 [analytical path](ho-psf-driven.md) uses Single Gaussian or combines noiseless
 Gaussian motion with covariance-matched Numerical Noise samples.
 AO Core's `FullPsfModel` renders the distribution at the science pixel scale.

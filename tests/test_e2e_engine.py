@@ -3,7 +3,7 @@
 import json
 import subprocess
 import sys
-from dataclasses import replace
+from dataclasses import fields, replace
 
 import h5py
 import numpy as np
@@ -13,6 +13,7 @@ from ao_core.stats import PsfMetadata
 from astropy import units as u
 
 from hybrid_ao_psf import (
+    HybridConfiguration,
     HybridRequest,
     LowOrderDistribution,
     LowOrderModel,
@@ -31,6 +32,7 @@ from hybrid_ao_psf import (
     save_psf_interpolator,
     save_psf_metric_interpolator,
     save_reconstructor_calibration,
+    save_result,
     save_sensing_calibration,
     simulate,
     simulate_configuration,
@@ -449,7 +451,7 @@ def test_e2e_prediction_uses_shared_science_library(configured):
     shared_paths = (
         "ScienceHOPSFPath = science.pkl\n"
         "NGSMetricsPath = metrics.pkl\n"
-        "E2ECalibratedModelPath = models\n"
+        "PrecomputedModelPath = models\n"
     )
     observation = observation.replace("[sources_LO]\n", "[sources_LO]\nMagnitudeZeropoint = 1e10\n")
     configured.write_text(settings + observation.replace(
@@ -473,6 +475,35 @@ def test_e2e_prediction_rejects_mixed_path_sections(configured):
         stream.write("ScienceHOPSFPath = different.pkl\n")
     with pytest.raises(ValueError, match="one section for E2E prediction paths"):
         load_model_configuration("precomputed", configured)
+
+
+def test_precomputed_single_gaussian_debug_roundtrip(configured, tmp_path):
+    """Use a calibrated product's covariance with an explicit Single Gaussian."""
+    with configured.open("a") as stream:
+        stream.write("NoiseModel = gaussian\n")
+    config = load_configuration("precomputed", configured)
+    fields = config.diagnostic_fields("debug")
+    assert fields["e2e_calibrated/displacement_distribution/weights"]["shape"] == (1,)
+    result = simulate_configuration(config, diagnostics="debug")
+    restored = load_result(save_result(tmp_path / "single.h5", result))
+    saved = restored.diagnostics.e2e_calibrated
+    np.testing.assert_array_equal(saved.displacement_distribution.weights, [1.0])
+    np.testing.assert_array_equal(saved.diagnostics.noise_covariance_scales, [1.0])
+    np.testing.assert_array_equal(restored.psfs, result.psfs)
+
+
+def test_precomputed_configuration_defaults_to_fitted_mixture(configured):
+    loaded = load_configuration("precomputed", configured)
+    config = HybridConfiguration(**{
+        field.name: getattr(loaded, field.name)
+        for field in fields(loaded)
+        if field.init and field.name != "noise_model"
+    })
+    result = simulate_configuration(config, diagnostics="debug")
+    np.testing.assert_allclose(
+        result.diagnostics.e2e_calibrated.displacement_distribution.weights,
+        [0.7, 0.3],
+    )
 
 
 def test_e2e_configuration_rejects_divergent_metric_paths(configured):

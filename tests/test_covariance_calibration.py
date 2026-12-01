@@ -23,6 +23,7 @@ from hybrid_ao_psf import (
     save_covariance_calibration,
     save_covariance_measurements,
 )
+from hybrid_ao_psf.fitted.covariance_packing import PackedCovarianceGrid
 
 
 def telemetry(zenith=20, realizations=3):
@@ -112,7 +113,7 @@ def measured():
 
 
 def test_shared_controller_is_accepted_without_changing_hybrid_defaults(measured):
-    from hybrid_ao_psf.e2e_calibrated.calibration.products import (
+    from hybrid_ao_psf.fitted.products import (
         controller_header,
         read_controller_header,
     )
@@ -234,6 +235,25 @@ def test_measurement_and_model_roundtrip_unequal_realizations(measured, tmp_path
         load_covariance_calibration(malformed)
 
 
+def test_packed_covariance_reads_only_matching_zenith_planes(monkeypatch):
+    airmass = np.array([1.0, 1.25, 1.5])
+    field = np.array([0.0, 1.0])
+    axes = (airmass, field, field, field, field)
+    grid = PackedCovarianceGrid("C_t_t", axes, np.arange(4).reshape(2, 2), 2)
+    plane_values = np.array([1.0, 2.0, 3.0])[:, None]
+    packed = np.broadcast_to(plane_values, grid.shape)
+    points = np.column_stack((airmass, np.full((3, 4), 0.5)))
+    read_values = grid._values
+
+    def read_matching_planes(packed, plane, row, column):
+        np.testing.assert_array_equal(plane[:, 0, 0], [0, 1, 2])
+        return read_values(packed, plane, row, column)
+
+    monkeypatch.setattr(grid, "_values", read_matching_planes)
+    expected = np.broadcast_to(plane_values[:, None], (3, 2, 2))
+    np.testing.assert_array_equal(grid.evaluate(packed, points), expected)
+
+
 def test_cadence_and_insufficient_settled_window_rejected():
     record = telemetry()
     with pytest.raises(ValueError, match="frame rates"):
@@ -263,7 +283,7 @@ def test_cadence_and_insufficient_settled_window_rejected():
 
 
 def test_rectangular_corner_fill_uses_angular_distance():
-    from hybrid_ao_psf.e2e_calibrated.calibration.covariance_grid import (
+    from hybrid_ao_psf.fitted.covariance_grid import (
         rectangular_mapping,
     )
 

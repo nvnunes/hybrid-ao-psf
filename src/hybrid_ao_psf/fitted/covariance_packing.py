@@ -4,7 +4,7 @@ from itertools import product
 
 import numpy as np
 
-from .covariance_statistics import FUNCTIONS, component_shape
+from .covariance_grid import FUNCTIONS, component_shape
 
 _AUTOCOVARIANCES = {"C_t_t", "C_Tt_Tt", "C_Tc_Tc"}
 
@@ -50,7 +50,7 @@ class PackedCovarianceGrid:
         """Apply the rectangular multilinear weights to packed corner values."""
         points = np.asarray(points, dtype=float)
         nodes = []
-        for axis, coordinate in zip(self.axes, points.T, strict=True):
+        for dimension, (axis, coordinate) in enumerate(zip(self.axes, points.T, strict=True)):
             if len(axis) == 1:
                 nodes.append(((np.zeros(len(points), dtype=np.intp), 1.0),))
                 continue
@@ -58,7 +58,11 @@ class PackedCovarianceGrid:
                 np.searchsorted(axis, coordinate, side="right") - 1, 0, len(axis) - 2
             )
             fraction = (coordinate - axis[lower]) / (axis[lower + 1] - axis[lower])
-            nodes.append(((lower, 1.0 - fraction), (lower + 1, fraction)))
+            if dimension == 0 and np.all((fraction == 0.0) | (fraction == 1.0)):
+                matching_planes = lower + (fraction == 1.0)
+                nodes.append(((matching_planes, 1.0),))
+            else:
+                nodes.append(((lower, 1.0 - fraction), (lower + 1, fraction)))
 
         left_components = np.arange(self.left_components)[None, :, None]
         right_components = np.arange(self.right_components)[None, None, :]

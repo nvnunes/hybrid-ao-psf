@@ -9,7 +9,7 @@ from functools import partial
 
 import numpy as np
 from ao_core.models.config import AtmosphereConfig
-from ao_core.models.lo import DualGaussianBlurModel, LoBlurModel
+from ao_core.models.lo import DualGaussianBlurModel, GaussianBlurModel, LoBlurModel
 from astropy import units as u
 from numpy.typing import DTypeLike, NDArray
 
@@ -25,24 +25,24 @@ from ..contracts import (
     LowOrderModel,
     _freeze_input_files,
 )
-from ..e2e_calibrated.calibration._atmosphere import _check_atmosphere
-from ..e2e_calibrated.calibration.coma import ComaResponseModel, load_coma_calibration
-from ..e2e_calibrated.calibration.covariance import (
-    CovarianceFunctions,
-    load_covariance_calibration,
-)
-from ..e2e_calibrated.calibration.io import CalibrationFile
-from ..e2e_calibrated.calibration.reconstructor import (
-    ReconstructorNoiseModel,
-    _evaluate_reconstructor_covariances,
-    load_reconstructor_calibration,
-)
-from ..e2e_calibrated.calibration.sensing import SensingModel, load_sensing_calibration
 from ..e2e_calibrated.prediction import (
     E2ELowOrderDiagnostics,
     E2ELowOrderPrediction,
     _NgsDiagnostics,
 )
+from ..fitted._atmosphere import _check_atmosphere
+from ..fitted.coma import ComaResponseModel, GriddedComaResponse, load_coma_calibration
+from ..fitted.covariance import (
+    CovarianceFunctions,
+    load_covariance_calibration,
+)
+from ..fitted.files import CalibrationFile
+from ..fitted.reconstructor import (
+    ReconstructorNoiseModel,
+    _evaluate_reconstructor_covariances,
+    load_reconstructor_calibration,
+)
+from ..fitted.sensing import SensingModel, load_sensing_calibration
 from ..interpolation import PsfMetricInterpolator, load_psf_metric_interpolator
 from .model import _AsterismInputs
 
@@ -59,21 +59,23 @@ class PrecomputedInputs:
 
     dtype: DTypeLike = np.float32
     covariance: CovarianceFunctions
-    coma: ComaResponseModel
+    coma: ComaResponseModel | GriddedComaResponse
     sensing: SensingModel
     reconstructor: ReconstructorNoiseModel
     ngs_metrics: PsfMetricInterpolator
+    noise_model: str | None = None
     _input_files: Mapping[str, str] = field(default_factory=dict, repr=False)
 
     @classmethod
     def from_configuration(cls, configuration: HybridConfiguration, *, dtype: DTypeLike) -> PrecomputedInputs:
         """Open the four fitted products and their NGS metrics at the requested precision."""
         if configuration.calibrated_inputs is None:
-            raise ValueError("E2E-Calibrated requires fitted model inputs.")
-        return _load_calibrated_products(
+            raise ValueError("Precomputed prediction requires fitted model inputs.")
+        return _load_fitted_products(
             configuration.calibrated_inputs,
             dtype,
             configuration.atmosphere,
+            configuration.noise_model,
         )
 
     def __post_init__(self):
@@ -81,14 +83,14 @@ class PrecomputedInputs:
         object.__setattr__(self, "dtype", dtype)
         for name, cls in (
             ("covariance", CovarianceFunctions),
-            ("coma", ComaResponseModel),
+            ("coma", (ComaResponseModel, GriddedComaResponse)),
             ("sensing", SensingModel),
             ("reconstructor", ReconstructorNoiseModel),
             ("ngs_metrics", PsfMetricInterpolator),
         ):
             value = getattr(self, name)
             if not isinstance(value, cls):
-                raise TypeError(f"{name} must be {cls.__name__}")
+                raise TypeError(f"invalid fitted {name} product")
             if isinstance(value, CovarianceFunctions) and value.dtype == dtype:
                 continue
             object.__setattr__(
@@ -115,6 +117,7 @@ class PrecomputedInputs:
             != sensing_photometry.photons_per_frame_zeropoint
         ):
             raise ValueError("coma and sensing photometry zeropoints differ")
+        self.sensing.blur_components(self.noise_model)
         object.__setattr__(self, "_input_files", _freeze_input_files(self._input_files))
 
     @property
@@ -187,7 +190,7 @@ class PrecomputedInputs:
             zenith_angle=zenith_angle,
         )
         coma_responses = self.coma.predict(
-            magnitude=ngs_magnitude, zenith_angle=zenith_angle
+            magnitude=ngs_magnitude, zenith_angle=zenith_angle, positions=ngs_positions
         )
         metrics = self.ngs_metrics.evaluate(
             zenith_angle=zenith_angle, x=ngs_positions[:, 0], y=ngs_positions[:, 1]
@@ -216,10 +219,17 @@ class PrecomputedInputs:
                 noise_prior=reconstructor_noise_prior,
             )
 
-        weight = self.sensing.blur.mixture_weight
-        noise_covariance_scales = np.asarray(
-            self.sensing.blur.compute_covariance_scales(len(ngs_positions)), dtype=dtype
-        )
+        if self.sensing.blur_components(self.noise_model) == 1:
+            noise_covariance_scales = np.ones(1, dtype=dtype)
+            blur_model = GaussianBlurModel(dtype=dtype)
+        else:
+            weight = self.sensing.blur.mixture_weight
+            noise_covariance_scales = np.asarray(
+                self.sensing.blur.compute_covariance_scales(len(ngs_positions)), dtype=dtype
+            )
+            blur_model = DualGaussianBlurModel(
+                weights=(weight, 1 - weight), noise_scales=noise_covariance_scales, dtype=dtype,
+            )
         ngs = None
         if debug:
             ngs = _NgsDiagnostics(
@@ -242,9 +252,7 @@ class PrecomputedInputs:
                 science_positions,
                 zenith_angle,
             ),
-            blur_model=DualGaussianBlurModel(
-                weights=(weight, 1 - weight), noise_scales=noise_covariance_scales, dtype=dtype,
-            ),
+            blur_model=blur_model,
             diagnostics=(
                 partial(self._build_diagnostics, ngs, noise_covariance_scales)
                 if ngs is not None else None
@@ -317,11 +325,11 @@ def _evaluate_filtered_covariances(
     )
 
 
-def _load_calibrated_products(config, dtype, atmosphere) -> PrecomputedInputs:
-    """Construct the calibrated model from resolved paths and verify its fitted files."""
+def _load_fitted_products(config, dtype, atmosphere, noise_model) -> PrecomputedInputs:
+    """Construct the provider from resolved paths and verify its fitted files."""
     ngs_metrics_path = config.ngs_metrics
     if ngs_metrics_path is None:
-        raise ValueError("Calibrated prediction requires NGSMetricsPath.")
+        raise ValueError("Precomputed prediction requires NGSMetricsPath.")
     paths = {
         name: getattr(config, name + "_model")
         for name in ("covariance", "coma", "sensing", "reconstructor")
@@ -340,6 +348,7 @@ def _load_calibrated_products(config, dtype, atmosphere) -> PrecomputedInputs:
         reconstructor=load_reconstructor_calibration(paths["reconstructor"]),
         ngs_metrics=load_psf_metric_interpolator(ngs_metrics_path),
         dtype=dtype,
+        noise_model=noise_model,
         _input_files={
             **{f"{name}_model": str(path) for name, path in paths.items()},
             "ngs_metrics": str(ngs_metrics_path),

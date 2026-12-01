@@ -2,8 +2,8 @@
 
 The precomputed provider evaluates four fitted products and supplies
 the inputs to the [closed-loop model](architecture.md#shared-low-order-prediction).
-`model.predict()` returns the centred Dual Gaussian displacement distribution
-and optional covariance diagnostics. `simulate()` applies that distribution
+`model.predict()` returns the selected centred Gaussian displacement
+distribution and optional covariance diagnostics. `simulate()` applies that distribution
 to science HO PSFs.
 
 Precomputed prediction uses one provider for fits to analytical calculations
@@ -37,8 +37,24 @@ The model uses float32 by default. Supply `dtype` when loading it to
 select another precision. `model.prepare(dtype=...)` converts immutable runtime state
 without changing saved products or recovering information lost during earlier
 rounding. Once prepared, prediction performs no file I/O. The loader verifies
-the calibrated model files and NGS metric interpolator. Standalone INI runs record their manifest and interpolator paths under
+the fitted model files and NGS metric interpolator. Standalone INI runs record their manifest and interpolator paths under
 `/simulation`. See [Result files](results.md#run-settings).
+
+## Fitted Products
+
+Both sources use a JSON manifest per product and an NPZ array file where
+required. The loader uses the representation recorded in the manifest.
+Analytical and joint Calibrated covariance fits use signed Cartesian
+separation for tilt-only blocks and absolute field positions for blocks
+involving coma. The Calibrated field-pair fit uses absolute field
+positions for all blocks. Three-order
+coma products use a common interpolator. The Analytical response varies
+with field position. The Calibrated response uses a single field entry
+that applies across the field.
+
+[Analytical sampling and fitting](ho-psf-driven.md#sampling-and-fitting) and
+[E2E calibration](calibration.md) produce these files independently. Load
+each set with its matching NGS HO metrics.
 
 ## Composition
 
@@ -62,13 +78,16 @@ each order's cross-covariance with atmospheric tilt. Covariance and response
 products must supply the same orders.
 
 The atmospheric residual and HO correction add to the noiseless covariance.
-The displacement mixture adds a scaled noise-command covariance to each
-Gaussian component. A noiseless eigenvalue below `-1e-8 mas2` raises.
+Single Gaussian uses the total covariance. Dual Gaussian adds a scaled
+noise-command covariance to each component. Select the blur in the
+[Precomputed configuration](configuration.md#precomputed-configuration).
+A noiseless eigenvalue below `-1e-8 mas2` raises.
 
 ## Prediction Result
 
-`predict()` returns a `displacement_distribution` with narrow and broad
-Gaussian components. The covariance array has shape
+`predict()` returns a `displacement_distribution` with one or two
+Gaussian components. Dual Gaussian lists the narrow component first.
+The covariance array has shape
 `(science, component, 2, 2)`. Use `prediction.displacement_distribution.covariance`
 for the weighted total image-displacement covariance.
 
@@ -83,15 +102,15 @@ With `diagnostics_level="debug"`, the prediction also retains:
 - `diagnostics.covariances` with the science-tilt and command covariances in
   `terms`, the atmospheric residual, HO correction, noiseless covariance and
   noise-command covariance. The HO correction can be indefinite.
-- `diagnostics.noise_covariance_scales` with the narrow and broad noise multipliers.
+- `diagnostics.noise_covariance_scales` with one noise multiplier per component.
 
 All angular covariances use physical x/y axes and mas squared. Coma response
 uses mas per nm OPD. `simulate()` reports angular covariance at
 `result.diagnostics.covariance.ctot` at Validation and Debug levels. Debug
 also exposes the prediction at `result.diagnostics.e2e_calibrated`.
 
-The covariance model can record the nominal zenith atmosphere of the
-telemetry. Hybrid uses that profile and checks any atmospheric fields in the
+The covariance model can record the nominal atmosphere used to build
+the products. Hybrid uses that profile and checks any atmospheric fields in the
 prediction INI against it when loading the model. Fried parameters are compared
 at the same reference wavelength. Zenith coverage is checked for each
 observation. For a model without a recorded profile, use the calibration run's

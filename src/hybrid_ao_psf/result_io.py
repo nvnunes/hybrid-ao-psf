@@ -61,6 +61,7 @@ def _result_diagnostic_fields(
     ngs_psfs = values.get("ho_psf_driven/ngs/psfs")
     history = values.get("ho_psf_driven/displacement_distribution/noise_displacements")
     coma = values.get("e2e_calibrated/coma_response_coefficients")
+    scales = values.get("e2e_calibrated/noise_covariance_scales")
     specs = diagnostic_fields(
         model,
         level,
@@ -70,6 +71,7 @@ def _result_diagnostic_fields(
         ngs_psf_shape=None if ngs_psfs is None else ngs_psfs.shape[-2:],
         noise_frames=None if history is None else len(history),
         coma_orders=coma.shape[1] if coma is not None and coma.ndim == 2 else 1,
+        blur_components=2 if scales is None else len(scales),
     )
     if not configured:
         specs = {path: spec for path, spec in specs.items() if path in values}
