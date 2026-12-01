@@ -166,16 +166,14 @@ containing `reconstructor.json`, `covariance.json`, `coma.json` and
 provider uses the controller and photometry settings saved with the fitted models.
 The recorded `E2ECalibratedModelPath` spelling is accepted for existing runs.
 
-Set `NoiseModel = gaussian` for Single Gaussian, or `NoiseModel = dual-gaussian`
-for Dual Gaussian. Dual Gaussian requires a fitted mixture. Set
-`NoiseModel = fourier` to use `fourier.h5` beside the sensing manifest.
+Set `NoiseModel = gaussian` for Single Gaussian. Set `NoiseModel = fourier`
+to use `fourier.h5` beside the sensing manifest.
 Hybrid reads the neighboring packed tables for each guide star and
 restores the angular scale from the fitted sensing variance. Fourier
 requires square science PSFs. Saved Fourier results support `none` and
 `validation` diagnostics.
 If `NoiseModel` is omitted, Hybrid selects Fourier when `fourier.h5` is
-present. For products without a Fourier bank, it selects Dual Gaussian
-when a fitted mixture is present and Single Gaussian otherwise.
+present and Single Gaussian otherwise.
 The requested wavelength, ZA, directions, magnitudes and feedback strengths
 must lie within the applicable provider/product supports.
 
@@ -203,16 +201,12 @@ bin=../../.conda/bin
 The calibration and prediction commands share `hybrid.ini`. Pass the HDF5
 telemetry directory with `--input` and the fitted-model directory with
 `--output`. See [HDF5 Telemetry](calibration.md#hdf5-telemetry) for the
-filenames and system settings. The
-`[sensing]` keys `OneNGSAsterisms`, `TwoNGSAsterisms`, and
-`ThreeNGSAsterisms` set the counts per zenith angle. `TelemetryCalibration`
-selects asterisms from the sensing grid for the noise-blur fit. The fit requires single- and multi-NGS
-cases. The reader takes the grid axes and measurement counts from the telemetry.
+filenames and system settings. The reader takes the grid axes and measurement
+counts from the telemetry.
 
 The generation script defines the synthetic zenith angles, field radius and
-photon zeropoint. It saves spot EE and FWHM from the `NGSMetricsPath` in
-`hybrid.ini` for `calibrate.py` to use in the blur fit. Prediction uses
-the fitted models listed in `hybrid.ini` and writes `results/hybrid.h5`.
+photon zeropoint. Prediction uses the fitted models and `NGSMetricsPath`
+in `hybrid.ini` and writes `results/hybrid.h5`.
 
 To substitute your own captured files, follow
 [Calibration From HDF5](calibration.md#calibration-from-hdf5).
@@ -237,7 +231,7 @@ MagnitudeZeropoint = 1e10
 [hybrid]
 ScienceHOPSFPath = science.pkl
 NGSHOPSFPath = ngs.pkl
-NoiseModel = numerical
+NoiseModel = sampled
 ```
 
 Use `load_model_configuration("analytical", path, dtype=...)` to resolve model settings independently of an observation.
@@ -255,7 +249,7 @@ metre per second. AO Core applies telescope area scaling and the configured
 LO frame rate when converting magnitudes. Explicit `NumberPhotons` values
 enter the detector calculation directly. Paths resolve relative to the INI.
 Shared source sections provide observation coordinates and wavelengths.
-Sampled Numerical Noise is the default. Set `NoiseModel = gaussian` to use
+Sampled Centroid Error is the default. Set `NoiseModel = gaussian` to use
 Single Gaussian blur. Set `NoiseModel = fourier` to build and apply a
 fresh Fourier table per guide star in memory during prediction.
 
@@ -264,5 +258,5 @@ fresh Fourier table per guide star in memory during prediction.
 positive and negative offsets on both axes. A configured zero contributes one
 zero offset; the default multi-NGS set contains none. These sets
 control the sensing-response calculation, separately for one and multiple NGSs.
-See [Analytical prediction](ho-psf-driven.md) for physical requirements,
+See [Analytical prediction](analytical.md) for physical requirements,
 preparation reuse and precision exceptions.

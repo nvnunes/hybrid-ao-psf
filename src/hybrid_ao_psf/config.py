@@ -32,6 +32,7 @@ from ._sensing_offsets import (
     _read_sensing_displacement_sets,
 )
 from ._validation import validate_psf_dtype
+from .analytical.noise import _noise_frames
 from .contracts import (
     DiagnosticsLevel,
     HybridRequest,
@@ -41,12 +42,11 @@ from .contracts import (
 )
 from .fitted.files import read_calibration_model_files
 from .fitted.paths import _PREDICTION_PATHS, FittedModelPaths, read_fitted_paths
-from .ho_psf_driven.noise import _noise_frames
 from .interpolation import load_psf_metric_interpolator
 from .psf_library import _load_psf_source
 
 _HYBRID_SECTION = "hybrid"
-_HO_PSF_DRIVEN_SETTINGS = frozenset({
+_ANALYTICAL_SETTINGS = frozenset({
     "NGSHOPSFPath",
     "NGSMagZeropoint",
     "NoiseModel",
@@ -73,18 +73,17 @@ class HybridConfiguration(Configuration):
         non_psd_policy: Covariance conditioning policy for MASTSEL.
         science_psf_file: Optional science PSF file to bind to the model.
         ngs_metric_file: NGS metric library for MASTSEL or E2E-Calibrated.
-            HO PSF-Driven uses NGS images instead.
+            Analytical uses NGS images instead.
         source: Source INI path for resolving relative file references, when available.
         dtype: Float32 or float64 model output precision, supplied by the caller.
             Physical HO calculations stay float64.
         base_config: Source INI text.
-        ngs_magnitude_zeropoint: MASTSEL/HO PSF-Driven zero-magnitude flux
+        ngs_magnitude_zeropoint: MASTSEL/Analytical zero-magnitude flux
             before WFS area scaling, in photon per square metre per second.
-        ngs_psf_file: NGS PSF library or interpolator path for HO PSF-Driven.
-        noise_model: Analytical blur is numerical by default and also accepts
-            gaussian or fourier. Precomputed blur accepts gaussian, dual-gaussian
-            or fourier. With a Fourier bank present, Fourier is the default.
-            Otherwise the sensing product determines the Gaussian default.
+        ngs_psf_file: NGS PSF library or interpolator path for Analytical.
+        noise_model: Analytical blur uses Sampled Centroid Error by default and also accepts
+            gaussian or fourier. Precomputed blur defaults to Fourier when
+            a fitted bank is present and to Single Gaussian otherwise.
         one_ngs_displacements: Signed-axis displacement magnitudes in mas for
             measuring sensing responses with one NGS; a configured zero appears once.
         multi_ngs_displacements: Displacement magnitudes in mas for multiple NGSs.
@@ -116,12 +115,16 @@ class HybridConfiguration(Configuration):
         super().__post_init__()
         object.__setattr__(self, "dtype", validate_psf_dtype(self.dtype))
         if self.lo_model is LowOrderModel.ANALYTICAL and self.noise_model is None:
-            object.__setattr__(self, "noise_model", "numerical")
-        if self.lo_model is LowOrderModel.PRECOMPUTED and self.calibrated_inputs is not None:
-            if self.ngs_metric_file != self.calibrated_inputs.ngs_metrics:
+            object.__setattr__(self, "noise_model", "sampled")
+        if self.lo_model is LowOrderModel.PRECOMPUTED:
+            if self.noise_model not in (None, "gaussian", "fourier"):
+                raise ValueError("Precomputed NoiseModel must be gaussian or fourier.")
+            inputs = self.calibrated_inputs
+            if inputs is not None and self.ngs_metric_file != inputs.ngs_metrics:
                 raise ValueError("E2E ngs_metric_file must match calibrated_inputs.ngs_metrics.")
-            if self.noise_model is None and self.calibrated_inputs.fourier_tables.is_file():
-                object.__setattr__(self, "noise_model", "fourier")
+            if self.noise_model is None:
+                has_fourier = inputs is not None and inputs.fourier_tables.is_file()
+                object.__setattr__(self, "noise_model", "fourier" if has_fourier else "gaussian")
         if self.lo_model is LowOrderModel.MASTSEL and self.mastsel_ini:
             native = parse_ini(self.mastsel_ini)
             if native.has_option("telescope", "windPsdFile"):
@@ -138,7 +141,7 @@ class HybridConfiguration(Configuration):
             raise ValueError("PSF prediction requires a science PSF library.")
         if self.lo_model is LowOrderModel.ANALYTICAL:
             if self.ngs_psf_file is None:
-                raise ValueError("HO PSF-Driven prediction requires an NGS PSF library.")
+                raise ValueError("Analytical prediction requires an NGS PSF library.")
         elif self.ngs_metric_file is None:
             raise ValueError("PSF prediction requires an NGS metric library.")
 
@@ -158,7 +161,7 @@ class HybridConfiguration(Configuration):
         """Return a SHA-256 checksum of the selected model's prediction inputs.
 
         Hash the configured science and NGS libraries in role order. MASTSEL
-        includes its optional native wind PSD file. HO PSF-Driven
+        includes its optional native wind PSD file. Analytical
         also includes the resolved pupil amplitude and pitch. E2E-Calibrated
         includes its fitted manifests after verifying their array files.
         A selected Fourier bank is hashed as a prediction input.
@@ -176,7 +179,7 @@ class HybridConfiguration(Configuration):
 
         if self.lo_model is LowOrderModel.ANALYTICAL:
             if self.pupil is None:
-                raise ValueError("HO PSF-Driven requires the configured sampled pupil")
+                raise ValueError("Analytical requires the configured sampled pupil")
             checksum.update(np.asarray(self.pupil.pitch.to_value(u.m), dtype="<f8").tobytes())
             checksum.update(np.ascontiguousarray(self.pupil.amplitude, dtype="<f8"))
         elif self.lo_model is LowOrderModel.PRECOMPUTED:
@@ -205,28 +208,21 @@ class HybridConfiguration(Configuration):
         self._validate_saved_diagnostics(level)
         science_shape = ngs_shape = frames = None
         coma_orders = 1
-        blur_components = 2
         if level is DiagnosticsLevel.DEBUG:
             self._check_prediction_paths()
             science_shape = BaseModel.load_science_psfs(self.science_psf_file, self.dtype).psf_shape
             if self.lo_model is LowOrderModel.ANALYTICAL:
                 ngs_shape = _load_psf_source(self.ngs_psf_file, dtype=np.float64).psf_shape
-                if self.noise_model == "numerical":
+                if self.noise_model == "sampled":
                     frames = _noise_frames()
             elif self.lo_model is LowOrderModel.PRECOMPUTED:
                 from .fitted.coma import load_coma_calibration
-                from .fitted.sensing import load_sensing_calibration
 
                 coma_orders = load_coma_calibration(self.calibrated_inputs.coma_model).num_orders
-                if self.noise_model != "gaussian":
-                    sensing = load_sensing_calibration(self.calibrated_inputs.sensing_model)
-                    blur_components = sensing.blur_components(self.noise_model)
-                else:
-                    blur_components = 1
         return diagnostic_fields(
             self.lo_model, level, dtype=self.dtype, psf_shape=science_shape,
             ngs_psf_shape=ngs_shape, noise_frames=frames,
-            coma_orders=coma_orders, blur_components=blur_components,
+            coma_orders=coma_orders,
         )
 
     @property
@@ -324,8 +320,6 @@ def _calibrated_model_configuration(source, physical, dtype):
         raise ValueError("E2E-calibrated configuration requires NonPSDPolicy = error.")
     inputs = read_fitted_paths(parser, source.path)
     noise_model = parser.get("hybrid", "NoiseModel", fallback=None)
-    if noise_model not in (None, "gaussian", "dual-gaussian", "fourier"):
-        raise ValueError("Precomputed NoiseModel must be gaussian, dual-gaussian or fourier.")
     return HybridConfiguration.from_config(
         physical, lo_model=LowOrderModel.PRECOMPUTED, source=source.path, base_config=source.text,
         dtype=dtype, calibrated_inputs=inputs,
@@ -488,7 +482,7 @@ def _calibrated_observation(ini_source: IniSource, configuration: HybridConfigur
     hybrid_section = ini_source.parser[_HYBRID_SECTION]
     allowed = {
         "NonPSDPolicy",
-    } | _PREDICTION_PATHS.keys() | _HO_PSF_DRIVEN_SETTINGS
+    } | _PREDICTION_PATHS.keys() | _ANALYTICAL_SETTINGS
     unknown = set(hybrid_section) - allowed
     if unknown:
         raise ValueError(
@@ -537,14 +531,14 @@ def _decode_ho_model_configuration(ini_source, physical, *, dtype):
     allowed = {
         "Precision",
         "ScienceHOPSFPath",
-    } | _HO_PSF_DRIVEN_SETTINGS | _PREDICTION_PATHS.keys()
+    } | _ANALYTICAL_SETTINGS | _PREDICTION_PATHS.keys()
     if set(section) - allowed:
         raise ValueError(
-            f"Unsupported HO PSF-Driven [hybrid] keys: {sorted(set(section) - allowed)}"
+            f"Unsupported Analytical [hybrid] keys: {sorted(set(section) - allowed)}"
         )
     noise_model = section.get("NoiseModel")
-    if noise_model not in (None, "gaussian", "numerical", "fourier"):
-        raise ValueError("hybrid.NoiseModel must be gaussian, numerical or fourier")
+    if noise_model not in (None, "gaussian", "sampled", "fourier"):
+        raise ValueError("hybrid.NoiseModel must be gaussian, sampled or fourier")
     actuation = (
         read_ini_scalar(section, "LOActuationGain", label="hybrid.LOActuationGain")
         if "LOActuationGain" in section
@@ -572,7 +566,7 @@ def _decode_ho_model_configuration(ini_source, physical, *, dtype):
             section, "NGSMagZeropoint", label="hybrid.NGSMagZeropoint"
         ) * _ZEROPOINT_UNIT
     if zeropoint is None:
-        raise ValueError("HO PSF-Driven requires [sources_LO] MagnitudeZeropoint.")
+        raise ValueError("Analytical requires [sources_LO] MagnitudeZeropoint.")
     return HybridConfiguration.from_config(
         physical,
         request=None,
@@ -608,7 +602,7 @@ def _ho_observation(configuration: HybridConfiguration) -> HybridConfiguration:
         or science.wavelengths.size != 1
     ):
         raise ValueError(
-            "HO PSF-Driven requires science directions and one science wavelength"
+            "Analytical requires science directions and one science wavelength"
         )
     if (
         ngs is None
@@ -617,7 +611,7 @@ def _ho_observation(configuration: HybridConfiguration) -> HybridConfiguration:
         or telescope.zenith_angle is None
     ):
         raise ValueError(
-            "HO PSF-Driven requires NGS directions and telescope.ZenithAngle"
+            "Analytical requires NGS directions and telescope.ZenithAngle"
         )
     detector = configuration.low_order_detector
     photons = None if detector is None else detector.photons_per_frame

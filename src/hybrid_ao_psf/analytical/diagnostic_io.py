@@ -1,4 +1,4 @@
-"""AO Core declarations and physical values for HO PSF-Driven debug records."""
+"""AO Core declarations and physical values for Analytical debug records."""
 
 from __future__ import annotations
 
@@ -11,10 +11,10 @@ from ao_core.models.residual import (
 from astropy import units as u
 
 from .._lo_model import _LowOrderCovariances
-from ..contracts import LowOrderDistribution, NumericalLowOrderDistribution
+from ..contracts import LowOrderDistribution, SampledCentroidErrorDistribution
 from .prediction import (
-    HoPsfDrivenDiagnostics,
-    HoPsfDrivenPrediction,
+    AnalyticalDiagnostics,
+    AnalyticalPrediction,
     _HoControlDiagnostics,
     _HoNgsDiagnostics,
     _HoOpticalDiagnostics,
@@ -42,7 +42,7 @@ def _check_ho_prediction(prediction):
     """Check saved covariances, control and the applied Gaussian distribution."""
     diagnostic = prediction.diagnostics
     if diagnostic is None:
-        raise ValueError("HO PSF-Driven debug output requires diagnostics")
+        raise ValueError("Analytical debug output requires diagnostics")
     dtype = prediction.displacement_distribution.dtype
     tolerance = max(1e-10, 32 * np.finfo(dtype).eps)
     control, ngs, cov = diagnostic.control, diagnostic.ngs, diagnostic.covariances
@@ -53,7 +53,7 @@ def _check_ho_prediction(prediction):
         or ngs.coma_response_coefficients.shape != (count, 3)
         or ngs.reconstructor_noise_covariance.shape != (2 * count, 2 * count)
     ):
-        raise ValueError("HO PSF-Driven NGS diagnostics have inconsistent dimensions")
+        raise ValueError("Analytical NGS diagnostics have inconsistent dimensions")
     for value in (
         ngs.pixel_scale,
         ngs.photons_per_frame,
@@ -63,7 +63,7 @@ def _check_ho_prediction(prediction):
     ):
         if value.shape != (count,) or np.any(value.value <= 0):
             raise ValueError(
-                "HO PSF-Driven NGS diagnostics require positive per-star quantities"
+                "Analytical NGS diagnostics require positive per-star quantities"
             )
     for value in (
         ngs.psfs,
@@ -75,7 +75,7 @@ def _check_ho_prediction(prediction):
     ):
         if value.dtype != np.dtype(np.float64):
             raise ValueError(
-                "HO PSF-Driven diagnostics must retain float64 calculation precision"
+                "Analytical diagnostics must retain float64 calculation precision"
             )
     if not np.allclose(
         control.feedback,
@@ -84,18 +84,18 @@ def _check_ho_prediction(prediction):
         atol=1e-8,
     ):
         raise ValueError(
-            "HO PSF-Driven feedback disagrees with its reconstructor and gains"
+            "Analytical feedback disagrees with its reconstructor and gains"
         )
     control.scalar_feedback.validate(control.feedback)
     if not np.isclose(
         control.effective_gain, control.gain * control.actuation_gain, rtol=tolerance
     ):
-        raise ValueError("HO PSF-Driven effective gain disagrees with its gain factors")
+        raise ValueError("Analytical effective gain disagrees with its gain factors")
     residual = assemble_tilt_residual_covariances(
         cov.terms, command_noise=cov.noise_command
     )
     distribution = prediction.displacement_distribution
-    if isinstance(distribution, NumericalLowOrderDistribution) and (
+    if isinstance(distribution, SampledCentroidErrorDistribution) and (
         not np.allclose(
             distribution.noiseless_covariance.value,
             cov.noiseless.value,
@@ -120,7 +120,7 @@ def _check_ho_prediction(prediction):
     ):
         if not np.allclose(value.value, expected.value, rtol=tolerance, atol=1e-8):
             raise ValueError(
-                "HO PSF-Driven saved covariance composition is inconsistent"
+                "Analytical saved covariance composition is inconsistent"
             )
 
 
@@ -167,7 +167,8 @@ def _ho_prediction_values(prediction):
     for name in ("atmospheric_residual", "ho_correction", "noiseless", "noise_command"):
         values[f"covariances/{name}"] = getattr(d.covariances, name)
     distribution = prediction.displacement_distribution
-    if isinstance(distribution, NumericalLowOrderDistribution):
+    if isinstance(distribution, SampledCentroidErrorDistribution):
+        # Keep the discriminator used by existing debug result files.
         values["displacement_distribution/model"] = "numerical"
         for name in ("noiseless_covariance", "noise_covariance", "noise_displacements"):
             values[f"displacement_distribution/{name}"] = getattr(distribution, name)
@@ -184,7 +185,7 @@ def _read_ho_prediction(values, dtype):
     """Restore a self-contained typed prediction and check its scientific terms."""
     if "reconstructor_noise_variance_multiplier" not in values["optical"]:
         raise ValueError(
-            "HO PSF-Driven optical diagnostics require "
+            "Analytical optical diagnostics require "
             "reconstructor_noise_variance_multiplier; regenerate the result "
             "with the current model."
         )
@@ -216,7 +217,7 @@ def _read_ho_prediction(values, dtype):
     terms = TiltCommandCovariances(**cov["terms"])
     distribution = values["displacement_distribution"]
     if distribution["model"] == "numerical":
-        displacement = NumericalLowOrderDistribution(
+        displacement = SampledCentroidErrorDistribution(
             noiseless_covariance=distribution["noiseless_covariance"],
             noise_covariance=distribution["noise_covariance"],
             noise_displacements=distribution["noise_displacements"],
@@ -229,10 +230,10 @@ def _read_ho_prediction(values, dtype):
             dtype=dtype,
         )
     else:
-        raise ValueError("Unrecognized HO PSF-Driven displacement distribution")
-    prediction = HoPsfDrivenPrediction(
+        raise ValueError("Unrecognized Analytical displacement distribution")
+    prediction = AnalyticalPrediction(
         displacement_distribution=displacement,
-        diagnostics=HoPsfDrivenDiagnostics(
+        diagnostics=AnalyticalDiagnostics(
             optical=_HoOpticalDiagnostics(**values["optical"]),
             ngs=_HoNgsDiagnostics(**ngs),
             control=control,

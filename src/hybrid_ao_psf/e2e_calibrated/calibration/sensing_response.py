@@ -26,7 +26,7 @@ from .sensing_measurements import SensingCalibrationMeasurements
 
 @dataclass(frozen=True, init=False, eq=False)
 class SensingResponseResult:
-    """Prepared response model and paired dimensionless noise samples for offline simulation.
+    """Prepared response model with optional paired noise samples for offline simulation.
 
     Build from reusable WFS measurements with build_sensing_response. Noise samples
     preserve the accepted conditional whitening at their configured precision;
@@ -52,7 +52,7 @@ class SensingResponseResult:
     @property
     def measured_point_count(self) -> int:
         """Return the number of measured direction/magnitude/zenith combinations."""
-        return len(self._noise_samples)
+        return int(np.count_nonzero(self.model._arrays["measured_mask"]))
 
     def prepare(self, *, dtype: DTypeLike = np.float32) -> SensingResponseResult:
         """Copy model and noise samples at one precision; reject collapsed measurement points.
@@ -221,8 +221,8 @@ def _displacement_indices(amplitudes, displacement_sets):
     return tuple(selections)
 
 
-def _response_over_displacements(item, rows, offsets, include_zero):
-    """Fit the scalar gain and whiten the equal-offset mixture of noise pairs."""
+def _response_over_displacements(item, rows, offsets, include_zero, *, retain_noise_samples=True):
+    """Fit gain and variance across offsets and optionally whiten the paired draws."""
     shifted = item.samples.shifted.value[rows]
     means = shifted.mean(axis=1)
     gain = np.sum(offsets * means) / np.sum(offsets**2)
@@ -233,6 +233,8 @@ def _response_over_displacements(item, rows, offsets, include_zero):
         blocks = (zero - zero.mean(0), *blocks)
     covariance = sum(block.T @ block / len(block) for block in blocks) / len(blocks)
     variance = np.trace(covariance) / 2
+    if not retain_noise_samples:
+        return gain, variance, None
     pooled = np.concatenate(blocks)
     white = np.linalg.solve(np.linalg.cholesky(covariance), pooled.T).T
     return gain, variance, _immutable_array(white, item.dtype)
@@ -245,13 +247,13 @@ def build_sensing_response(
     magnitude_intervals: u.Quantity | None = None,
     displacement_sets: tuple[tuple[float, ...], tuple[float, ...]] | None = None,
     dtype: DTypeLike = np.float32,
+    retain_noise_samples: bool = True,
 ) -> SensingResponseResult:
     """Build scalar gain/log-variance tables and noise samples without native access.
 
     Stream captured points, requiring unique coordinates and compatible numerical
     sampling, photometry and controller settings. Preserve gaps unless explicit
-    intervals declare calibrated nonuniform magnitude spacing. The runtime
-    sensing product is not ready to save until its noise-shape fit is complete.
+    intervals declare calibrated nonuniform magnitude spacing.
 
     Args:
         measurements: Compatible raw WFS measurements over field and magnitude.
@@ -261,18 +263,19 @@ def build_sensing_response(
             spacing mark gaps in the interpolation range.
         displacement_sets: Nonnegative signed-axis shift amplitudes in mas for
             the separate one- and multi-NGS fits. Wide-shift captures default to
-            the same sets as HO PSF-Driven. Local-shift captures use the
+            the same sets as Analytical. Local-shift captures use the
             single-response recipe when no sets are supplied.
         dtype: Calculation precision, either float32 or float64.
+        retain_noise_samples: Keep the paired draws for offline noise simulation.
 
     Returns:
-        A gain and variance provider with retained noise samples for simulation.
+        A gain and variance provider with paired samples when requested.
 
     Raises:
         ValueError: If measurements conflict or leave required grid points unmeasured.
     """
     dtype = validate_psf_dtype(dtype)
-    rows = []
+    rows = {}
     noise_samples = {}
     spot_metrics = {}
     first = None
@@ -326,7 +329,7 @@ def build_sensing_response(
             *map(float, item.position.value),
             float(item.magnitude.value),
         )
-        if point in noise_samples:
+        if point in rows:
             raise ValueError("duplicate sensing calibration point")
         if item.ee is not None:
             metrics = float(item.ee.value), float(item.fwhm.value)
@@ -335,26 +338,33 @@ def build_sensing_response(
                     "Spot metrics must match across magnitudes at a direction."
                 )
         if selections:
-            fits = [_response_over_displacements(item, *selection) for selection in selections]
+            fits = [
+                _response_over_displacements(
+                    item, *selection, retain_noise_samples=retain_noise_samples
+                )
+                for selection in selections
+            ]
             gain, variance, white = zip(*fits, strict=True)
         else:
             stats = item.statistics()
             gain, variance = stats.gain, stats.variance.value
-            white = stats.white.value.copy()
-            white -= white.mean(0)
-            white = np.linalg.solve(
-                np.linalg.cholesky(white.T @ white / len(white)), white.T
-            ).T
-            white = _immutable_array(white, dtype)
+            if retain_noise_samples:
+                white = stats.white.value.copy()
+                white -= white.mean(0)
+                white = np.linalg.solve(
+                    np.linalg.cholesky(white.T @ white / len(white)), white.T
+                ).T
+                white = _immutable_array(white, dtype)
         gain = np.asarray(gain, dtype=dtype)
         variance = np.asarray(variance, dtype=dtype)
         if not np.isfinite(gain).all() or not np.isfinite(variance).all() or np.any(gain <= 0) or np.any(variance <= 0):
             raise ValueError("positive measured sensing gains/variances required")
-        noise_samples[point] = white
-        rows.append((point, gain, variance))
+        if retain_noise_samples:
+            noise_samples[point] = white
+        rows[point] = gain, variance
     if not rows:
         raise ValueError("no sensing calibration measurements")
-    values = np.asarray([point for point, _, _ in rows], dtype=dtype)
+    values = np.asarray(tuple(rows), dtype=dtype)
     angles = np.unique(values[:, 0])
     x = np.unique(values[:, 1])
     y = np.unique(values[:, 2])
@@ -364,7 +374,7 @@ def build_sensing_response(
     gain = np.zeros(table_shape, dtype=dtype)
     variance = np.zeros(table_shape, dtype=dtype)
     measured_mask = np.zeros(shape, bool)
-    for point, gains, variances in rows:
+    for point, (gains, variances) in rows.items():
         index = tuple(
             int(np.searchsorted(axis, value))
             for axis, value in zip((angles, x, y, mag), point, strict=True)

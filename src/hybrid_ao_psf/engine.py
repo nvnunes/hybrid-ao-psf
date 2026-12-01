@@ -13,12 +13,14 @@ from io import StringIO
 
 import numpy as np
 from ao_core.models import FullPsfModel
+from ao_core.models.lo import LowOrderDistribution
 from ao_core.models.optics import apply_finite_fov_otfs, image_plane_gaussian_otf
 from astropy import units as u
 from numpy.typing import DTypeLike
 
 from ._units import quantity_value
 from ._validation import validate_psf_dtype
+from .analytical.prediction import AnalyticalPrediction
 from .closed_loop.model import ClosedLoopModel
 from .contracts import (
     CTOT_PSD_TOLERANCE_NM2,
@@ -38,7 +40,6 @@ from .contracts import (
     _jitter_from_ctot,
     _psd_valid_mask,
 )
-from .ho_psf_driven.prediction import HoPsfDrivenPrediction
 from .mastsel.model import (
     MastselModel,
     _capture_mastsel,
@@ -114,22 +115,28 @@ def _simulate_mastsel(
 ) -> HybridResult:
     """Evaluate the MASTSEL covariance and apply its conditioned Gaussian blur."""
     prediction = _predict_mastsel(request, model)
-    psfs = np.array(science.psfs, dtype=model.dtype, copy=True)
-    apply_ctot_blur(
-        psfs,
-        prediction.ctot_wavefront,
-        pixel_scale=science.pixel_scale,
-        angle_to_wavefront_scale=prediction.angle_to_wavefront_scale,
+    active = psd_valid_mask(prediction.ctot_wavefront)
+    covariance = prediction.ctot.copy()
+    covariance[~active] = 0
+    distribution = LowOrderDistribution(
+        weights=np.ones(1, dtype=model.dtype),
+        covariances=covariance[:, None],
+        dtype=model.dtype,
     )
+    psfs = FullPsfModel.apply_blur(
+        ho_psfs=science.psfs,
+        pixel_scale=science.pixel_scale,
+        displacement_distribution=distribution,
+    )
+    # Retain the input pixels exactly where MASTSEL skips blur.
+    np.copyto(psfs, science.psfs, where=~active[:, None, None])
     diagnostics = None
     if diagnostics_level is not DiagnosticsLevel.NONE:
         debug = diagnostics_level is DiagnosticsLevel.DEBUG
         diagnostics = HybridDiagnostics(
             covariance=CovarianceDiagnostics(
                 ctot=prediction.ctot,
-                psd_valid_mask=_displacement_psd_mask(
-                    prediction.ctot, prediction.ctot_wavefront
-                ),
+                psd_valid_mask=active,
                 psd_clipped=prediction.psd_clipped,
             ),
             mastsel=MastselDiagnostics(
@@ -266,12 +273,12 @@ def _simulate_closed_loop(request, science, model, diagnostics_level):
     diagnostics = None
     if diagnostics_level is not DiagnosticsLevel.NONE:
         debug = diagnostics_level is DiagnosticsLevel.DEBUG
-        analytical = isinstance(prediction, HoPsfDrivenPrediction)
+        analytical = isinstance(prediction, AnalyticalPrediction)
         diagnostics = HybridDiagnostics(
             covariance=CovarianceDiagnostics(
                 ctot=covariance, psd_valid_mask=_displacement_psd_mask(covariance)
             ),
-            ho_psf_driven=prediction if debug and analytical else None,
+            analytical=prediction if debug and analytical else None,
             e2e_calibrated=prediction if debug and not analytical else None,
             psfs_ho=science.psfs if debug else None,
         )

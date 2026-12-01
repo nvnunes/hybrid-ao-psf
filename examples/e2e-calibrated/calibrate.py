@@ -29,15 +29,10 @@ def main(ini: Path, telemetry: Path, output: Path) -> None:
     coma = calibration.fit_coma()
     print(f"Saved {calibration.save_coma(coma, output=output)}")
 
-    response = calibration.build_sensing_response(calibration.read_sensing())
-    displacements = calibration.simulate_sensing_noise(
-        response,
-        calibration.sensing_noise_requests(response),
-        covariance=covariance.model,
-        reconstructor=reconstructor.model,
+    response = calibration.build_sensing_response(
+        calibration.read_sensing(), retain_noise_samples=False,
     )
-    sensing = calibration.build_sensing(response, displacements)
-    print(f"Saved {calibration.save_sensing(sensing, output=output)}")
+    print(f"Saved {calibration.save_sensing(response, output=output)}")
 
 
 if __name__ == "__main__":

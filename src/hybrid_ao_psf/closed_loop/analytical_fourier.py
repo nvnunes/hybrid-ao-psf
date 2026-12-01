@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 from astropy import units as u
 
+from ..analytical.noise import _noise_frames
 from ..fitted.fourier import (
     FOURIER_FREQUENCY_BAND,
     FOURIER_FREQUENCY_SPACING,
@@ -16,7 +17,6 @@ from ..fitted.fourier import (
     _packed_centroid_table,
     save_fourier_tables,
 )
-from ..ho_psf_driven.noise import _noise_frames
 from .analytical import AnalyticalInputs
 
 _provider = None

@@ -34,8 +34,8 @@ from hybrid_ao_psf import (
     save_result,
     simulate,
 )
+from hybrid_ao_psf.analytical._preparation_cache import _PreparationCache
 from hybrid_ao_psf.closed_loop.analytical import AnalyticalInputs
-from hybrid_ao_psf.ho_psf_driven._preparation_cache import _PreparationCache
 
 
 def analytical_model(configuration, *, dtype=None, science_psfs=None, cache_dir=None):
@@ -155,7 +155,7 @@ def test_bound_zeropoint_is_independent_of_caller_quantities(physical_model):
 
     def predicted_photons():
         result = simulate(config.request, lo_model=model, diagnostics="debug")
-        return result.diagnostics.ho_psf_driven.diagnostics.ngs.photons_per_frame
+        return result.diagnostics.analytical.diagnostics.ngs.photons_per_frame
 
     baseline = predicted_photons()
     supplied *= 2
@@ -198,7 +198,7 @@ def test_prediction_is_physical_and_self_contained(
     )
     model = analytical_model(config, dtype=dtype, science_psfs=provider)
     result = simulate(request, lo_model=model, diagnostics="debug")
-    prediction = result.diagnostics.ho_psf_driven
+    prediction = result.diagnostics.analytical
     diagnostic = prediction.diagnostics
     assert result.psfs.dtype == dtype
     assert prediction.displacement_distribution.dtype == dtype
@@ -227,11 +227,11 @@ def test_prediction_is_physical_and_self_contained(
     loaded = load_result(path)
     np.testing.assert_array_equal(loaded.psfs, result.psfs)
     np.testing.assert_array_equal(
-        loaded.diagnostics.ho_psf_driven.displacement_distribution.covariance,
+        loaded.diagnostics.analytical.displacement_distribution.covariance,
         prediction.displacement_distribution.covariance,
     )
     with h5py.File(path) as saved:
-        assert "diagnostics/ho_psf_driven/ngs/psfs" in saved
+        assert "diagnostics/analytical/ngs/psfs" in saved
 
 
 def test_physical_calculation_and_cached_state_retain_reference_precision(
@@ -314,7 +314,7 @@ def test_zenith_states_share_fixed_coma_fourier_response(physical_model):
     assert model.inputs._at_zenith(20 * u.deg) is za20
 
 
-@pytest.mark.parametrize("noise_mode", ["gaussian", "numerical"])
+@pytest.mark.parametrize("noise_mode", ["gaussian", "sampled"])
 @pytest.mark.parametrize("photometry", ["magnitude", "photon_counts"])
 def test_prediction_reuses_prepared_zenith_and_centroid_tables(
     physical_model, noise_mode, photometry, monkeypatch
@@ -364,7 +364,7 @@ def test_disk_cache_reuses_preparation_and_solution_across_noise_modes(
     assert len(list(cache.glob("zenith-*.npz"))) == 1
     assert len(list(cache.glob("low-order-*.npz"))) == 1
 
-    numerical = replace(config, noise_model="numerical")
+    numerical = replace(config, noise_model="sampled")
     reference = simulate(
         request, lo_model=analytical_model(numerical, science_psfs=provider)
     )
@@ -622,23 +622,23 @@ def test_prediction_inputs_checksum_tracks_the_pupil_at_the_same_path(physical_i
     assert checksum() != original
 
 
-@pytest.mark.parametrize("noise_mode", ["gaussian", "numerical"])
+@pytest.mark.parametrize("noise_mode", ["gaussian", "sampled"])
 def test_ini_runs_with_standard_physical_sections_and_no_calibration_files(
     physical_ini, tmp_path, monkeypatch, noise_mode
 ):
     from hybrid_ao_psf import load_configuration, run_configuration
 
     ini = physical_ini
-    if noise_mode == "numerical":
-        from hybrid_ao_psf.ho_psf_driven import noise
+    if noise_mode == "sampled":
+        from hybrid_ao_psf.analytical import noise
 
         monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 4096)
-    else:
-        ini.write_text(ini.read_text() + "NoiseModel = gaussian\n")
+    assert load_configuration("analytical", ini).noise_model == "sampled"
+    ini.write_text(ini.read_text() + f"NoiseModel = {noise_mode}\n")
     parsed = load_configuration("analytical", ini)
     assert parsed.noise_model == noise_mode
     assert load_model_configuration("analytical", ini).noise_model == noise_mode
-    assert replace(parsed, noise_model=None).noise_model == "numerical"
+    assert replace(parsed, noise_model=None).noise_model == "sampled"
     assert parsed.reconstructor_noise_variance_multiplier == 1
     ini_text = ini.read_text()
     for invalid in ("0", "-1", "nan", "inf"):
@@ -654,14 +654,14 @@ def test_ini_runs_with_standard_physical_sections_and_no_calibration_files(
     loaded = load_result(result_path)
     np.testing.assert_array_equal(result.psfs, loaded.psfs)
     assert (
-        loaded.diagnostics.ho_psf_driven.diagnostics.optical.reconstructor_noise_variance_multiplier
+        loaded.diagnostics.analytical.diagnostics.optical.reconstructor_noise_variance_multiplier
         == 1.25
     )
     with h5py.File(result_path) as saved:
         assert saved["simulation/name"].asstr()[()] == "analytical"
         assert saved["simulation/precision"].asstr()[()] == "float32"
 
-    photons = result.diagnostics.ho_psf_driven.diagnostics.ngs.photons_per_frame
+    photons = result.diagnostics.analytical.diagnostics.ngs.photons_per_frame
     ini.write_text(
         ini.read_text()
         .replace("Magnitude = [12, 13]\n", "")
@@ -676,7 +676,7 @@ def test_ini_runs_with_standard_physical_sections_and_no_calibration_files(
     counted = run_configuration("analytical", ini, output=counted_path, diagnostics="debug")
     loaded = load_result(counted_path)
     np.testing.assert_array_equal(
-        loaded.diagnostics.ho_psf_driven.diagnostics.ngs.photons_per_frame.value,
+        loaded.diagnostics.analytical.diagnostics.ngs.photons_per_frame.value,
         photons.value,
     )
     np.testing.assert_array_equal(loaded.psfs, result.psfs)
@@ -689,14 +689,14 @@ def test_fourier_noise_from_ini_predicts_in_memory(physical_ini, monkeypatch):
     from ao_core.models.lo import FourierCentroidErrorDistribution
 
     from hybrid_ao_psf import load_configuration, simulate_configuration
-    from hybrid_ao_psf.ho_psf_driven import noise
+    from hybrid_ao_psf.analytical import noise
 
     monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 4096)
     physical_ini.write_text(physical_ini.read_text() + "NoiseModel = fourier\n")
     configuration = load_configuration("analytical", physical_ini)
     assert configuration.noise_model == "fourier"
     result = simulate_configuration(configuration, diagnostics="debug")
-    distribution = result.diagnostics.ho_psf_driven.displacement_distribution
+    distribution = result.diagnostics.analytical.displacement_distribution
     assert isinstance(distribution, FourierCentroidErrorDistribution)
     assert len(distribution.tables) == len(configuration.request.ngs_positions)
     assert np.isfinite(result.psfs).all()
@@ -807,7 +807,7 @@ def test_output_precision_does_not_round_physical_ho_observations(physical_model
             lo_model=model.prepare(dtype=dtype),
             diagnostics="debug",
         )
-        predictions.append(result.diagnostics.ho_psf_driven)
+        predictions.append(result.diagnostics.analytical)
         assert result.psfs.dtype == dtype
     a, b = predictions
     for name in (
@@ -864,7 +864,7 @@ def test_debug_covariances_are_immutable_in_generated_and_loaded_records(
     result = simulate(config.request, provider, lo_model=model, diagnostics="debug")
     path = save_result(tmp_path / "immutable.h5", result)
     for saved in (result, load_result(path)):
-        cov = saved.diagnostics.ho_psf_driven.diagnostics.covariances
+        cov = saved.diagnostics.analytical.diagnostics.covariances
         for name in (
             "atmospheric_residual",
             "ho_correction",
@@ -880,17 +880,17 @@ def test_debug_covariances_are_immutable_in_generated_and_loaded_records(
                 values.setflags(write=True)
 
 
-@pytest.mark.parametrize("mode", ["gaussian", "numerical"])
+@pytest.mark.parametrize("mode", ["gaussian", "sampled"])
 @pytest.mark.parametrize("stars", [1, 3])
 def test_debug_fields_before_prediction(physical_model, monkeypatch, mode, stars):
-    from hybrid_ao_psf.ho_psf_driven import noise
+    from hybrid_ao_psf.analytical import noise
 
     monkeypatch.setattr(noise, "_ONE_NGS_NOISE_FRAMES", 8192)
     monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 4096)
     config, provider = physical_model
     config = replace(config, noise_model=mode)
     fields = config.diagnostic_fields("debug")
-    assert fields["ho_psf_driven/ngs/psfs"]["shape"] == ("num_ngs", 41, 41)
+    assert fields["analytical/ngs/psfs"]["shape"] == ("num_ngs", 41, 41)
     request = replace(
         config.request, ngs_positions=[[-10, 0], [10, 0], [0, 15]][:stars] * u.arcsec,
         ngs_magnitude=[12, 13, 14][:stars] * u.mag,
@@ -902,8 +902,8 @@ def test_debug_fields_before_prediction(physical_model, monkeypatch, mode, stars
         if isinstance(value, u.Quantity):
             assert value.unit == u.Unit(fields[path]["unit"])
             assert value.dtype.name == fields[path]["dtype"]
-    if mode == "numerical":
-        path = "ho_psf_driven/displacement_distribution/noise_displacements"
+    if mode == "sampled":
+        path = "analytical/displacement_distribution/noise_displacements"
         retained = diagnostic_values(result.diagnostics)[path]
         assert len(retained) == (8192 if stars == 1 else 4096)
         assert values[path].shape == (8192, 2)
@@ -924,12 +924,12 @@ def test_invalid_prior_multiplier_fails_before_loading(physical_model, multiplie
         )
 
 
-@pytest.mark.parametrize("noise_mode", ["gaussian", "numerical"])
+@pytest.mark.parametrize("noise_mode", ["gaussian", "sampled"])
 @pytest.mark.parametrize("num_ngs", [1, 2, 3])
 def test_prior_multiplier_scales_only_calculated_prior(
     physical_model, monkeypatch, tmp_path, noise_mode, num_ngs
 ):
-    from hybrid_ao_psf.ho_psf_driven import noise
+    from hybrid_ao_psf.analytical import noise
 
     monkeypatch.setattr(noise, "_ONE_NGS_NOISE_FRAMES", 4096)
     monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 4096)
@@ -989,7 +989,7 @@ def test_prior_multiplier_scales_only_calculated_prior(
         assert (
             prediction.diagnostics.optical.reconstructor_noise_variance_multiplier == 1
         )
-        if noise_mode == "numerical":
+        if noise_mode == "sampled":
             np.testing.assert_array_equal(
                 prediction.displacement_distribution.noise_displacements,
                 scaled.displacement_distribution.noise_displacements,
@@ -998,7 +998,7 @@ def test_prior_multiplier_scales_only_calculated_prior(
     result = simulate(request, provider, lo_model=adjusted, diagnostics="debug")
     loaded = load_result(save_result(tmp_path / "scaled-prior.h5", result))
     assert (
-        loaded.diagnostics.ho_psf_driven.diagnostics.optical.reconstructor_noise_variance_multiplier
+        loaded.diagnostics.analytical.diagnostics.optical.reconstructor_noise_variance_multiplier
         == 1.25
     )
     np.testing.assert_array_equal(loaded.psfs, result.psfs)
@@ -1016,7 +1016,7 @@ def test_missing_required_optical_diagnostic_is_rejected_clearly(
         lo_model=analytical_model(config),
         diagnostics="debug",
     )
-    field = "ho_psf_driven/optical/reconstructor_noise_variance_multiplier"
+    field = "analytical/optical/reconstructor_noise_variance_multiplier"
     path = tmp_path / "missing-prior-multiplier.h5"
     # Omit both the value and its declaration, so AO Core can read the file
     # and Hybrid validates the required model-specific diagnostic family.
@@ -1035,14 +1035,14 @@ def test_missing_required_optical_diagnostic_is_rejected_clearly(
         load_result(path)
 
 
-@pytest.mark.parametrize("noise_mode", ["gaussian", "numerical"])
+@pytest.mark.parametrize("noise_mode", ["gaussian", "sampled"])
 def test_model_only_loader_matches_standalone_without_observation_inputs(
     physical_ini, monkeypatch, noise_mode
 ):
     from ao_core.io.ini import parse_ini
 
     from hybrid_ao_psf import load_configuration, simulate_configuration
-    from hybrid_ao_psf.ho_psf_driven import noise
+    from hybrid_ao_psf.analytical import noise
 
     monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 4096)
     physical_ini.write_text(physical_ini.read_text() + f"NoiseModel = {noise_mode}\n")
@@ -1091,7 +1091,7 @@ def test_model_only_loader_matches_standalone_without_observation_inputs(
         actual.diagnostics.control.reconstructor,
         expected.diagnostics.control.reconstructor,
     )
-    if noise_mode == "numerical":
+    if noise_mode == "sampled":
         np.testing.assert_array_equal(
             actual.displacement_distribution.noise_displacements,
             expected.displacement_distribution.noise_displacements,
@@ -1131,7 +1131,8 @@ def test_analytical_configuration_precision(
 @pytest.mark.parametrize(
     "field,value,match",
     [
-        ("NoiseModel", "invalid", "gaussian, numerical or fourier"),
+        ("NoiseModel", "invalid", "gaussian, sampled or fourier"),
+        ("NoiseModel", "numerical", "gaussian, sampled or fourier"),
         ("Unexpected", "1", "Unsupported"),
     ],
 )

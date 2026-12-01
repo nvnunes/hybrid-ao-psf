@@ -280,25 +280,33 @@ def pipeline(tmp_path_factory, request):
             )
         )
         assert len(histories) == len(requests)
-        mixed_result = matching_displacement.build_sensing(
-            full_precision_response, histories
-        )
-        assert mixed_result.model.dtype == np.float32
+        assert all(history.dtype == np.float32 for history in histories)
 
     noise_measurements = list(
         calibration.simulate_sensing_noise(
             response, requests, covariance=covariances, reconstructor=prior
         )
     )
-    result = calibration.build_sensing(response, noise_measurements)
+    assert len(noise_measurements) == len(requests)
+    response_only = build_sensing_response(
+        points,
+        field_radius=2 * u.arcsec,
+        magnitude_intervals=[[8, 10]] * u.mag,
+        dtype=config.dtype,
+        retain_noise_samples=False,
+    )
+    assert response_only.measured_point_count == len(points)
+    manifest = calibration.save_sensing(response_only, output=tmp_path / "response-only")
+    saved_response = load_sensing_calibration(manifest)
+    for key, array in response.model._arrays.items():
+        np.testing.assert_array_equal(saved_response.response._arrays[key], array)
     assert not config.sensing_model.parent.exists()
-    assert calibration.save_sensing(result) == config.sensing_model
+    assert calibration.save_sensing(response_only) == config.sensing_model
     output = tmp_path / "models"
-    manifest = calibration.save_sensing(result, output=output)
+    manifest = calibration.save_sensing(response_only, output=output)
     assert manifest == output / "sensing.json"
     assert (output / "sensing-diagnostics.json").is_file()
-    sensing = result.model
-    return calibration, (prior, covariances, coma, sensing)
+    return calibration, (prior, covariances, coma, saved_response)
 
 
 def test_configured_four_family_handoff_without_native_files(pipeline):
@@ -315,7 +323,7 @@ def test_configured_four_family_handoff_without_native_files(pipeline):
         loaded[1].normalized_tables["C_t_t"], models[1].normalized_tables["C_t_t"]
     )
     assert loaded[2].a0 == models[2].a0
-    assert loaded[3].blur.parameters() == models[3].blur.parameters()
+    np.testing.assert_array_equal(loaded[3].response.gain_table, models[3].response.gain_table)
     for family in ("reconstructor", "covariance", "coma", "sensing"):
         assert getattr(config, f"{family}_model").with_name("diagnostics.json").exists()
     assert [

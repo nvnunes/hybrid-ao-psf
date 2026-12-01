@@ -19,8 +19,8 @@ from ao_core.models.lo import (
     GaussianBlurModel,
     LoBlurModel,
     NgsSensingModel,
-    NumericalBlurModel,
     ResidualComaCovarianceModel,
+    SampledCentroidErrorBlurModel,
     prepare_pupil_modes,
 )
 from ao_core.models.sensing import DirectCentroid
@@ -31,21 +31,21 @@ from numpy.typing import DTypeLike
 from .._lo_model import _LowOrderCovariances
 from .._units import _angle, _quantity
 from .._validation import validate_psf_dtype
+from ..analytical._disk_cache import _cache_key, _read_cache, _write_cache
+from ..analytical._preparation_cache import _PreparationCache
+from ..analytical.noise import _noise_frames, _sample_centroid_noise
+from ..analytical.prediction import (
+    AnalyticalDiagnostics,
+    AnalyticalPrediction,
+    _HoControlDiagnostics,
+    _HoNgsDiagnostics,
+    _HoOpticalDiagnostics,
+)
 from ..config import HybridConfiguration
 from ..contracts import (
     HybridRequest,
     LowOrderModel,
     PsfPrediction,
-)
-from ..ho_psf_driven._disk_cache import _cache_key, _read_cache, _write_cache
-from ..ho_psf_driven._preparation_cache import _PreparationCache
-from ..ho_psf_driven.noise import _noise_frames, _sample_centroid_noise
-from ..ho_psf_driven.prediction import (
-    HoPsfDrivenDiagnostics,
-    HoPsfDrivenPrediction,
-    _HoControlDiagnostics,
-    _HoNgsDiagnostics,
-    _HoOpticalDiagnostics,
 )
 from ..interpolation import load_psf_interpolator
 from ..psf_library import PsfLibrary
@@ -187,7 +187,7 @@ def _low_order_configuration_key(configuration):
 
 def _require(record, name, *fields):
     if record is None or any(getattr(record, field) is None for field in fields):
-        raise ValueError(f"HO PSF-Driven requires {name}: {', '.join(fields)}")
+        raise ValueError(f"Analytical requires {name}: {', '.join(fields)}")
     return record
 
 
@@ -206,21 +206,21 @@ def _validate_configuration(configuration):
     )
     project_atmosphere(atmosphere, 0 * u.deg)
     if np.any(atmosphere.wind_speeds.value <= 0):
-        raise ValueError("HO PSF-Driven requires positive layer wind speeds")
+        raise ValueError("Analytical requires positive layer wind speeds")
     sources = _require(
         configuration.high_order_sources, "LGS sources", "directions", "height"
     )
     if not len(sources.directions) or sources.height.value <= 0:
         raise ValueError(
-            "HO PSF-Driven requires LGS directions and a positive beacon height"
+            "Analytical requires LGS directions and a positive beacon height"
         )
     _require(configuration.low_order_sources, "NGS sources", "wavelengths")
     wavelengths = configuration.low_order_sources.wavelengths
     if wavelengths.size != 1 or wavelengths.value[0] <= 0:
-        raise ValueError("HO PSF-Driven requires one positive NGS sensing wavelength")
+        raise ValueError("Analytical requires one positive NGS sensing wavelength")
     fitting = _require(configuration.fitting, "fitting field", "directions")
     if not len(fitting.directions):
-        raise ValueError("HO PSF-Driven requires nonempty fitting directions")
+        raise ValueError("Analytical requires nonempty fitting directions")
     for name, loop in (
         ("HO", configuration.high_order_loop),
         ("LO", configuration.low_order_loop),
@@ -241,20 +241,20 @@ def _validate_configuration(configuration):
     )
     if detector.read_noise.value <= 0:
         raise ValueError(
-            "HO PSF-Driven requires positive read noise; SigmaRON=0 is unsupported"
+            "Analytical requires positive read noise; SigmaRON=0 is unsupported"
         )
     if detector.threshold.value < 0:
-        raise ValueError("HO PSF-Driven requires a nonnegative detector threshold")
+        raise ValueError("Analytical requires a nonnegative detector threshold")
     if not np.all(detector.lenslet_counts.value == 1):
-        raise ValueError("HO PSF-Driven requires one full-aperture centroid per NGS")
+        raise ValueError("Analytical requires one full-aperture centroid per NGS")
     if configuration.pupil is None:
-        raise ValueError("HO PSF-Driven requires the configured sampled pupil")
+        raise ValueError("Analytical requires the configured sampled pupil")
     if configuration.ngs_psf_file is None:
-        raise ValueError("HO PSF-Driven requires NGSHOPSFPath")
+        raise ValueError("Analytical requires NGSHOPSFPath")
     if configuration.ngs_magnitude_zeropoint is None:
-        raise ValueError("HO PSF-Driven requires a magnitude zeropoint")
-    if configuration.noise_model not in ("gaussian", "numerical", "fourier"):
-        raise ValueError("noise_model must be gaussian, numerical or fourier")
+        raise ValueError("Analytical requires a magnitude zeropoint")
+    if configuration.noise_model not in ("gaussian", "sampled", "fourier"):
+        raise ValueError("noise_model must be gaussian, sampled or fourier")
     if (
         not np.isfinite(configuration.lo_actuation_gain)
         or configuration.lo_actuation_gain <= 0
@@ -290,7 +290,7 @@ class AnalyticalInputs:
     """Prepare fixed optics and calculate inputs to the closed-loop solve."""
 
     kind = LowOrderModel.ANALYTICAL
-    prediction_type = HoPsfDrivenPrediction
+    prediction_type = AnalyticalPrediction
     accepts_photon_counts = True
     nominal_atmosphere = None
     calculation_dtype = np.dtype(np.float64)
@@ -506,7 +506,7 @@ class AnalyticalInputs:
             or cube.shape[1] < 3
         ):
             raise ValueError(
-                "HO PSF-Driven requires one square NGS PSF of at least three pixels per axis per star"
+                "Analytical requires one square NGS PSF of at least three pixels per axis per star"
             )
         if np.any(
             cube.sum(axis=(-2, -1)) > 1 + max(1e-6, 8 * np.finfo(self.dtype).eps)
@@ -567,7 +567,7 @@ class AnalyticalInputs:
     def validate_science_psfs(self, science: PsfPrediction) -> None:
         """Ensure that the science image grid and diameter match this calculation."""
         if science.psfs.shape[-2] != science.psfs.shape[-1]:
-            raise ValueError("HO PSF-Driven requires square science PSFs")
+            raise ValueError("Analytical requires square science PSFs")
         if not np.isclose(
             science.metadata.tel_diameter.to_value(u.m),
             self.configuration.telescope.diameter.to_value(u.m),
@@ -662,7 +662,7 @@ class AnalyticalInputs:
                 for history in sample_noise(frames)
             )
             return FourierCentroidErrorBlurModel(tables=tables, dtype=self.dtype)
-        return NumericalBlurModel(dtype=self.dtype, sample_noise=sample_noise, frames=frames)
+        return SampledCentroidErrorBlurModel(dtype=self.dtype, sample_noise=sample_noise, frames=frames)
 
     @staticmethod
     def _save_solution(path, sensors, control, residual):
@@ -672,7 +672,7 @@ class AnalyticalInputs:
         def q(values, unit):
             return u.Quantity(values, unit, dtype=np.float64)
 
-        return HoPsfDrivenDiagnostics(
+        return AnalyticalDiagnostics(
             optical=_HoOpticalDiagnostics(
                 centroid_scale=q(self._sensing.centroid_scale, u.mas / u.pix),
                 reconstructor_noise_variance_multiplier=ngs.prior_multiplier,

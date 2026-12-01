@@ -1,18 +1,18 @@
-"""Numerical noise keeps the reference draws, loop response and physical blur."""
+"""Sampled Centroid Error keeps the reference draws, loop response and physical blur."""
 
 from dataclasses import replace
 
+import h5py
 import numpy as np
 import pytest
 from ao_core.models import FullPsfModel
-from ao_core.models.lo import DualGaussianBlurModel, GaussianBlurModel
+from ao_core.models.lo import GaussianBlurModel
 from ao_core.models.optics import covariance_matched_displacement_otfs
 from astropy import units as u
 
 from hybrid_ao_psf import (
     LowOrderDistribution,
-    NoiseBlurModel,
-    NumericalLowOrderDistribution,
+    SampledCentroidErrorDistribution,
     load_result,
     save_result,
     simulate,
@@ -27,7 +27,7 @@ physical_model = _physical_model
 
 @pytest.fixture
 def short_noise(monkeypatch):
-    from hybrid_ao_psf.ho_psf_driven import noise
+    from hybrid_ao_psf.analytical import noise
 
     monkeypatch.setattr(noise, "_ONE_NGS_NOISE_FRAMES", 32768)
     monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 32768)
@@ -35,11 +35,11 @@ def short_noise(monkeypatch):
 
 @pytest.mark.parametrize("indices", [[0], [0, 1]])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_numerical_noise_is_repeatable_and_saved_without_inputs(
+def test_sampled_centroid_error_is_repeatable_and_saved_without_inputs(
     physical_model, short_noise, indices, dtype, tmp_path
 ):
     config, provider = physical_model
-    config = replace(config, noise_model="numerical")
+    config = replace(config, noise_model="sampled")
     request = replace(
         config.request,
         ngs_positions=config.request.ngs_positions[indices],
@@ -47,9 +47,9 @@ def test_numerical_noise_is_repeatable_and_saved_without_inputs(
     )
     model = analytical_model(config, dtype=dtype)
     result = simulate(request, provider, lo_model=model, diagnostics="debug")
-    prediction = result.diagnostics.ho_psf_driven
+    prediction = result.diagnostics.analytical
     distribution = prediction.displacement_distribution
-    assert isinstance(distribution, NumericalLowOrderDistribution)
+    assert isinstance(distribution, SampledCentroidErrorDistribution)
     assert distribution.noise_displacements.dtype == np.float64
     assert not distribution.noise_displacements.flags.writeable
     assert distribution.covariance.dtype == dtype
@@ -63,11 +63,14 @@ def test_numerical_noise_is_repeatable_and_saved_without_inputs(
     )
     again = simulate(request, provider, lo_model=model)
     np.testing.assert_array_equal(result.psfs, again.psfs)
-    path = tmp_path / "numerical.h5"
+    path = tmp_path / "sampled.h5"
     save_result(path, result)
+    with h5py.File(path, "r") as saved:
+        model_path = "diagnostics/analytical/displacement_distribution/model"
+        assert saved[model_path].asstr()[()] == "numerical"
     config.ngs_psf_file.unlink()
     restored = load_result(path)
-    saved = restored.diagnostics.ho_psf_driven.displacement_distribution
+    saved = restored.diagnostics.analytical.displacement_distribution
     np.testing.assert_array_equal(
         distribution.noise_displacements, saved.noise_displacements
     )
@@ -88,7 +91,7 @@ def test_numerical_blur_retains_shape_at_equal_total_covariance(side):
     samples[:1000] *= 6
     noise = np.array([[16.0, 2.0], [2.0, 9.0]])
     signal = np.array([[[3.0, 0.2], [0.2, 4.0]]])
-    distribution = NumericalLowOrderDistribution(
+    distribution = SampledCentroidErrorDistribution(
         noiseless_covariance=signal * u.mas**2,
         noise_covariance=noise * u.mas**2,
         noise_displacements=samples * u.mas,
@@ -124,40 +127,11 @@ def test_numerical_blur_retains_shape_at_equal_total_covariance(side):
     )
 
 
-@pytest.mark.parametrize("ngs_count", [1, 3])
-def test_dual_gaussian_scales_noise_and_preserves_total_covariance(ngs_count):
-    # Use the calibrated model's coefficients with a rank-one noiseless term.
-    noiseless = np.array([[[4, 2], [2, 1]]]) * u.mas**2
-    noise = np.array([[7, -2], [-2, 3]]) * u.mas**2
-    blur = NoiseBlurModel(0.4, 0.3, 1.0, dtype=np.float64)
-    weights = (blur.mixture_weight, 1 - blur.mixture_weight)
-    scales = blur.compute_covariance_scales(ngs_count)
-    single = GaussianBlurModel(dtype=np.float64).displacement_distribution(None, noiseless, noise)
-    dual = DualGaussianBlurModel(
-        weights=weights, noise_scales=scales, dtype=np.float64,
-    ).displacement_distribution(None, noiseless, noise)
-    for index, scale in enumerate(scales):
-        np.testing.assert_array_equal(
-            dual.covariances[:, index], noiseless + scale * noise
-        )
-    np.testing.assert_allclose(dual.covariance, single.covariance, atol=1e-14)
-    if ngs_count == 3:
-        image = np.zeros((1, 21, 21))
-        image[0, 10, 10] = 1
-        single_psf = FullPsfModel.apply_blur(
-            ho_psfs=image, pixel_scale=1 * u.mas, displacement_distribution=single,
-        )
-        dual_psf = FullPsfModel.apply_blur(
-            ho_psfs=image, pixel_scale=1 * u.mas, displacement_distribution=dual,
-        )
-        np.testing.assert_allclose(dual_psf, single_psf, atol=1e-15)
-
-
 def test_numerical_blur_accepts_singular_noiseless_and_requires_full_rank_noise():
     noiseless = np.array([[[4, 2], [2, 1]]]) * u.mas**2
     noise = np.array([[7, -2], [-2, 3]]) * u.mas**2
     samples = np.random.default_rng(41).normal(size=(64, 2))
-    distribution = NumericalLowOrderDistribution(
+    distribution = SampledCentroidErrorDistribution(
         noiseless_covariance=noiseless,
         noise_covariance=noise,
         noise_displacements=samples * u.mas,
@@ -185,19 +159,11 @@ def test_numerical_blur_accepts_singular_noiseless_and_requires_full_rank_noise(
             replace(distribution, noise_displacements=rank_one * u.mas)
 
 
-@pytest.mark.parametrize("scales", [(1.0,), (0.5, 1.5)])
-def test_gaussian_blur_renders_singular_noiseless_covariance_in_float32(scales):
+def test_gaussian_blur_renders_singular_noiseless_covariance_in_float32():
     tilt = np.array([5.22, 6.31])
     noiseless = np.outer(tilt, tilt)[None] * u.mas**2
     noise = (1e-10 * np.eye(2)) * u.mas**2
-    model = (
-        GaussianBlurModel(dtype=np.float32)
-        if len(scales) == 1
-        else DualGaussianBlurModel(
-            weights=(0.5, 0.5), noise_scales=scales, dtype=np.float32,
-        )
-    )
-    blur = model.displacement_distribution(None, noiseless, noise)
+    blur = GaussianBlurModel(dtype=np.float32).displacement_distribution(None, noiseless, noise)
     np.testing.assert_array_equal(_displacement_psd_mask(blur.covariance), [True])
     image = np.zeros((1, 21, 21), dtype=np.float32)
     image[0, 10, 10] = 1

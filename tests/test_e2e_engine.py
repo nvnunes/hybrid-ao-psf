@@ -1,9 +1,9 @@
-"""Peer-model execution, independent mixture convolution and offline results."""
+"""Peer-model execution, independent Gaussian convolution and offline results."""
 
 import json
 import subprocess
 import sys
-from dataclasses import fields, replace
+from dataclasses import replace
 
 import h5py
 import numpy as np
@@ -17,7 +17,6 @@ from ao_core.stats import PsfMetadata
 from astropy import units as u
 
 from hybrid_ao_psf import (
-    HybridConfiguration,
     HybridRequest,
     LowOrderDistribution,
     LowOrderModel,
@@ -120,7 +119,7 @@ def test_calibrated_model_rejects_observation_atmosphere(synthetic):
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("indices", [[0], [0, 8], [0, 8, 2]])
-def test_calibrated_engine_matches_independent_mixture_and_roundtrip(
+def test_calibrated_engine_matches_independent_gaussian_and_roundtrip(
     synthetic, dtype, indices, tmp_path, monkeypatch
 ):
     model, record = synthetic
@@ -151,8 +150,8 @@ def test_calibrated_engine_matches_independent_mixture_and_roundtrip(
     )
     expected = independent_blur(
         result.diagnostics.psfs_ho,
-        prediction.displacement_distribution.weights,
-        prediction.displacement_distribution.covariances.value,
+        [1.0],
+        result.diagnostics.covariance.ctot.value[:, None],
         1.0,
     )
     np.testing.assert_allclose(
@@ -187,11 +186,7 @@ def test_calibrated_engine_matches_independent_mixture_and_roundtrip(
         rtol=0, atol=4 * np.finfo(dtype).eps * np.max(np.abs(result.positions.value)),
     )
     assert result.diagnostics.e2e_calibrated.displacement_distribution.dtype == dtype
-    # The calibrated law is observable, rather than just a second route to Ctot.
-    gaussian = independent_blur(
-        result.diagnostics.psfs_ho, [1], result.diagnostics.covariance.ctot.value[:, None], 1.0
-    )
-    assert np.linalg.norm(result.psfs - gaussian) / np.linalg.norm(result.psfs) > 1e-6
+    np.testing.assert_array_equal(prediction.displacement_distribution.weights, [1.0])
 
 
 @pytest.mark.parametrize("indices", [[0], [0, 8], [0, 8, 2]])
@@ -206,8 +201,7 @@ def test_calibrated_gaussian_selects_sensing_by_ngs_count(synthetic, indices):
         arrays, response.controller, response.photometry, response.field_radius,
         response.magnitude_intervals.value,
     )
-    blur = replace(baseline.inputs.sensing.blur, mixture_single_scale=1.0, mixture_multi_scale=1.0)
-    inputs = replace(baseline.inputs, sensing=replace(baseline.inputs.sensing, response=wide, blur=blur))
+    inputs = replace(baseline.inputs, sensing=replace(baseline.inputs.sensing, response=wide))
     model = replace(baseline, inputs=inputs)
     observation = request(record, indices)
     result = simulate(observation, Science(np.float64), lo_model=model, diagnostics="debug")
@@ -291,7 +285,7 @@ def test_result_rejects_corrupted_calibrated_state(synthetic, tmp_path, corrupt)
     with h5py.File(path, "r+") as root:
         state = root["diagnostics/e2e_calibrated"]
         if corrupt == "weights":
-            state["displacement_distribution/weights"][...] = [0.4, 0.6]
+            state["displacement_distribution/weights"][...] = [0.4]
         if corrupt == "mixture":
             state["displacement_distribution/covariances"][...] *= 2
         if corrupt == "gain":
@@ -573,18 +567,26 @@ def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path):
         save_result(tmp_path / "fourier-debug.h5", result)
 
 
-def test_precomputed_configuration_defaults_to_fitted_mixture(configured):
-    loaded = load_configuration("precomputed", configured)
-    config = HybridConfiguration(**{
-        field.name: getattr(loaded, field.name)
-        for field in fields(loaded)
-        if field.init and field.name != "noise_model"
-    })
+def test_precomputed_defaults_to_single_gaussian_without_fourier(configured):
+    config = load_configuration("precomputed", configured)
+    assert config.noise_model == "gaussian"
     result = simulate_configuration(config, diagnostics="debug")
-    np.testing.assert_allclose(
+    np.testing.assert_array_equal(
         result.diagnostics.e2e_calibrated.displacement_distribution.weights,
-        [0.7, 0.3],
+        [1.0],
     )
+
+
+def test_precomputed_rejects_dual_gaussian_selector(configured):
+    config = load_configuration("precomputed", configured)
+    with pytest.raises(ValueError, match="must be gaussian or fourier"):
+        replace(config, noise_model="dual-gaussian")
+    with pytest.raises(ValueError, match="must be gaussian or fourier"):
+        replace(load_model(config).inputs, noise_model="dual-gaussian")
+    with configured.open("a") as stream:
+        stream.write("NoiseModel = dual-gaussian\n")
+    with pytest.raises(ValueError, match="must be gaussian or fourier"):
+        load_configuration("precomputed", configured)
 
 
 def test_e2e_configuration_rejects_divergent_metric_paths(configured):

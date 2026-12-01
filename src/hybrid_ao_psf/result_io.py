@@ -40,7 +40,7 @@ def _result_diagnostic_fields(
         debug = (
             diagnostics.psfs_ho is not None
             or calibrated is not None
-            or diagnostics.ho_psf_driven is not None
+            or diagnostics.analytical is not None
             or (mastsel is not None and mastsel.effective_ini is not None)
         )
         level = DiagnosticsLevel.DEBUG if debug else DiagnosticsLevel.VALIDATION
@@ -49,17 +49,17 @@ def _result_diagnostic_fields(
             if mastsel is not None or diagnostics.covariance.psd_clipped is not None
             else LowOrderModel.PRECOMPUTED
         )
-        if diagnostics.ho_psf_driven is not None:
+        if diagnostics.analytical is not None:
             model = LowOrderModel.ANALYTICAL
         num_ngs = None
         if mastsel is not None:
             num_ngs = len(mastsel.ngs_metrics.ee)
         elif calibrated is not None:
             num_ngs = len(calibrated.diagnostics.ngs.metrics.ee)
-        elif diagnostics.ho_psf_driven is not None:
-            num_ngs = len(diagnostics.ho_psf_driven.diagnostics.ngs.sensing_gains)
-    ngs_psfs = values.get("ho_psf_driven/ngs/psfs")
-    history = values.get("ho_psf_driven/displacement_distribution/noise_displacements")
+        elif diagnostics.analytical is not None:
+            num_ngs = len(diagnostics.analytical.diagnostics.ngs.sensing_gains)
+    ngs_psfs = values.get("analytical/ngs/psfs")
+    history = values.get("analytical/displacement_distribution/noise_displacements")
     coma = values.get("e2e_calibrated/coma_response_coefficients")
     scales = values.get("e2e_calibrated/noise_covariance_scales")
     specs = diagnostic_fields(
@@ -102,10 +102,10 @@ def _check_result_diagnostics(result: HybridResult) -> None:
                 "Diagnostic ctot must match the applied distribution covariance."
             )
 
-    if diagnostics.ho_psf_driven is not None:
+    if diagnostics.analytical is not None:
         if diagnostics.covariance.psd_clipped is not None:
-            raise ValueError("HO PSF-Driven results do not apply covariance clipping")
-        covariance = diagnostics.ho_psf_driven.displacement_distribution.covariance
+            raise ValueError("Analytical results do not apply covariance clipping")
+        covariance = diagnostics.analytical.displacement_distribution.covariance
         if not np.allclose(
             ctot.value,
             covariance.value,
@@ -113,7 +113,7 @@ def _check_result_diagnostics(result: HybridResult) -> None:
             atol=1e-8,
         ):
             raise ValueError(
-                "Diagnostic ctot must match the applied HO PSF-Driven distribution"
+                "Diagnostic ctot must match the applied Analytical distribution"
             )
 
 

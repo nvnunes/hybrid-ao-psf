@@ -1,4 +1,4 @@
-"""Reference detector-noise sampling for HO PSF-Driven prediction."""
+"""Reference detector-noise sampling for Analytical prediction."""
 
 import numpy as np
 

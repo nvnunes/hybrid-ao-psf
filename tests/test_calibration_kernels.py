@@ -5,7 +5,7 @@ import pytest
 from ao_core.models.control import scalar_filter, settling_cut
 from astropy import units as u
 
-from hybrid_ao_psf import FixedGainIntegrator, NoiseBlurModel, solve_lo_reconstructor
+from hybrid_ao_psf import FixedGainIntegrator, solve_lo_reconstructor
 
 
 def direct_response(history, response, gain, delay, equilibrium=False):
@@ -95,21 +95,6 @@ def test_weight_solver_preserves_absolute_response_and_one_ngs_identity():
     )
     np.testing.assert_array_equal(identity.to_value(u.one), np.eye(2))
     assert identity.dtype == np.float32
-
-
-@pytest.mark.parametrize("count", [1, 3])
-def test_noise_blur_has_requested_covariance(count):
-    model = NoiseBlurModel(0.7, 0.35, 0.65)
-    narrow, broad = model.compute_covariance_scales(count)
-    assert model.mixture_weight * narrow + (
-        1 - model.mixture_weight
-    ) * broad == pytest.approx(1)
-    covariance = np.array([[24.0, 7.0], [7.0, 16.0]])
-    otf = model.otf(covariance * u.mas**2, count, 1024, 1 * u.mas)
-    frequency = 1 / 1024
-    recovered = -np.log(otf[0, 1]) / (2 * np.pi**2 * frequency**2)
-    assert recovered == pytest.approx(covariance[0, 0], rel=3e-4)
-    assert otf[0, 0] == 1
 
 
 def test_kernel_public_units_and_unstable_loop_rejection():

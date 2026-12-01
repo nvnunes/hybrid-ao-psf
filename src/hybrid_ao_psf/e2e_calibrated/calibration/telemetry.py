@@ -492,23 +492,27 @@ class TelemetryCalibration(_CalibrationWorkflow):
             yield from self._read_sensing_measurements(plane)
 
     def build_sensing_response(
-        self, measurements: Iterable[SensingCalibrationMeasurements]
+        self,
+        measurements: Iterable[SensingCalibrationMeasurements],
+        *,
+        retain_noise_samples: bool = True,
     ) -> SensingResponseResult:
-        """Fit gain and variance and retain the noise draws and spot metrics.
+        """Fit gain and variance at the configured field radius and precision.
 
-        The measurement records supply the common photometry, controller,
-        and sampling. The configured field radius sets the model's support.
+        The measurements supply the common photometry, controller and sampling.
+        Retain paired draws when the result will be used for offline noise simulation.
         """
         return build_sensing_response(
             measurements,
             field_radius=self._field_radius,
             dtype=self.configuration.dtype,
+            retain_noise_samples=retain_noise_samples,
         )
 
     def sensing_noise_requests(
         self, response: SensingResponseResult
     ) -> Iterator[SensingNoiseRequest]:
-        """Select the configured number of blur-fit cases from each measured zenith grid.
+        """Select the configured number of noise simulation cases at each measured zenith.
 
         Prefer centre and edge stars, close and wide pairs, and spread-out triples,
         with bright, middle and faint magnitudes where measured. Use the EE and

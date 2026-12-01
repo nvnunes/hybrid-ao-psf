@@ -18,7 +18,7 @@ uses the reconstructor prior, and sensing simulation uses both products.
 | Reconstructor | Measure pre-filter centroid noise on a grid of photon counts and spot metrics. Retain measurements for the grid and interpolation checks. | `build_reconstructor_calibration()` fits a `ReconstructorNoiseModel`. |
 | Covariance | Read aligned tilt and coma histories. `measure_covariance_calibration()` filters and measures each zenith plane. | `build_covariance_calibration()` combines the measured planes into `CovarianceFunctions`. The configured build can also check the result against direct loop simulation. |
 | Coma | Read paired wavefronts and measure their WFS response. Retain the batch means at each magnitude and zenith plane. | `build_coma_calibration()` fits the coma response and tabulates the three-order fit. |
-| Sensing | Measure zero and signed shifts of fixed WFS spots. Retain the paired draws. | `build_sensing_response()` fits the response and retains noise samples. Simulate command histories with `simulate_sensing_noise()`, then fit the displacement shape with `build_sensing_calibration()` to obtain `SensingModel`. |
+| Sensing | Measure zero and signed shifts of fixed WFS spots. Retain the paired draws in the telemetry. | `build_sensing_response()` fits gain and variance. Pass its result to `save_sensing()` to write the prediction tables. |
 
 Pass a destination when saving each fitted model. Keep the measurements
 for offline rebuilding.
@@ -277,11 +277,10 @@ records, not native sources, setup files or subclass hooks. The standalone
 `build_<family>_calibration()` operations return an immutable model and separate
 numerical diagnostics; they save nothing implicitly.
 
-Configured `build_reconstructor()`, `build_covariance()`, `build_coma()` and
-`build_sensing()` apply the INI settings and return the model and diagnostics
-without writing files. Call the matching `save_reconstructor()`,
-`save_covariance()`, `save_coma()` or `save_sensing()` explicitly to save that
-result to a model directory.
+Configured `build_reconstructor()`, `build_covariance()` and `build_coma()`
+apply the INI settings and return the model and diagnostics. Call the matching
+`save_reconstructor()`, `save_covariance()` or `save_coma()` to save the result.
+Use `save_sensing()` to save the response returned by `build_sensing_response()`.
 
 ```python
 result = calibration.build_reconstructor(measurements)
@@ -353,7 +352,7 @@ resampling seed. With a 30° plane and at least three other planes, the fit
 checks the primary response at 30° against a fit to the others. The
 three-order fit reports this coefficient check as a diagnostic.
 
-## Sensing Noise Simulation And Shape Fitting
+## Sensing Response
 
 Call `statistics()` on a saved sensing measurement to inspect the local gain
 matrix and zero-offset noise covariance. Pass `amplitude` if the measurement
@@ -367,37 +366,14 @@ Pass `displacement_sets` to use different measured sets. The gain is the scalar
 slope fitted across the selected offsets. Centre each offset's draws on their
 own mean and average their per-axis variances with equal weight per offset.
 
-The builder streams the gain and log-variance tables and retains paired
-white-noise samples for the selected offsets. Pass `magnitude_intervals`
-to declare nonuniform magnitude intervals. Interpolation is supported over
-measured grid cells and within the calibrated intervals.
+The builder streams the gain and log-variance tables. Pass
+`magnitude_intervals` to declare nonuniform magnitude intervals. Interpolation
+covers measured grid cells within the calibrated intervals. Set
+`retain_noise_samples=False` when building only the sensing response for
+prediction. The Fourier builder reads the paired draws directly from telemetry.
 
-`simulate_sensing_noise()` accepts the prepared response, physical
-`SensingNoiseRequest` cases, and the fitted covariance and reconstructor models.
-The configured `TelemetryCalibration` method uses the INI's history and
-settling controls and infers the captured amplitudes and sampling counts.
-When calling the standalone function on a wide capture, supply
-`SensingCalibrationSettings` with matching `displacement`, `zero_draws`,
-`gain_draws` and `block_draws`. Simulation uses
-the actual reconstructed feedback matrix and the fixed-gain delayed integrator,
-with one pooled mean after settling. When separate sensing responses are
-available, it chooses the response and noise samples by asterism size and
-samples each selected offset with equal probability. `save_sensing_noise()` and
-`load_sensing_noise()` retain the histories and numerical inputs for offline
-fitting. `NoiseRealizations` sets the independent histories per case, and
-`NoiseFrames` sets the retained frames after `DiscardFrames`. Measured v_g supplies loop noise independently of the reconstruction
-prior. Retained histories must agree with recorded covariance and means within
-the captured history precision and configured reduction roundoff; empirical width need not
-equal the analytical stationary width.
-
-`build_sensing_calibration()` fits the covariance-preserving two-Gaussian shape
-from all supplied case histories, balancing single- and multiple-NGS families.
-It requires simulation coverage at every measured response ZA. Only the completed
-response-plus-shape product is ready to save. Runtime width uses the analytical
-Lyapunov covariance; the fitted mixture changes shape while preserving it.
-`FixedGainIntegrator` owns filtering, state transitions and stationary
-noise-command covariance. `NoiseBlurModel.otf()` requires an angular-squared
-covariance and angular pixel scale as quantities.
+Use `simulate_sensing_noise()` to study displacement histories from a prepared
+response with retained noise draws.
 
 ## Fourier Centroid Error Tables
 
@@ -496,14 +472,9 @@ is neither mutated nor rewritten. This conversion does not run calibration.
 conversion and save/load, so promotion keeps the original boundary queries
 valid without changing the producer record. It does not permit extrapolation.
 
-The blur fit supplies an analytic gradient to L-BFGS-B, differentiating the
-broad component through the unit-covariance constraint. It retains the binned
-likelihood, family weights, bounds and four starting points. Callbacks use the
-selected precision; convergence status alone is not a distribution-accuracy
-check, particularly for nearly Gaussian mixtures at float32.
-
-Sensing manifests declare `centring = "pooled"`. Version 3 stores one
-gain and variance response for all asterisms. Version 4 stores separate
-responses in one-NGS, multi-NGS order on the final array axis. The
-measurement NPZs use version 3 for multiple captured amplitudes. Noise-history
-NPZs with two fitted responses use version 3 and record both displacement sets.
+Sensing manifests declare `centring = "pooled"`. Version 5 stores the gain
+and variance response. Retained prototype products use version 3 for one
+response and version 4 for separate one- and multi-NGS responses on the final
+array axis. Measurement NPZs use version 3 for multiple captured amplitudes.
+Noise-history NPZs with two fitted responses use version 3 and record both
+displacement sets.

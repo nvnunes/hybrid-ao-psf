@@ -12,7 +12,7 @@ nav:
   - Interpolation Products: interpolation.md
   - Calibration: calibration.md
   - Precomputed Inputs: e2e-model.md
-  - Analytical Inputs: ho-psf-driven.md
+  - Analytical Inputs: analytical.md
   - Engine: engine.md
   - Result Files: results.md
   - Architecture: architecture.md

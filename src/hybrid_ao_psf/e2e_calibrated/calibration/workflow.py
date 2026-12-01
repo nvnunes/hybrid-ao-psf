@@ -36,7 +36,6 @@ if TYPE_CHECKING:
         ReconstructorCalibrationMeasurements,
         ReconstructorCalibrationResult,
     )
-    from .sensing import SensingCalibrationResult
     from .sensing_measurements import SensingCalibrationMeasurements
     from .sensing_noise import SensingNoiseMeasurements, SensingNoiseRequest
     from .sensing_response import SensingResponseResult
@@ -273,7 +272,7 @@ class _CalibrationWorkflow:
             reconstructor: Fitted pre-filter noise model for the reconstructor.
 
         Yields:
-            Noise-driven displacement histories in request order for shape fitting.
+            Noise-driven displacement histories in request order.
         """
         from .sensing_noise import simulate_sensing_noise
 
@@ -292,63 +291,36 @@ class _CalibrationWorkflow:
         """Use the configured native acquisition settings to check retained samples."""
         return self.configuration.sensing
 
-    def build_sensing(
-        self,
-        response: SensingResponseResult,
-        noise_measurements: Iterable[SensingNoiseMeasurements],
-    ) -> SensingCalibrationResult:
-        """Fit the complete sensing and blur model.
-
-        The fit uses the gain and variance tables and weights measurement cases equally
-        when fitting the displacement shape.
-
-        Args:
-            response: Response calibration that supplies the gain and variance tables.
-            noise_measurements: Retained noise histories covering every response zenith plane.
-
-        Returns:
-            The fitted sensing model and its fit diagnostics.
-
-        Raises:
-            ValueError: If measurement grid is incomplete or inconsistent with the response.
-        """
-        from .sensing import build_sensing_calibration
-
-        return build_sensing_calibration(
-            response, noise_measurements, dtype=self.configuration.dtype
-        )
-
     def save_sensing(
         self,
-        result: SensingCalibrationResult,
+        result: SensingResponseResult,
         *,
         output: str | Path | None = None,
     ) -> Path:
-        """Save the sensing and blur model and diagnostics.
-
-        Create parent directories as needed. Write the model and diagnostics,
-        restoring the previous metadata if saving is interrupted.
+        """Save the fitted sensing response and its measured point count.
 
         Args:
-            result: Model and diagnostics returned by build_sensing.
+            result: Gain and variance tables returned by build_sensing_response.
             output: Model directory. If omitted, use the configured manifest path.
 
         Returns:
             The absolute sensing manifest path.
 
         Raises:
-            TypeError: If result is not a SensingCalibrationResult.
+            TypeError: If result is not a sensing response.
             ValueError: If neither destination is supplied.
         """
-        from .sensing import (
-            SensingCalibrationResult,
-            save_sensing_calibration,
-        )
+        from ...fitted.sensing import SensingModel, save_sensing_calibration
+        from .sensing_response import SensingResponseResult
 
-        if not isinstance(result, SensingCalibrationResult):
-            raise TypeError("result must be SensingCalibrationResult")
+        if not isinstance(result, SensingResponseResult):
+            raise TypeError("result must be a SensingResponseResult")
         path = _model_destination("sensing", output, self.configuration.sensing_model)
-        save_sensing_calibration(result, path)
+        save_sensing_calibration(
+            SensingModel(response=result.model),
+            path,
+            diagnostics={"measured_inputs": result.measured_point_count},
+        )
         return path
 
 

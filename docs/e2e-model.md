@@ -52,7 +52,7 @@ coma products use a common interpolator. The Analytical response varies
 with field position. The Calibrated response uses a single field entry
 that applies across the field.
 
-[Analytical sampling and fitting](ho-psf-driven.md#sampling-and-fitting) and
+[Analytical sampling and fitting](analytical.md#sampling-and-fitting) and
 [E2E calibration](calibration.md) produce these files independently. Load
 each set with its matching NGS HO metrics.
 
@@ -78,8 +78,7 @@ each order's cross-covariance with atmospheric tilt. Covariance and response
 products must supply the same orders.
 
 The atmospheric residual and HO correction add to the noiseless covariance.
-Single Gaussian uses the total covariance. Dual Gaussian adds a scaled
-noise-command covariance to each component. Fourier propagates the
+Single Gaussian uses the total covariance. Fourier propagates the
 tabulated centroid errors through the loop and matches the same noise-command
 covariance. A noiseless eigenvalue below `-1e-8 mas2` raises. [Blur selection](configuration.md#precomputed-configuration)
 
@@ -87,8 +86,8 @@ covariance. A noiseless eigenvalue below `-1e-8 mas2` raises. [Blur selection](c
 
 `prediction.displacement_distribution.covariance` gives the total angular
 covariance with shape `(science, 2, 2)` in every blur mode. Gaussian
-predictions also provide `covariances` with shape `(science, component, 2, 2)`.
-Dual Gaussian lists the narrow component first.
+predictions provide a single component in `covariances` with shape
+`(science, 1, 2, 2)`.
 
 With `diagnostics_level="debug"`, the prediction also retains:
 

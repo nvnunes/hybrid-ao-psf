@@ -192,7 +192,7 @@ class E2ECalibrationConfiguration:
         coma: Effective response controls.
         sensing: Effective fixed-spot/simulation controls.
         sensing_displacement_sets: Signed-axis amplitudes in mas for separate
-            one- and multi-NGS fits, from the same INI keys as HO PSF-Driven.
+            one- and multi-NGS fits, from the same INI keys as Analytical.
         reconstructor: Effective prior controls.
 
     Paths are resolved relative to the INI, without opening them. Loading this

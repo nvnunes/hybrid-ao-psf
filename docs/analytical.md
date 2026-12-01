@@ -46,7 +46,7 @@ computes any misses for the current observation. Standalone callers can use `pre
 these calculations across repeated observations.
 
 Pass `cache_dir` to `load_model()` to reuse prepared zenith state and solved
-low-order state across processes. Models with Gaussian and numerical noise
+low-order state across processes. Models with Single Gaussian or Sampled Centroid Error
 can share that directory. Cache keys use the physical inputs, including the
 evaluated NGS spots for each low-order solution. Debug predictions calculate
 the low-order terms for their full diagnostics.
@@ -120,15 +120,15 @@ angular-squared matrix with shape `(2 * num_ngs, 2 * num_ngs)`. One NGS uses
 identity reconstruction. An explicit prior must be symmetric and positive
 semidefinite, with interleaved x/y axes for each NGS. Instability and invalid residual covariances raise.
 
-The returned `HoPsfDrivenPrediction.displacement_distribution` contains the
+The returned `AnalyticalPrediction.displacement_distribution` contains the
 applied angular distribution. Gaussian mode has one covariance per science
 position. The noiseless covariance can be singular in all blur modes.
 `simulate()` renders the distribution on the supplied science grid.
 
-## Numerical Noise
+## Sampled Centroid Error
 
-Direct Analytical uses `NoiseModel = numerical` by default and returns a
-`NumericalLowOrderDistribution`. Its
+Direct Analytical uses `NoiseModel = sampled` by default and returns a
+`SampledCentroidErrorDistribution`. Its
 `noiseless_covariance` contains one float64 matrix per science point;
 `noise_displacements` retains float64 angular noise samples common to the
 asterism; `noise_covariance` is the analytical Lyapunov covariance. Its
@@ -153,15 +153,15 @@ same covariance is not equivalent.
 ## Diagnostics
 
 Validation level retains total angular covariance and its PSD validity mask.
-Debug adds the HO science images and `ho_psf_driven` prediction with groups:
+Debug adds the HO science images and `analytical` prediction with groups:
 
 - `optical`: diffraction-derived angular centroid scale;
 - `ngs`: supplied images, photon counts, sensing responses, spot metrics and prior;
 - `control`: reconstructor, feedback decomposition and controller settings;
 - `covariances`: science/command terms and atmospheric, HO, noiseless and noise contributions.
 
-The public `HoPsfDrivenDiagnostics` contract in the
-[Python reference](reference/api.md#hybrid_ao_psf.HoPsfDrivenDiagnostics) defines
+The public `AnalyticalDiagnostics` contract in the
+[Python reference](reference/api.md#hybrid_ao_psf.AnalyticalDiagnostics) defines
 all nested field names, shapes, units, axis ordering and fixed precision.
 
 Saved debug results contain their applied distribution and calculated inputs.

@@ -48,7 +48,7 @@ The call also writes the result to HDF5. For callers that
 already manage loaded PSF providers, `simulate()` is the lower-level
 stateless operation. See
 [Precomputed prediction](docs/e2e-model.md) for fitted inputs,
-[Analytical prediction](docs/ho-psf-driven.md) for inputs calculated during
+[Analytical prediction](docs/analytical.md) for inputs calculated during
 prediction, and [Configuration](docs/configuration.md) for their INI formats.
 
 ## Development Setup
@@ -72,14 +72,14 @@ examples use these samples for three-NGS K-band observations.
 ```bash
 ./.conda/bin/python examples/interpolation/generate_synthetic_ho_psfs.py \
   --output examples/interpolation/samples
-./examples/ho-psf-driven/run.sh
+./examples/analytical/run.sh
 ./examples/e2e-calibrated/run.sh
 ```
 
 The analytical runner converts the FITS cubes to
 [HDF5 PSF libraries](docs/interpolation.md#hdf5-psf-libraries) and predicts at
-saved field positions using Gaussian noise blur. Set `NoiseModel = numerical` in
-`examples/ho-psf-driven/hybrid.ini` to use numerical noise blur. See
+saved field positions using Gaussian noise blur. Set `NoiseModel = sampled` in
+`examples/analytical/hybrid.ini` to use Sampled Centroid Error blur. See
 [Analytical configuration](docs/configuration.md#analytical-configuration)
 for the physical inputs.
 

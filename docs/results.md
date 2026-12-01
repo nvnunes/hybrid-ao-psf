@@ -59,10 +59,10 @@ saves its effective INI as `/diagnostics/mastsel/effective_ini`.
 The precomputed path saves its prediction under `/diagnostics/e2e_calibrated`,
 including the displacement mixture weights and angular covariances.
 The analytical path saves `optical`, `ngs`, `control`, `covariances` and
-`displacement_distribution` groups under `/diagnostics/ho_psf_driven`.
-Its physical debug values retain float64. The distribution identifies Gaussian
-weights/covariances or numerical noiseless covariance, analytical noise
-covariance and retained angular noise displacements. These data restore and
+`displacement_distribution` groups under `/diagnostics/analytical`.
+Its physical debug values retain float64. The distribution stores weights and
+covariances for Gaussian blur, or the noiseless covariance, analytical noise
+covariance and angular displacements for Sampled Centroid Error. These data restore and
 render the applied blur without opening model inputs.
 
 Hybrid checks the scientific relationships among jitter, covariance and

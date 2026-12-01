@@ -79,13 +79,13 @@ Columns increase towards +x and rows towards +y. A request returns images in
 the order given and requires a common pixel scale. The reader loads the lookup
 once and reads the selected images on demand.
 
-The HO PSF-Driven example reuses the synthetic FITS cubes and runs both
+The Analytical example reuses the synthetic FITS cubes and runs both
 conversions before calling the standalone CLI. To convert a directory of
 FITS cubes yourself, run this from the repository root.
 
 ```bash
 ./.conda/bin/python examples/interpolation/build_psf_library.py \
-  examples/interpolation/samples/ngs-psfs --output examples/ho-psf-driven/products/ngs.h5
+  examples/interpolation/samples/ngs-psfs --output examples/analytical/products/ngs.h5
 ```
 
 See [FITS cubes](#example-psf-libraries) for the input image extensions and header fields.

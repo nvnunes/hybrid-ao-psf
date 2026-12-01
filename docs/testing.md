@@ -75,7 +75,7 @@ cover retained measurements, offline building, range, unit and settings rejectio
 immutable model state and numerical persistence. `test_calibration_workflows.py`
 exercises all four configured workflows with a synthetic subclass, including
 configured spot loading, calibrated reconstruction validation, noise-only simulation
-and complete shape fitting without native files. Each configured build leaves
+and response-only calibration without native files. Each configured build leaves
 its output untouched until explicit saving. Tests interrupt
 array file writes and manifest replacement and verify complete usable products and
 preserved permissions. Native conversion and source/reuse tests belong downstream.
@@ -96,9 +96,8 @@ construction is covered separately below.
 ## Peer-Model Engine Coverage
 
 `test_e2e_engine.py` checks one-, two- and three-NGS calibrated PSFs in both
-precisions against independent FFT mixture convolution on odd rectangular
-images. A discriminating fixture rejects substituting a Gaussian with the same
-Ctot. Tests cover explicit peer selection, incompatible request/configuration
+precisions against independent Gaussian FFT convolution on odd rectangular
+images. Tests cover explicit peer selection, incompatible request/configuration
 inputs, unchanged provider state, immutable result state and current-schema round trips.
 Corrupted model-specific fields and declared precision mismatches are rejected.
 A fresh-process CLI test forbids MASTSEL and native imports; saved results load

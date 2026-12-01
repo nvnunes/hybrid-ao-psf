@@ -136,11 +136,10 @@ displacement distribution. `FullPsfModel.apply_blur()` applies it to the
 science HO images. Hybrid assembles the result, diagnostics and cache
 records.
 
-[Analytical inputs](ho-psf-driven.md#prediction) come from NGS HO images,
+[Analytical inputs](analytical.md#prediction) come from NGS HO images,
 atmosphere and system configuration. The provider supplies a centroid-noise
-sampler for Numerical Noise and builds tables for Fourier. Precomputed
-inputs come from fitted products, including Dual Gaussian mixture parameters
-or the Fourier table bank when selected. [Precomputed composition](e2e-model.md#composition)
+sampler for Sampled Centroid Error and builds tables for Fourier. Precomputed
+inputs come from fitted products, including a table bank for Fourier blur. [Precomputed composition](e2e-model.md#composition)
 
 ## E2E Calibration Boundary
 
@@ -221,4 +220,4 @@ prepared zenith and centroid state. AO Core supplies the pupil preparation,
 NGS sensing response, and tilt and order-resolved residual coma covariances.
 Physical calculation and cached state use float64 and complex128. Completed
 prediction arrays use the selected output precision.
-[Analytical prediction](ho-psf-driven.md)
+[Analytical prediction](analytical.md)

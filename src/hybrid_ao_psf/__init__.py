@@ -8,8 +8,11 @@ precomputed fits.
 
 from ._base_model import BaseModel
 from ._diagnostic_io import diagnostic_fields, diagnostic_values
-from ._noise_blur import NoiseBlurModel
 from ._version import __version__
+from .analytical.prediction import (
+    AnalyticalDiagnostics,
+    AnalyticalPrediction,
+)
 from .closed_loop.analytical_fitting import (
     fit_analytical_inputs,
     sample_analytical_inputs,
@@ -31,11 +34,11 @@ from .contracts import (
     LowOrderModel,
     MastselDiagnostics,
     NonPsdPolicy,
-    NumericalLowOrderDistribution,
     PsfMetricPrediction,
     PsfMetricProvider,
     PsfPrediction,
     PsfProvider,
+    SampledCentroidErrorDistribution,
 )
 from .e2e_calibrated.calibration.coma import (
     ComaCalibrationMeasurements,
@@ -84,11 +87,6 @@ from .e2e_calibrated.calibration.reconstructor import (
     save_reconstructor_calibration,
     save_reconstructor_measurements,
 )
-from .e2e_calibrated.calibration.sensing import (
-    SensingCalibrationResult,
-    build_sensing_calibration,
-    save_sensing_calibration,
-)
 from .e2e_calibrated.calibration.sensing_measurements import (
     SensingCalibrationMeasurements,
     load_sensing_measurements,
@@ -134,12 +132,12 @@ from .fitted.reconstructor import (
     load_reconstructor_calibration,
     solve_lo_reconstructor,
 )
-from .fitted.sensing import SensingModel, load_sensing_calibration
-from .fitted.sensing_response import SensingPrediction, SensingResponseModel
-from .ho_psf_driven.prediction import (
-    HoPsfDrivenDiagnostics,
-    HoPsfDrivenPrediction,
+from .fitted.sensing import (
+    SensingModel,
+    load_sensing_calibration,
+    save_sensing_calibration,
 )
+from .fitted.sensing_response import SensingPrediction, SensingResponseModel
 from .interpolation import (
     PsfComparisonSummary,
     PsfInterpolator,
@@ -225,9 +223,9 @@ __all__ = [  # noqa: RUF022
     "fit_analytical_inputs",
     "sample_analytical_inputs",
     "sample_analytical_fourier",
-    "HoPsfDrivenPrediction",
-    "NumericalLowOrderDistribution",
-    "HoPsfDrivenDiagnostics",
+    "AnalyticalPrediction",
+    "SampledCentroidErrorDistribution",
+    "AnalyticalDiagnostics",
     "E2ELowOrderDiagnostics",
     "E2ELowOrderPrediction",
     # Calibration configuration and reusable measurements
@@ -300,10 +298,7 @@ __all__ = [  # noqa: RUF022
     "SensingNoiseMeasurements",
     "save_sensing_noise",
     "load_sensing_noise",
-    "build_sensing_calibration",
-    "SensingCalibrationResult",
     "SensingModel",
-    "NoiseBlurModel",
     "save_sensing_calibration",
     "load_sensing_calibration",
     # Coordinate conversion, reconstruction and image blur

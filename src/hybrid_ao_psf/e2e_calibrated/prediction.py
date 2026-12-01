@@ -7,7 +7,6 @@ from dataclasses import dataclass, fields, replace
 import numpy as np
 from ao_core.models.control import tip_tilt_feedback
 from ao_core.models.lo import (
-    DualGaussianBlurModel,
     FourierCentroidErrorDistribution,
     LoBlurModel,
 )
@@ -248,7 +247,11 @@ def _check_saved_prediction(prediction: E2ELowOrderPrediction) -> None:
         if scales.shape != (1,) or scales[0] != 1:
             raise ValueError("Single Gaussian requires a unit noise covariance scale")
     else:
-        DualGaussianBlurModel.validate_noise_scales(distribution.weights, scales)
+        tolerance_scales = max(1e-10, 32 * np.finfo(scales.dtype).eps)
+        if np.any(scales <= 0) or not np.isclose(
+            distribution.weights @ scales, 1, rtol=tolerance_scales
+        ):
+            raise ValueError("noise mixture must preserve covariance")
     expected_mixture = (
         covariances.noiseless.value[:, None]
         + scales[None, :, None, None] * covariances.noise_command.value

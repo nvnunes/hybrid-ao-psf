@@ -10,7 +10,6 @@ from functools import partial
 import numpy as np
 from ao_core.models.config import AtmosphereConfig
 from ao_core.models.lo import (
-    DualGaussianBlurModel,
     FourierCentroidErrorBlurModel,
     GaussianBlurModel,
     LoBlurModel,
@@ -88,6 +87,13 @@ class PrecomputedInputs:
     def __post_init__(self):
         dtype = validate_psf_dtype(self.dtype)
         object.__setattr__(self, "dtype", dtype)
+        if self.noise_model not in (None, "gaussian", "fourier"):
+            raise ValueError("Precomputed NoiseModel must be gaussian or fourier.")
+        if self.noise_model is None:
+            default = "fourier" if self.fourier_tables is not None else "gaussian"
+            object.__setattr__(self, "noise_model", default)
+        if self.noise_model == "fourier" and self.fourier_tables is None:
+            raise ValueError("Precomputed Fourier blur requires fitted Fourier tables.")
         for name, cls in (
             ("covariance", CovarianceFunctions),
             ("coma", (ComaResponseModel, GriddedComaResponse)),
@@ -124,11 +130,6 @@ class PrecomputedInputs:
             != sensing_photometry.photons_per_frame_zeropoint
         ):
             raise ValueError("coma and sensing photometry zeropoints differ")
-        if self.noise_model == "fourier":
-            if self.fourier_tables is None:
-                raise ValueError("Precomputed Fourier blur requires fitted Fourier tables.")
-        else:
-            self.sensing.blur_components(self.noise_model)
         object.__setattr__(self, "_input_files", _freeze_input_files(self._input_files))
 
     @property
@@ -236,17 +237,9 @@ class PrecomputedInputs:
             )
             noise_covariance_scales = None
             blur_model = FourierCentroidErrorBlurModel(tables=tables, dtype=dtype)
-        elif self.sensing.blur_components(self.noise_model) == 1:
+        else:
             noise_covariance_scales = np.ones(1, dtype=dtype)
             blur_model = GaussianBlurModel(dtype=dtype)
-        else:
-            weight = self.sensing.blur.mixture_weight
-            noise_covariance_scales = np.asarray(
-                self.sensing.blur.compute_covariance_scales(len(ngs_positions)), dtype=dtype
-            )
-            blur_model = DualGaussianBlurModel(
-                weights=(weight, 1 - weight), noise_scales=noise_covariance_scales, dtype=dtype,
-            )
         ngs = None
         if debug:
             ngs = _NgsDiagnostics(

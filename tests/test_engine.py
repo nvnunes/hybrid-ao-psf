@@ -529,6 +529,26 @@ Label = 50% transmission
     assert "zenith = [0, 1]" in result.diagnostics.mastsel.effective_ini.lower()
 
 
+def test_simulate_skips_blur_for_zero_mastsel_covariance(stub_mastsel) -> None:
+    class FakeMavisLO:
+        error = False
+        mas2nm = 2.0
+
+        def __init__(self, *, config_dict, verbose):
+            pass
+
+        def computeTotalResidualMatrix(self, *args, **kwargs):
+            return np.stack([400 * np.eye(2), np.zeros((2, 2))])
+
+    stub_mastsel(FakeMavisLO)
+    science, ngs = _providers()
+    result = engine.simulate(_request(), science, lo_model=_model(ngs), diagnostics="validation")
+
+    np.testing.assert_array_equal(result.diagnostics.covariance.psd_valid_mask, [True, False])
+    np.testing.assert_array_equal(result.psfs[1], science.prediction.psfs[1])
+    assert result.psfs[0, 4, 4] < science.prediction.psfs[0, 4, 4]
+
+
 def test_magnitude_request_resolves_the_same_flux_and_psf_as_direct_flux(stub_mastsel) -> None:
     calls: list[np.ndarray] = []
 

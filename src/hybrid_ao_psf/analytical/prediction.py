@@ -1,4 +1,4 @@
-"""Physical prediction records for the HO PSF-Driven low-order model."""
+"""Physical prediction records for the Analytical low-order model."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from .._lo_model import _ControlSolution, _LowOrderCovariances
 from .._units import _PhysicalRecord
 from ..contracts import (
     LowOrderDistribution,
-    NumericalLowOrderDistribution,
+    SampledCentroidErrorDistribution,
     _readonly_array,
     _readonly_quantity,
 )
@@ -144,7 +144,7 @@ class _HoOpticalDiagnostics(_PhysicalRecord):
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class HoPsfDrivenDiagnostics:
+class AnalyticalDiagnostics:
     """Inputs and composed physical covariances retained at debug level.
 
     All numerical arrays below use immutable float64 backing. Field axes are
@@ -214,7 +214,7 @@ class HoPsfDrivenDiagnostics:
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class HoPsfDrivenPrediction:
+class AnalyticalPrediction:
     """Calculated low-order image-displacement distribution for a science field.
 
     Attributes:
@@ -228,6 +228,6 @@ class HoPsfDrivenPrediction:
     """
 
     displacement_distribution: (
-        LowOrderDistribution | NumericalLowOrderDistribution | FourierCentroidErrorDistribution
+        LowOrderDistribution | SampledCentroidErrorDistribution | FourierCentroidErrorDistribution
     )
-    diagnostics: HoPsfDrivenDiagnostics | None = None
+    diagnostics: AnalyticalDiagnostics | None = None

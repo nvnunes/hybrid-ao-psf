@@ -21,7 +21,6 @@ from hybrid_ao_psf import (
     CovarianceTelemetry,
     FixedGainIntegrator,
     LowOrderDistribution,
-    NoiseBlurModel,
     PsfMetricSamples,
     ReconstructorNoiseModel,
     SensingCalibrationMeasurements,
@@ -132,9 +131,7 @@ def synthetic():
         magnitude_intervals=[[8, 10]] * u.mag,
         dtype=np.float64,
     ).model
-    sensing = SensingModel(
-        response=sensor, blur=NoiseBlurModel(0.7, 0.3, 0.6, dtype=np.float64)
-    )
+    sensing = SensingModel(response=sensor)
     coma_model = ComaResponseModel(
         a0=0.08 * u.mas / u.nm,
         b=0.01 * u.mas / u.nm,
@@ -901,12 +898,10 @@ def test_model_rejects_unsupported_feedback(synthetic, monkeypatch, feedback, er
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_direct_model_construction_prepares_nested_provider_precision(synthetic, dtype):
     model, _ = synthetic
-    # Outer dtype agrees while the public nested blur/photometry disagree.
+    # Outer dtype agrees while the public nested photometry disagrees.
     other = np.float64 if dtype == np.float32 else np.float32
     response = model.inputs.sensing.response.prepare(dtype=dtype)
-    sensing = SensingModel(
-        response=response, blur=model.inputs.sensing.blur.prepare(dtype=other)
-    )
+    sensing = SensingModel(response=response)
     coma = replace(
         model.inputs.coma.prepare(dtype=dtype),
         photometry=replace(model.inputs.coma.photometry, dtype=other),
@@ -915,24 +910,12 @@ def test_direct_model_construction_prepares_nested_provider_precision(synthetic,
         model, inputs=replace(model.inputs, sensing=sensing, coma=coma, dtype=dtype), dtype=dtype
     )
     assert prepared.inputs.sensing.response.dtype == dtype
-    assert prepared.inputs.sensing.blur.dtype == dtype
     assert prepared.inputs.sensing.controller.dtype == dtype
     assert prepared.inputs.sensing.response.photometry.dtype == dtype
     assert prepared.inputs.coma.photometry.dtype == dtype
     assert prepared.prepare(dtype=dtype) is prepared
     # Preparation owns fresh state and does not change supplied providers.
-    assert sensing.blur.dtype == other
     assert coma.photometry.dtype == other
-
-
-def test_direct_model_construction_validates_nested_values_after_rounding(synthetic):
-    model, _ = synthetic
-    sensing = SensingModel(
-        response=model.inputs.sensing.response.prepare(dtype=np.float32),
-        blur=NoiseBlurModel(0.999999999, 0.3, 0.6, dtype=np.float64),
-    )
-    with pytest.raises(ValueError, match="weight"):
-        replace(model.inputs, sensing=sensing, dtype=np.float32)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])

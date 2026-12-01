@@ -26,9 +26,9 @@ For MASTSEL, one call:
 `ClosedLoopModel.predict()` uses AO Core for the control solve and
 displacement distribution at the requested science positions. Hybrid
 evaluates the covariance blocks between the two calculations. Either
-path can use Single Gaussian or Fourier. Precomputed also accepts a fitted
-Dual Gaussian mixture, and Analytical defaults to Numerical Noise.
-[Precomputed prediction](e2e-model.md) · [Analytical prediction](ho-psf-driven.md)
+path can use Single Gaussian or Fourier. Analytical also supports
+Sampled Centroid Error and selects it by default.
+[Precomputed prediction](e2e-model.md) · [Analytical prediction](analytical.md)
 AO Core's `FullPsfModel` renders the distribution at the science pixel scale.
 Its covariance supplies
 Ctot and jitter.
@@ -99,6 +99,6 @@ calculation details available on the result.
 - `debug` adds `psfs_ho` for all models. MASTSEL adds `mastsel.effective_ini`.
   The precomputed path adds its full prediction at `e2e_calibrated`, including
   `displacement_distribution`. The analytical path adds its physical prediction at
-  `ho_psf_driven`, including the applied displacement distribution.
+  `analytical`, including the applied displacement distribution.
 
 Final-PSF EE, FWHM and Strehl are measured with `ao_core.stats`.

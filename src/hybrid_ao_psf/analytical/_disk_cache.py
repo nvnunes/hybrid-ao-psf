@@ -1,4 +1,4 @@
-"""Private on-disk cache for HO PSF-Driven calculations."""
+"""Private on-disk cache for Analytical calculations."""
 
 from hashlib import sha256
 from pathlib import Path

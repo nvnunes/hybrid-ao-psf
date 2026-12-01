@@ -105,15 +105,15 @@ def test_reusable_sensing_measurements_preserve_raw_means_pairing_and_statistics
 
 
 @pytest.mark.parametrize("wide", [False, True], ids=["local", "wide"])
-def test_complete_sensing_noise_simulation_shape_fit_and_roundtrip(tmp_path, wide):
+def test_complete_sensing_noise_simulation_and_saved_product_roundtrip(tmp_path, wide):
     from hybrid_ao_psf import (
         CovarianceCalibrationSettings,
         CovarianceTelemetry,
         ReconstructorNoiseModel,
         SensingCalibrationSettings,
+        SensingModel,
         SensingNoiseRequest,
         build_covariance_calibration,
-        build_sensing_calibration,
         build_sensing_response,
         load_sensing_calibration,
         load_sensing_noise,
@@ -321,27 +321,6 @@ def test_complete_sensing_noise_simulation_shape_fit_and_roundtrip(tmp_path, wid
         np.testing.assert_array_equal(
             load_sensing_noise(path).displacements, measurement.displacements
         )
-    if wide:
-        with pytest.raises(ValueError, match="displacement sets differ"):
-            build_sensing_calibration(
-                response,
-                [replace(noise_measurements[0], displacement_sets=((20.1,), (0, 10)))],
-                dtype=np.float64,
-            )
-    with pytest.raises(ValueError, match="response calibration"):
-        build_sensing_calibration(
-            response,
-            [
-                replace(
-                    noise_measurements[0],
-                    variances=noise_measurements[0].variances * 1.1,
-                    analytical_covariance=noise_measurements[0].analytical_covariance
-                    * 1.1,
-                ),
-                *noise_measurements[1:],
-            ],
-            dtype=np.float64,
-        )
     with pytest.raises(ValueError, match="positive semidefinite"):
         replace(
             noise_measurements[0], measured_covariance=np.diag([-1.0, 1.0]) * u.mas**2
@@ -377,27 +356,24 @@ def test_complete_sensing_noise_simulation_shape_fit_and_roundtrip(tmp_path, wid
     np.savez_compressed(path, **arrays)
     with pytest.raises(ValueError, match="history moments"):
         load_sensing_noise(path)
-    result = build_sensing_calibration(response, noise_measurements, dtype=np.float64)
-    lower_precision = build_sensing_calibration(
-        response, noise_measurements, dtype=np.float32
-    )
-    assert lower_precision.model.dtype == np.dtype(np.float32)
-    assert lower_precision.diagnostics["asterisms"] == result.diagnostics["asterisms"]
-    assert result.diagnostics["asterisms"] == 3
-    assert result.diagnostics["final_fit"]["family_weights"] == {
-        "single": 0.5,
-        "multi": 0.5,
-    }
     path = tmp_path / "model.json"
-    save_sensing_calibration(result.model, path)
+    save_sensing_calibration(SensingModel(response=response.model), path)
     model = load_sensing_calibration(path)
     header = json.loads(path.read_text())
-    assert header["version"] == (4 if wide else 3)
+    assert header["version"] == 5
     assert header["centring"] == "pooled"
     for version, error in ((2, "product schema"), (3 if wide else 4, "response layout")):
         path.write_text(json.dumps(dict(header, version=version)))
         with pytest.raises(ValueError, match=error):
             load_sensing_calibration(path)
+    legacy_shape = {"mixture_weight": 0.7, "mixture_single_scale": 0.4, "mixture_multi_scale": 0.8}
+    path.write_text(json.dumps(dict(header, noise_blur=legacy_shape)))
+    with pytest.raises(ValueError, match="response-only"):
+        load_sensing_calibration(path)
+    path.write_text(json.dumps(dict(header, version=4 if wide else 3, noise_blur=legacy_shape)))
+    legacy = load_sensing_calibration(path)
+    np.testing.assert_array_equal(legacy.response.gain_table, model.response.gain_table)
+    np.testing.assert_array_equal(legacy.response.variance_table, model.response.variance_table)
     path.write_text(json.dumps(header))
     measurement = noise_measurements[2]
     case = measurement.request
@@ -408,7 +384,6 @@ def test_complete_sensing_noise_simulation_shape_fit_and_roundtrip(tmp_path, wid
     )
     np.testing.assert_array_equal(sensing.gain, measurement.gains)
     np.testing.assert_array_equal(sensing.variance, measurement.variances)
-    assert model.blur.parameters() == result.model.blur.parameters()
     with pytest.raises(ValueError):
         model.response.gain_table.value.flags.writeable = True
 

@@ -14,9 +14,9 @@ from numpy.typing import DTypeLike, NDArray
 
 from .._base_model import BaseModel
 from .._validation import validate_psf_dtype
+from ..analytical.prediction import AnalyticalDiagnostics, AnalyticalPrediction
 from ..contracts import DiagnosticsLevel, HybridRequest, LowOrderModel
 from ..e2e_calibrated.prediction import E2ELowOrderDiagnostics, E2ELowOrderPrediction
-from ..ho_psf_driven.prediction import HoPsfDrivenDiagnostics, HoPsfDrivenPrediction
 
 if TYPE_CHECKING:
     from ao_core.models.config import AtmosphereConfig
@@ -38,7 +38,7 @@ class _AsterismInputs:
     blur_model: LoBlurModel
     diagnostics: Callable[
         [TipTiltControl, TiltCommandCovariances, TiltResidualCovariances],
-        E2ELowOrderDiagnostics | HoPsfDrivenDiagnostics,
+        E2ELowOrderDiagnostics | AnalyticalDiagnostics,
     ] | None = None
     save_solution: Callable[[TipTiltControl, TiltResidualCovariances], None] | None = None
 
@@ -134,7 +134,7 @@ class ClosedLoopModel(BaseModel):
         ngs_photons_per_frame: u.Quantity | None = None,
         diagnostics_level: DiagnosticsLevel | str = DiagnosticsLevel.NONE,
         reconstructor_noise_covariance: u.Quantity | None = None,
-    ) -> E2ELowOrderPrediction | HoPsfDrivenPrediction:
+    ) -> E2ELowOrderPrediction | AnalyticalPrediction:
         """Solve one asterism and return its displacement distribution.
 
         Args:

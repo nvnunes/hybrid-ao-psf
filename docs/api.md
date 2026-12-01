@@ -75,7 +75,7 @@ products and NGS HO metrics.
 Call `model.predict()` for the low-order displacement distribution.
 `diagnostics_level="debug"` retains the NGS inputs, control solution and
 intermediate covariance terms. Call `simulate()` to apply the distribution to
-the science PSFs. [Analytical prediction](ho-psf-driven.md) ·
+the science PSFs. [Analytical prediction](analytical.md) ·
 [Precomputed prediction](e2e-model.md)
 
 ## Results

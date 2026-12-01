@@ -18,6 +18,10 @@ from ._lo_model import (
 )
 from ._units import quantity_from_value
 from ._validation import validate_psf_dtype
+from .analytical.diagnostic_io import (
+    _ho_prediction_values,
+    _read_ho_prediction,
+)
 from .contracts import (
     CovarianceDiagnostics,
     DiagnosticsLevel,
@@ -34,10 +38,6 @@ from .e2e_calibrated.prediction import (
     _NgsDiagnostics,
 )
 from .fitted.sensing_response import SensingPrediction
-from .ho_psf_driven.diagnostic_io import (
-    _ho_prediction_values,
-    _read_ho_prediction,
-)
 
 _FEEDBACK_FIELDS = {
     "effective_feedback": "interpolation_feedback_matrix",
@@ -181,7 +181,7 @@ def _ho_prediction_fields(dtype, num_ngs, ngs_psf_shape, noise_frames):
         fields["displacement_distribution/covariances"] = _field(dtype, ("num_sci", 1, 2, 2), "mas2")
     else:
         if noise_frames <= 0:
-            raise ValueError("The numerical noise history must contain at least one frame.")
+            raise ValueError("The sampled displacement history must contain at least one frame.")
         fields["displacement_distribution/noiseless_covariance"] = _field(physical, science, "mas2")
         fields["displacement_distribution/noise_covariance"] = _field(physical, (2, 2), "mas2")
         fields["displacement_distribution/noise_displacements"] = _field(physical, (noise_frames, 2), "mas")
@@ -348,8 +348,8 @@ def _restore_diagnostics(
         covariance=CovarianceDiagnostics(**covariance),
         mastsel=mastsel,
         e2e_calibrated=prediction,
-        ho_psf_driven=_read_ho_prediction(values["ho_psf_driven"], dtype)
-        if "ho_psf_driven" in values
+        analytical=_read_ho_prediction(values["analytical"], dtype)
+        if "analytical" in values
         else None,
         psfs_ho=values["psfs_ho"].to_value(u.one) if "psfs_ho" in values else None,
     )
@@ -365,7 +365,7 @@ def diagnostic_fields(
     ngs_psf_shape: tuple[int, int] | None = None,
     noise_frames: int | None = None,
     coma_orders: int = 1,
-    blur_components: int = 2,
+    blur_components: int = 1,
 ) -> dict[str, dict[str, Any]]:
     """Declare the diagnostics a Hybrid simulation saves for a model and level.
 
@@ -377,11 +377,11 @@ def diagnostic_fields(
         num_ngs: Active NGS count. Omit it for batches that use the AO Core
             ``num_ngs`` slot axis. E2E matrix fields then express each
             combined NGS-tilt axis as ``(num_ngs, 2)``.
-        ngs_psf_shape: NGS image dimensions for HO PSF-Driven debug output.
-        noise_frames: Retained numerical displacement frames for HO debug.
+        ngs_psf_shape: NGS image dimensions for Analytical debug output.
+        noise_frames: Retained sampled displacement frames for HO debug.
             Omit for Gaussian blur. A mixed batch uses its maximum history length.
         coma_orders: Number of fitted E2E-Calibrated coma orders for debug.
-        blur_components: One for Single Gaussian or two for Dual Gaussian in Precomputed debug.
+        blur_components: Number of components in the saved Gaussian distribution.
 
     Returns:
         AO Core field declarations keyed by paths relative to /diagnostics.
@@ -413,7 +413,7 @@ def diagnostic_fields(
     elif model is LowOrderModel.ANALYTICAL and debug:
         specs.update(
             {
-                f"ho_psf_driven/{name}": spec
+                f"analytical/{name}": spec
                 for name, spec in _ho_prediction_fields(precision, num_ngs, ngs_psf_shape, noise_frames).items()
             }
         )
@@ -444,7 +444,7 @@ def diagnostic_values(
 
     Args:
         diagnostics: Diagnostics from a Hybrid result, or None for level none.
-        fields: Batch declarations, when saving rows. Shorter numerical
+        fields: Batch declarations, when saving rows. Shorter sampled
             displacement histories receive trailing NaNs up to the declared length.
 
     Returns:
@@ -478,21 +478,21 @@ def diagnostic_values(
         )
     if diagnostics.psfs_ho is not None:
         values["psfs_ho"] = u.Quantity(diagnostics.psfs_ho, u.one, copy=False)
-    if diagnostics.ho_psf_driven is not None:
+    if diagnostics.analytical is not None:
         values.update(
             {
-                f"ho_psf_driven/{name}": value
+                f"analytical/{name}": value
                 for name, value in _ho_prediction_values(
-                    diagnostics.ho_psf_driven
+                    diagnostics.analytical
                 ).items()
             }
         )
-        history = "ho_psf_driven/displacement_distribution/noise_displacements"
+        history = "analytical/displacement_distribution/noise_displacements"
         if fields is not None and history in values:
             samples = values[history]
             frames = fields[history]["shape"][0]
             if frames < len(samples):
-                raise ValueError("The numerical noise history exceeds its declared length.")
+                raise ValueError("The sampled displacement history exceeds its declared length.")
             if frames > len(samples):
                 padded = np.full((frames, 2), np.nan, dtype=samples.dtype)
                 padded[:len(samples)] = samples.value

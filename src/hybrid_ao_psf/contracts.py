@@ -12,7 +12,7 @@ import numpy as np
 from ao_core.models.config import AtmosphereConfig
 from ao_core.models.lo import (
     LowOrderDistribution,
-    NumericalLowOrderDistribution,
+    SampledCentroidErrorDistribution,
 )
 from ao_core.models.optics import gaussian_covariance_tolerance
 from ao_core.stats import PsfMetadata
@@ -23,8 +23,8 @@ from ._units import _PhysicalRecord
 from ._validation import validate_psf_dtype
 
 if TYPE_CHECKING:
+    from .analytical.prediction import AnalyticalPrediction
     from .e2e_calibrated.prediction import E2ELowOrderPrediction
-    from .ho_psf_driven.prediction import HoPsfDrivenPrediction
 
 # Calibrated against released MASTSEL output. Negative eigenvalues at or below
 # this magnitude represent a material covariance failure in nm^2.
@@ -230,7 +230,7 @@ class HybridRequest(_PhysicalRecord):
             alternative to ``ngs_magnitude`` for models accepting flux.
         ngs_magnitude: Magnitude of each active guide star.
         ngs_photons_per_frame: Incident photons per frame for each active guide
-            star in HO PSF-Driven. Supply exactly one NGS photometry input.
+            star in Analytical. Supply exactly one NGS photometry input.
         wavelength: Science wavelength.
         zenith_angle: Observation zenith angle.
         atmosphere: Optional physical atmosphere for this MASTSEL observation.
@@ -531,7 +531,7 @@ class HybridDiagnostics:
     Attributes:
         covariance: Applied angular covariance and PSD checks.
         mastsel: MASTSEL sensing inputs, with the effective INI at Debug level.
-        ho_psf_driven: Calculated physical prediction at debug level, otherwise None.
+        analytical: Calculated physical prediction at debug level, otherwise None.
         e2e_calibrated: Full E2E-Calibrated prediction at Debug level.
         psfs_ho: Science PSFs before low-order blur at Debug level, in
             ``(N, y, x)`` order.
@@ -541,7 +541,7 @@ class HybridDiagnostics:
     mastsel: MastselDiagnostics | None = None
     e2e_calibrated: E2ELowOrderPrediction | None = None
     psfs_ho: np.ndarray | None = None
-    ho_psf_driven: HoPsfDrivenPrediction | None = None
+    analytical: AnalyticalPrediction | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.covariance, CovarianceDiagnostics):
@@ -551,21 +551,21 @@ class HybridDiagnostics:
         if (
             sum(
                 value is not None
-                for value in (self.mastsel, self.e2e_calibrated, self.ho_psf_driven)
+                for value in (self.mastsel, self.e2e_calibrated, self.analytical)
             )
             > 1
         ):
             raise ValueError("A single result can contain only one model's diagnostics")
-        if self.ho_psf_driven is not None:
-            from .ho_psf_driven.prediction import HoPsfDrivenPrediction
+        if self.analytical is not None:
+            from .analytical.prediction import AnalyticalPrediction
 
-            prediction = self.ho_psf_driven
+            prediction = self.analytical
             if (
-                not isinstance(prediction, HoPsfDrivenPrediction)
+                not isinstance(prediction, AnalyticalPrediction)
                 or prediction.diagnostics is None
             ):
                 raise ValueError(
-                    "HO PSF-Driven debug output requires prediction diagnostics"
+                    "Analytical debug output requires prediction diagnostics"
                 )
             if (
                 prediction.displacement_distribution.dtype != dtype
@@ -573,7 +573,7 @@ class HybridDiagnostics:
                 != (field_length, 2, 2)
             ):
                 raise ValueError(
-                    "HO PSF-Driven prediction must match covariance precision and length"
+                    "Analytical prediction must match covariance precision and length"
                 )
         if self.mastsel is not None:
             if not isinstance(self.mastsel, MastselDiagnostics):
@@ -870,9 +870,9 @@ __all__ = [
     "LowOrderModel",
     "MastselDiagnostics",
     "NonPsdPolicy",
-    "NumericalLowOrderDistribution",
     "PsfMetricPrediction",
     "PsfMetricProvider",
     "PsfPrediction",
     "PsfProvider",
+    "SampledCentroidErrorDistribution",
 ]

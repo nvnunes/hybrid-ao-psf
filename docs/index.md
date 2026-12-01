@@ -14,7 +14,7 @@ models, and standalone configuration-to-file execution through Python or the CLI
 
 - Use the [API guide](api.md) for the supported package surface.
 - Use [Configuration](configuration.md) for the model-specific INI contracts.
-- Read [Analytical prediction](ho-psf-driven.md) for inputs calculated during prediction.
+- Read [Analytical prediction](analytical.md) for inputs calculated during prediction.
 - Read [Precomputed prediction](e2e-model.md) for fitted inputs.
 - Use [Interpolation products](interpolation.md) to build, validate, persist,
   load, and evaluate the two provider families.

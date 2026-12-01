@@ -101,7 +101,7 @@ class BaseModel:
             zenith_angle: Zenith angle for each observation.
             atmosphere: Optional atmosphere override for each observation.
             ngs_photons_per_frame: Incident counts in NGS position order for
-                each observation using HO PSF-Driven.
+                each observation using Analytical.
 
         Returns:
             Validated requests in the same order as the supplied sequences.
