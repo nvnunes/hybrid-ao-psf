@@ -105,6 +105,7 @@ points.
 - [Architecture](docs/architecture.md)
 - [Development](docs/development.md)
 - [Testing](docs/testing.md)
+- [Visualize local setup](visualize/README.md)
 - [Generated Python reference](docs/reference/api.md)
 
 ## License

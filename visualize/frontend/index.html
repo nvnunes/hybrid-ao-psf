@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hybrid AO PSF Visualize</title>
+  <link rel="stylesheet" href="app.css">
+  <script src="config.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+<section id="hybrid-visualize-sketch" aria-label="Hybrid AO PSF main screen">
+  <header class="mast">
+    <h2>Hybrid AO PSF</h2>
+    <span id="hv-status" class="status" role="status" data-state="loading">Connecting to prediction service</span>
+  </header>
+
+  <div class="conditions">
+    <label>System
+      <select id="hv-system" aria-label="System"><option value="" selected disabled>Select a system</option></select>
+    </label>
+    <div class="conditions-right">
+      <label>Atmospheric profile
+        <select id="hv-air"><option value="" selected disabled>Select a profile</option></select>
+      </label>
+      <div class="zoom-control">
+        <label for="hv-zoom">PSF Zoom</label>
+        <div class="zoom-inputs">
+          <input id="hv-zoom" type="range" min="10" max="10" step="1" value="10" dir="rtl" disabled>
+          <button id="hv-lock-fov" class="psf-toggle" type="button" aria-pressed="false"
+            aria-controls="hv-ho hv-full" title="Keep the same angular view as wavelength changes" disabled>Lock FOV</button>
+        </div>
+      </div>
+      <div class="view-controls">
+        <button id="hv-psf-contours" class="psf-toggle" type="button" aria-pressed="false"
+          aria-controls="hv-ho-contours hv-full-contours hv-ho-key hv-full-key">PSF Contours</button>
+        <div class="theme-view" role="group" aria-label="Colour theme">
+          <button id="hv-theme-light" type="button" aria-pressed="false">Light</button>
+          <button id="hv-theme-dark" type="button" aria-pressed="false">Dark</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="workspace">
+    <aside class="inputs" aria-label="Observation controls">
+      <section aria-labelledby="hv-geometry-heading">
+        <div class="geometry-heading">
+          <h3 id="hv-geometry-heading">Field Geometry</h3>
+          <button id="hv-reset" class="reset-button" type="button" disabled>Reset</button>
+        </div>
+        <div class="field-wrap">
+          <svg class="field" id="hv-field" viewBox="-5 0 290 254" aria-label="Field geometry with x and y axes from minus 60 to plus 60 arcseconds">
+            <circle class="field-disc" cx="140" cy="125" r="105"/>
+            <circle class="field-grid" cx="140" cy="125" r="52.5"/>
+            <path class="field-grid" d="M35 125H245 M140 20V230"/>
+            <text class="axis" x="31" y="125" text-anchor="end" dominant-baseline="central">−60″</text>
+            <text class="axis" x="249" y="125" dominant-baseline="central">+60″</text>
+            <text class="axis" x="140" y="9" text-anchor="middle" dominant-baseline="central">+60″</text>
+            <text class="axis" x="140" y="241" text-anchor="middle" dominant-baseline="central">−60″</text>
+            <g class="lgs-markers" aria-label="Fixed laser guide stars"></g>
+            <g class="star" data-point="ngs1" transform="translate(192.5 125)">
+              <circle class="hit" r="18"/><path d="M0 -6.5 6.5 0 0 6.5 -6.5 0Z"/><text x="11" y="-6">1</text>
+            </g>
+            <g class="star" data-point="ngs2" transform="translate(113.75 79.534)">
+              <circle class="hit" r="18"/><path d="M0 -6.5 6.5 0 0 6.5 -6.5 0Z"/><text x="11" y="-6">2</text>
+            </g>
+            <g class="star" data-point="ngs3" transform="translate(113.75 170.466)">
+              <circle class="hit" r="18"/><path d="M0 -6.5 6.5 0 0 6.5 -6.5 0Z"/><text x="11" y="-6">3</text>
+            </g>
+            <g class="target" data-point="science" transform="translate(140 125)">
+              <circle class="hit" r="18"/><path d="M-7 0H7 M0 -7V7"/>
+            </g>
+          </svg>
+        </div>
+        <div class="legend">
+          <span><b class="lgs-label" aria-hidden="true">★</b> LGS</span>
+          <span><b class="ngs-label" aria-hidden="true">◆</b> NGS</span>
+          <span><b class="target-label" aria-hidden="true">+</b> Science</span>
+        </div>
+      </section>
+      <section class="input-section" aria-labelledby="hv-target-heading">
+        <h3 id="hv-target-heading">Target</h3>
+        <div class="target-controls">
+          <div>
+            <div class="control-heading" id="hv-science-label">Science point</div>
+            <table class="position-table science-table" aria-labelledby="hv-science-label">
+              <thead><tr><th scope="col">x (″)</th><th scope="col">y (″)</th></tr></thead>
+              <tbody>
+                <tr>
+                  <td><input id="hv-science-x" aria-label="Science x in arcseconds" type="number" step="any" value="0"></td>
+                  <td><input id="hv-science-y" aria-label="Science y in arcseconds" type="number" step="any" value="0"></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div>
+            <div class="control-heading"><label for="hv-wave">Wavelength</label><output id="hv-wave-label" for="hv-wave">2.20 µm</output></div>
+            <input id="hv-wave" type="range" min="0.95" max="2.35" step="0.01" value="2.20" aria-valuetext="2.20 micrometres">
+            <div class="range-limits" aria-hidden="true"><span>0.95 µm</span><span>2.35 µm</span></div>
+          </div>
+          <div>
+            <div class="control-heading"><label for="hv-za">Zenith angle</label><output id="hv-za-label" for="hv-za">20°</output></div>
+            <input id="hv-za" type="range" min="0" max="40" step="0.5" value="20" aria-valuetext="20 degrees">
+            <div class="range-limits" aria-hidden="true"><span>0°</span><span>40°</span></div>
+          </div>
+        </div>
+      </section>
+      <section class="input-section" aria-labelledby="hv-guide-heading">
+        <div class="guide-heading">
+          <h3 id="hv-guide-heading">NGS</h3>
+          <button class="guide-button add-guide" id="hv-add-guide" type="button" aria-label="Add guide star" disabled>+</button>
+        </div>
+        <table class="position-table star-table" aria-label="Guide-star positions and magnitudes">
+          <thead>
+            <tr><th scope="col" aria-label="NGS number"></th><th scope="col">x (″)</th><th scope="col">y (″)</th><th scope="col" class="mag-column">R mag</th><th scope="col" class="remove-column" aria-label="Remove guide star"></th></tr>
+          </thead>
+          <tbody>
+            <tr data-guide-star="ngs1">
+              <th scope="row">1</th>
+              <td><input id="hv-ngs1-x" aria-label="NGS 1 x in arcseconds" type="number" step="any" value="30"></td>
+              <td><input id="hv-ngs1-y" aria-label="NGS 1 y in arcseconds" type="number" step="any" value="0"></td>
+              <td><input class="magnitude" id="hv-ngs1-mag" aria-label="NGS 1 R magnitude" type="number" step="0.1" value="17.0"></td>
+              <td><button class="guide-button remove-guide" type="button" aria-label="Remove guide star 1">×</button></td>
+            </tr>
+            <tr data-guide-star="ngs2">
+              <th scope="row">2</th>
+              <td><input id="hv-ngs2-x" aria-label="NGS 2 x in arcseconds" type="number" step="any" value="-15"></td>
+              <td><input id="hv-ngs2-y" aria-label="NGS 2 y in arcseconds" type="number" step="any" value="25.98"></td>
+              <td><input class="magnitude" id="hv-ngs2-mag" aria-label="NGS 2 R magnitude" type="number" step="0.1" value="17.0"></td>
+              <td><button class="guide-button remove-guide" type="button" aria-label="Remove guide star 2">×</button></td>
+            </tr>
+            <tr data-guide-star="ngs3">
+              <th scope="row">3</th>
+              <td><input id="hv-ngs3-x" aria-label="NGS 3 x in arcseconds" type="number" step="any" value="-15"></td>
+              <td><input id="hv-ngs3-y" aria-label="NGS 3 y in arcseconds" type="number" step="any" value="-25.98"></td>
+              <td><input class="magnitude" id="hv-ngs3-mag" aria-label="NGS 3 R magnitude" type="number" step="0.1" value="17.0"></td>
+              <td><button class="guide-button remove-guide" type="button" aria-label="Remove guide star 3">×</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+    </aside>
+
+    <main class="predictions">
+      <div class="equation" role="group" aria-label="Convolve the high-order PSF with low-order image motion to obtain the full PSF">
+        <figure class="panel">
+          <figcaption>HO PSF</figcaption>
+          <div class="psf-image">
+            <canvas hidden id="hv-ho" width="180" height="180" role="img" aria-label="High-order PSF"></canvas>
+            <svg id="hv-ho-contours" class="psf-contours" viewBox="0 0 180 180" aria-hidden="true" hidden></svg>
+          </div>
+          <div id="hv-ho-axis" class="image-axis"><span></span><span>0</span><span></span></div>
+        </figure>
+        <span class="operator" aria-label="Convolved with">∗</span>
+        <figure class="panel">
+          <figcaption>LO Image Motion</figcaption>
+          <div class="lo-image">
+            <canvas id="hv-density" hidden aria-hidden="true"></canvas>
+            <svg class="cov" id="hv-lo-plot" viewBox="0 0 180 180" role="img" aria-label="Gaussian contours at one and two standard deviations from the total low-order covariance">
+              <rect class="cov-field" width="180" height="180"/>
+              <path class="cov-grid" d="M0 45H180 M0 90H180 M0 135H180 M45 0V180 M90 0V180 M135 0V180"/>
+              <g id="hv-covariance" hidden>
+                <g id="hv-ellipse">
+                  <ellipse id="hv-contour2" class="outer" cx="90" cy="90" rx="60" ry="45"/>
+                  <ellipse id="hv-contour1" class="inner" cx="90" cy="90" rx="30" ry="22.5"/>
+                  <path id="hv-principal" class="principal" d="M30 90H150"/>
+                </g>
+                <circle class="cov-center" cx="90" cy="90" r="2.4"/>
+              </g>
+              <g id="hv-density-contours" class="density-contours" hidden></g>
+            </svg>
+          </div>
+          <div id="hv-lo-axis" class="image-axis"><span></span><span>0</span><span></span></div>
+        </figure>
+        <span class="operator" aria-label="Equals">=</span>
+        <figure class="panel">
+          <figcaption>HO + LO PSF</figcaption>
+          <div class="psf-image">
+            <canvas hidden id="hv-full" width="180" height="180" role="img" aria-label="Full PSF on the same angular scale as the high-order PSF"></canvas>
+            <svg id="hv-full-contours" class="psf-contours" viewBox="0 0 180 180" aria-hidden="true" hidden></svg>
+          </div>
+          <div id="hv-full-axis" class="image-axis"><span></span><span>0</span><span></span></div>
+        </figure>
+        <div class="plot-legend" id="hv-ho-key" hidden><span></span></div>
+        <div class="plot-legend lo-legend" id="hv-covariance-key" hidden>
+          <span>1σ</span>
+          <span class="dashed">2σ</span>
+        </div>
+        <div class="plot-legend lo-legend" id="hv-density-key" hidden>
+          <span>50%, 80%, 95%</span>
+        </div>
+        <div class="plot-legend" id="hv-full-key" hidden><span></span></div>
+        <div class="lo-view" role="group" aria-label="Low-order plot view">
+          <button id="hv-view-covariance" type="button" aria-pressed="true" aria-controls="hv-lo-plot">Covariance</button>
+          <button id="hv-view-distribution" type="button" aria-pressed="false" aria-controls="hv-lo-plot">Distribution</button>
+        </div>
+      </div>
+      <div class="readouts">
+        <dl aria-label="HO PSF metrics">
+          <div><dt>Strehl Ratio</dt><dd id="hv-ho-strehl">—</dd></div>
+          <div><dt>FWHM</dt><dd id="hv-ho-width">—</dd></div>
+          <div><dt>EE (100mas)</dt><dd id="hv-ho-ee">—</dd></div>
+        </dl>
+        <dl aria-label="Low-order image motion summary">
+          <div><dt>Radial RMS</dt><dd id="hv-rms">—</dd></div>
+        </dl>
+        <dl aria-label="HO plus LO PSF metrics">
+          <div><dt>Strehl Ratio</dt><dd id="hv-full-strehl">—</dd></div>
+          <div><dt>FWHM</dt><dd id="hv-full-width">—</dd></div>
+          <div><dt>EE (100mas)</dt><dd id="hv-full-ee">—</dd></div>
+        </dl>
+      </div>
+      <section class="breakdown" aria-labelledby="hv-budget-title">
+        <div class="breakdown-content">
+          <div class="breakdown-summary">
+            <h3 id="hv-budget-title">LO Error Breakdown</h3>
+            <table aria-label="Low-order image-motion contributions" aria-describedby="hv-breakdown-note">
+              <thead><tr><th scope="col">Contribution</th><th scope="col">Value (mas)</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">Tilt anisoplanatism</th><td id="hv-tilt-anisoplanatism">—</td></tr>
+                <tr><th scope="row">Temporal effect on tilt</th><td id="hv-finite-bandwidth">—</td></tr>
+                <tr><th scope="row">HO effect on tilt</th><td id="hv-coma">—</td></tr>
+                <tr><th scope="row">WFS noise</th><td id="hv-noise">—</td></tr>
+              </tbody>
+              <tfoot><tr><th scope="row">Total</th><td id="hv-total">—</td></tr></tfoot>
+            </table>
+          </div>
+          <div class="breakdown-formula-area">
+            <h3>Total LO Error Calculation</h3>
+            <div class="breakdown-formula">
+              <math display="block">
+                <msubsup><mi>σ</mi><mtext>atm</mtext><mn>2</mn></msubsup><mo>=</mo>
+                <mi>tr</mi><mo>&#8289;</mo>
+                <mrow>
+                  <mo>(</mo><mi>Cov</mi><mo>&#8289;</mo>
+                  <mrow>
+                    <mo>[</mo><msup><mi>t</mi><mtext>atm</mtext></msup>
+                    <mo>−</mo><msub><mi>u</mi><mtext>atm</mtext></msub><mo>]</mo>
+                  </mrow>
+                  <mo>)</mo>
+                </mrow>
+              </math>
+              <math display="block">
+                <msubsup><mi>σ</mi><mtext>aniso</mtext><mn>2</mn></msubsup><mo>=</mo>
+                <mi>tr</mi><mo>&#8289;</mo>
+                <mrow>
+                  <mo>(</mo><mi>Cov</mi><mo>&#8289;</mo>
+                  <mrow>
+                    <mo>[</mo><msup><mi>t</mi><mtext>atm</mtext></msup>
+                    <mo>−</mo><msub><mi>u</mi><mn>0</mn></msub><mo>]</mo>
+                  </mrow>
+                  <mo>)</mo>
+                </mrow>
+              </math>
+              <math display="block">
+                <mi mathvariant="normal">Δ</mi><msubsup><mi>σ</mi><mtext>temporal</mtext><mn>2</mn></msubsup><mo>=</mo>
+                <msubsup><mi>σ</mi><mtext>atm</mtext><mn>2</mn></msubsup><mo>−</mo>
+                <msubsup><mi>σ</mi><mtext>aniso</mtext><mn>2</mn></msubsup>
+              </math>
+              <math display="block">
+                <msubsup><mi>σ</mi><mtext>total</mtext><mn>2</mn></msubsup><mo>=</mo>
+                <msubsup><mi>σ</mi><mtext>aniso</mtext><mn>2</mn></msubsup><mo>+</mo>
+                <mi mathvariant="normal">Δ</mi><msubsup><mi>σ</mi><mtext>temporal</mtext><mn>2</mn></msubsup><mo>+</mo>
+                <mi mathvariant="normal">Δ</mi><msubsup><mi>σ</mi><mtext>HO</mtext><mn>2</mn></msubsup><mo>+</mo>
+                <msubsup><mi>σ</mi><mtext>WFS</mtext><mn>2</mn></msubsup>
+              </math>
+              <p id="hv-breakdown-note"><math><msub><mi>u</mi><mn>0</mn></msub></math> is instantaneous. Negative entries subtract their squares.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</section>
+
+</body>
+</html>
