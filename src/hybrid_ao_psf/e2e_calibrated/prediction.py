@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, fields, replace
+from typing import TYPE_CHECKING
 
 import numpy as np
 from ao_core.models.control import tip_tilt_feedback
@@ -21,6 +22,9 @@ from .._lo_model import (
 from .._units import _PhysicalRecord, _quantity
 from ..contracts import LowOrderDistribution, PsfMetricPrediction, _readonly_array
 from ..fitted.sensing_response import SensingPrediction
+
+if TYPE_CHECKING:
+    from ao_core.models.residual import TiltErrorBreakdown
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -112,10 +116,12 @@ class E2ELowOrderPrediction:
             centroid-error distribution in angular x/y coordinates.
         diagnostics: Evaluated inputs, control response and intermediate
             covariance terms when debug is requested.
+        error_breakdown: Four radial variance terms per science point when requested.
     """
 
     displacement_distribution: LowOrderDistribution | FourierCentroidErrorDistribution
     diagnostics: E2ELowOrderDiagnostics | None = None
+    error_breakdown: TiltErrorBreakdown | None = None
 
 
 def _copy_control(control: _ControlSolution, dtype: np.dtype) -> _ControlSolution:

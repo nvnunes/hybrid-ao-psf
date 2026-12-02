@@ -65,7 +65,7 @@ class _ZenithState:
     tilt: AtmosphericTiltCovarianceModel
     coma: ResidualComaCovarianceModel
 
-    def filtered_covariances(self, stars, science, strengths):
+    def filtered_covariances(self, stars, science, strengths, *, error_breakdown=False):
         """Return tilt and coma covariance blocks at the solved feedback strengths."""
         points = np.vstack([science, stars])
         joint = self.tilt.joint_tilt(points, strengths)
@@ -75,13 +75,22 @@ class _ZenithState:
         coma, science_coma, tilt_coma = self.coma.filtered_covariances(
             stars, science, strengths
         )
-        return LoBlurModel.CovarianceBlocks(
+        blocks = LoBlurModel.CovarianceBlocks(
             science_tilt=joint[science_ids[:, :, None], science_ids[:, None, :]],
             filtered_tilt=joint[np.ix_(filtered_ids, filtered_ids)],
             science_filtered_tilt=joint[np.ix_(science_ids.ravel(), filtered_ids)],
             filtered_coma=coma,
             filtered_tilt_coma=tilt_coma,
             science_filtered_coma=science_coma,
+        )
+        if not error_breakdown:
+            return blocks
+        ngs_ids = ids[len(science) :, 0].ravel()
+        return replace(
+            blocks,
+            unfiltered_tilt=(
+                joint[np.ix_(ngs_ids, ngs_ids)], joint[science_ids[:, :, None], ngs_ids],
+            ),
         )
 
 
@@ -609,6 +618,7 @@ class AnalyticalInputs:
         ngs_photons_per_frame: u.Quantity | None,
         reconstructor_noise_covariance: u.Quantity | None,
         debug: bool,
+        error_breakdown: bool = False,
     ) -> _AsterismInputs | _CachedAsterism:
         """Calculate asterism inputs or restore the solved state from cache."""
         positions = _quantity(
@@ -634,7 +644,7 @@ class AnalyticalInputs:
         prior = self._validate_noise_prior(reconstructor_noise_covariance, positions)
         images = self._read_ngs_psfs(positions, zenith)
         cache_path = None
-        if self._cache_dir is not None and not debug:
+        if self._cache_dir is not None and not (debug or error_breakdown):
             key = _cache_key(
                 self._zenith_key(float(zenith.to_value(u.deg))),
                 self._low_order_configuration_key,
@@ -663,7 +673,8 @@ class AnalyticalInputs:
             coma_responses=ngs.responses,
             controller=self._controller,
             covariance_blocks=partial(
-                state.filtered_covariances, positions.value, science.value
+                state.filtered_covariances, positions.value, science.value,
+                error_breakdown=error_breakdown,
             ),
             blur_model=self._blur_model(ngs.states),
             diagnostics=partial(self._build_diagnostics, ngs) if debug else None,

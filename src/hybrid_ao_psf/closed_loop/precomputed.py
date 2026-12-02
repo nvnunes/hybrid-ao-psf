@@ -176,6 +176,7 @@ class PrecomputedInputs:
         ngs_photons_per_frame: u.Quantity | None,
         reconstructor_noise_covariance: u.Quantity | None,
         debug: bool,
+        error_breakdown: bool = False,
     ) -> _AsterismInputs:
         """Evaluate the fitted inputs and bind the post-feedback queries."""
         if ngs_photons_per_frame is not None or reconstructor_noise_covariance is not None:
@@ -264,6 +265,11 @@ class PrecomputedInputs:
                 ngs_positions,
                 science_positions,
                 zenith_angle,
+                error_breakdown=error_breakdown,
+                ngs_covariance=(
+                    reconstruction_covariances.ngs_covariance
+                    if reconstruction_covariances is not None else None
+                ),
             ),
             blur_model=blur_model,
             diagnostics=(
@@ -298,6 +304,9 @@ def _evaluate_filtered_covariances(
     science_positions: u.Quantity,
     zenith_angle: u.Quantity,
     strengths: NDArray,
+    *,
+    error_breakdown: bool = False,
+    ngs_covariance: u.Quantity | None = None,
 ) -> LoBlurModel.CovarianceBlocks:
     """Evaluate the six fitted blocks in star, feedback strength, then axis order."""
     ngs_x, ngs_y = np.repeat(ngs_positions, len(strengths), axis=0).T
@@ -320,7 +329,7 @@ def _evaluate_filtered_covariances(
             left * left_axes, right * right_axes
         )
 
-    return LoBlurModel.CovarianceBlocks(
+    blocks = LoBlurModel.CovarianceBlocks(
         science_tilt=covariance.C_t_t(
             science_x, science_y, science_x, science_y, zenith_angle=zenith_angle
         ).value,
@@ -335,6 +344,24 @@ def _evaluate_filtered_covariances(
         science_filtered_coma=flatten(
             covariance.C_t_Tc(*science_ngs_pairs, zenith_angle=zenith_angle)
         ),
+    )
+    if not error_breakdown:
+        return blocks
+
+    x, y = ngs_positions.T
+    if ngs_covariance is None:
+        ngs_tilt = covariance.C_t_t(
+            x[0], y[0], x[0], y[0], zenith_angle=zenith_angle,
+        ).value
+    else:
+        ngs_tilt = ngs_covariance.to_value(u.mas**2)
+    science_ngs_tilt = covariance.C_t_t(
+        science_x[:, None], science_y[:, None], x[None, :], y[None, :],
+        zenith_angle=zenith_angle,
+    )
+    return replace(
+        blocks,
+        unfiltered_tilt=(ngs_tilt, flatten(science_ngs_tilt).reshape(len(science_positions), 2, -1)),
     )
 
 

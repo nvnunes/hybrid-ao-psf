@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, fields, replace
+from typing import TYPE_CHECKING
 
 import numpy as np
 from ao_core.models.lo import FourierCentroidErrorDistribution
@@ -16,6 +17,9 @@ from ..contracts import (
     _readonly_array,
     _readonly_quantity,
 )
+
+if TYPE_CHECKING:
+    from ao_core.models.residual import TiltErrorBreakdown
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -222,6 +226,7 @@ class AnalyticalPrediction:
             its covariance has shape (science,2,2) in mas squared. Gaussian
             prediction uses one Gaussian component per science point.
         diagnostics: Input and covariance groups at debug level, otherwise None.
+        error_breakdown: Four radial variance terms per science point when requested.
 
     Rendering on a science PSF grid belongs to ``simulate``; prediction itself
     requires neither science pixel scale nor image dimensions.
@@ -231,3 +236,4 @@ class AnalyticalPrediction:
         LowOrderDistribution | SampledCentroidErrorDistribution | FourierCentroidErrorDistribution
     )
     diagnostics: AnalyticalDiagnostics | None = None
+    error_breakdown: TiltErrorBreakdown | None = None

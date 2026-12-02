@@ -134,6 +134,7 @@ class ClosedLoopModel(BaseModel):
         zenith_angle: u.Quantity,
         ngs_photons_per_frame: u.Quantity | None = None,
         diagnostics_level: DiagnosticsLevel | str = DiagnosticsLevel.NONE,
+        error_breakdown: bool = False,
         reconstructor_noise_covariance: u.Quantity | None = None,
     ) -> E2ELowOrderPrediction | AnalyticalPrediction:
         """Solve one asterism and return its displacement distribution.
@@ -145,6 +146,7 @@ class ClosedLoopModel(BaseModel):
             zenith_angle: Scalar observing angle.
             ngs_photons_per_frame: Incident photon counts for analytical inputs.
             diagnostics_level: Debug includes the inputs and solved covariance terms.
+            error_breakdown: Include the four radial variance terms in the prediction.
             reconstructor_noise_covariance: Optional angular-squared design prior
                 for analytical inputs, in interleaved NGS x/y order.
         """
@@ -156,8 +158,10 @@ class ClosedLoopModel(BaseModel):
             zenith_angle=zenith_angle,
             reconstructor_noise_covariance=reconstructor_noise_covariance,
             debug=DiagnosticsLevel(diagnostics_level) is DiagnosticsLevel.DEBUG,
+            error_breakdown=error_breakdown,
         )
         diagnostics = None
+        breakdown = None
         blur_model = asterism.blur_model
         if isinstance(asterism, _CachedAsterism):
             distribution = blur_model.displacement_distribution(
@@ -178,10 +182,13 @@ class ClosedLoopModel(BaseModel):
             )
             residual = lo_blur.residual_covariance
             distribution = lo_blur.displacement_distribution
+            if error_breakdown:
+                breakdown = lo_blur.error_breakdown
             if asterism.save_solution is not None:
                 asterism.save_solution(control, residual)
             if asterism.diagnostics is not None:
                 diagnostics = asterism.diagnostics(control, lo_blur.terms, residual)
         return self.inputs.prediction_type(
             displacement_distribution=distribution, diagnostics=diagnostics,
+            error_breakdown=breakdown,
         )

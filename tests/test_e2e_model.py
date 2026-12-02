@@ -483,7 +483,9 @@ def test_precision_immutability_and_input_rejection(synthetic, dtype, indices):
     assert [item.name for item in fields(result)] == [
         "displacement_distribution",
         "diagnostics",
+        "error_breakdown",
     ]
+    assert result.error_breakdown is None
     assert result.displacement_distribution.covariance.dtype == dtype
     for value in (
         diagnostics.covariances.terms.science_tilt,

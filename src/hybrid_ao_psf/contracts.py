@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 import numpy as np
 from ao_core.models.config import AtmosphereConfig
 from ao_core.models.lo import (
+    FourierCentroidErrorDistribution,
     LowOrderDistribution,
     SampledCentroidErrorDistribution,
 )
@@ -23,6 +24,8 @@ from ._units import _PhysicalRecord
 from ._validation import validate_psf_dtype
 
 if TYPE_CHECKING:
+    from ao_core.models.residual import TiltErrorBreakdown
+
     from .analytical.prediction import AnalyticalPrediction
     from .e2e_calibrated.prediction import E2ELowOrderPrediction
 
@@ -620,6 +623,12 @@ class HybridResult(_PhysicalRecord):
         jitter: Radial image jitter in mas at each field position.
         metadata: Physical PSF metadata accepted directly by AO Core.
         diagnostics: Optional validation or debug outputs.
+        psfs_ho: Requested science PSFs before low-order blur, in the same
+            order, precision and sampling as `psfs`.
+        displacement_distribution: Requested angular distribution applied to
+            the science images.
+        error_breakdown: Requested closed-loop error budget, with four radial
+            variance contributions in mas² in science field order.
     """
 
     positions: u.Quantity
@@ -627,6 +636,12 @@ class HybridResult(_PhysicalRecord):
     jitter: u.Quantity
     metadata: PsfMetadata
     diagnostics: HybridDiagnostics | None = None
+    psfs_ho: np.ndarray | None = None
+    displacement_distribution: (
+        LowOrderDistribution | SampledCentroidErrorDistribution
+        | FourierCentroidErrorDistribution | None
+    ) = None
+    error_breakdown: TiltErrorBreakdown | None = None
 
     def __post_init__(self) -> None:
         dtype = validate_psf_dtype(np.asarray(self.psfs).dtype)
@@ -647,6 +662,28 @@ class HybridResult(_PhysicalRecord):
         if np.any(jitter.value < 0.0):
             raise ValueError("jitter must be non-negative.")
         metadata = _readonly_metadata(self.metadata, num_psfs=num_science, dtype=dtype)
+        if self.psfs_ho is not None:
+            psfs_ho = _readonly_array(self.psfs_ho, dtype=dtype, label="psfs_ho", ndim=3)
+            if psfs_ho.shape != psfs.shape:
+                raise ValueError("psfs_ho must match psfs shape.")
+            object.__setattr__(self, "psfs_ho", psfs_ho)
+        distribution = self.displacement_distribution
+        if distribution is not None:
+            if not isinstance(distribution, (
+                LowOrderDistribution, SampledCentroidErrorDistribution,
+                FourierCentroidErrorDistribution,
+            )):
+                raise TypeError("displacement_distribution must be an AO Core distribution.")
+            if distribution.dtype != dtype or len(distribution.covariance) != num_science:
+                raise ValueError("displacement_distribution must match the PSF precision and field length.")
+        if self.error_breakdown is not None:
+            from ao_core.models.residual import TiltErrorBreakdown
+
+            if not isinstance(self.error_breakdown, TiltErrorBreakdown):
+                raise TypeError("error_breakdown must be a TiltErrorBreakdown.")
+            aniso = self.error_breakdown.tilt_anisoplanatism
+            if aniso.dtype != dtype or len(aniso) != num_science:
+                raise ValueError("error_breakdown must match the PSF precision and field length.")
         diagnostics = self.diagnostics
         if diagnostics is not None:
             if not isinstance(diagnostics, HybridDiagnostics):

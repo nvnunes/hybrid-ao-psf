@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 
 import numpy as np
@@ -24,6 +25,7 @@ def simulate_configuration(
     configuration: HybridConfiguration,
     *,
     diagnostics: DiagnosticsLevel | str = DiagnosticsLevel.NONE,
+    outputs: Iterable[str] = (),
 ) -> HybridResult:
     """Load the configuration's fitted providers and run one simulation.
 
@@ -31,9 +33,10 @@ def simulate_configuration(
         configuration: Parsed Hybrid configuration with a model-specific
             request and paths to its PSF providers.
         diagnostics: Optional data to retain. Use "none", "validation" or "debug".
+        outputs: Optional in-memory result fields accepted by `simulate()`.
 
     Returns:
-        Final science PSFs, jitter and any requested diagnostics.
+        Final science PSFs, jitter and requested outputs.
 
     Raises:
         TypeError: If configuration is not a HybridConfiguration.
@@ -48,7 +51,8 @@ def simulate_configuration(
             "use load_configuration() for a complete standalone INI."
         )
     return simulate(
-        configuration.request, lo_model=load_model(configuration), diagnostics=diagnostics
+        configuration.request, lo_model=load_model(configuration), diagnostics=diagnostics,
+        outputs=outputs,
     )
 
 

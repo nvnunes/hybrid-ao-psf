@@ -7,6 +7,7 @@ The public entry points follow the execution and numerical helpers.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from configparser import ConfigParser
 from dataclasses import replace
 from io import StringIO
@@ -112,6 +113,7 @@ def _simulate_mastsel(
     science: PsfPrediction,
     model: MastselModel,
     diagnostics_level: DiagnosticsLevel,
+    outputs: frozenset[str],
 ) -> HybridResult:
     """Evaluate the MASTSEL covariance and apply its conditioned Gaussian blur."""
     prediction = _predict_mastsel(request, model)
@@ -154,6 +156,8 @@ def _simulate_mastsel(
         jitter=_jitter_from_ctot(prediction.ctot),
         metadata=science.metadata,
         diagnostics=diagnostics,
+        psfs_ho=science.psfs if "psfs_ho" in outputs else None,
+        displacement_distribution=distribution if "displacement_distribution" in outputs else None,
     )
 
 
@@ -253,7 +257,7 @@ def _predict_mastsel_ctot(
 # Closed-loop simulation
 
 
-def _simulate_closed_loop(request, science, model, diagnostics_level):
+def _simulate_closed_loop(request, science, model, diagnostics_level, outputs):
     """Solve the loop and apply its displacement distribution to the science images."""
     model.inputs.validate_science_psfs(science)
     prediction = model.predict(
@@ -263,6 +267,7 @@ def _simulate_closed_loop(request, science, model, diagnostics_level):
         science_positions=request.science_positions,
         zenith_angle=request.zenith_angle,
         diagnostics_level=diagnostics_level,
+        error_breakdown="error_breakdown" in outputs,
     )
     distribution = prediction.displacement_distribution
     psfs = FullPsfModel.apply_blur(
@@ -288,6 +293,9 @@ def _simulate_closed_loop(request, science, model, diagnostics_level):
         jitter=_jitter_from_ctot(covariance),
         metadata=science.metadata,
         diagnostics=diagnostics,
+        psfs_ho=science.psfs if "psfs_ho" in outputs else None,
+        displacement_distribution=distribution if "displacement_distribution" in outputs else None,
+        error_breakdown=prediction.error_breakdown,
     )
 
 
@@ -478,6 +486,7 @@ def simulate(
     *,
     lo_model: MastselModel | ClosedLoopModel,
     diagnostics: DiagnosticsLevel | str = DiagnosticsLevel.NONE,
+    outputs: Iterable[str] = (),
 ) -> HybridResult:
     """Run the selected low-order model and blur one field of science PSFs.
 
@@ -496,9 +505,12 @@ def simulate(
         lo_model: Configured MASTSEL or closed-loop model, including its NGS
             provider and photometry settings.
         diagnostics: Optional data to retain. Use "none", "validation" or "debug".
+        outputs: Additional in-memory result fields to return. Select any of
+            "psfs_ho", "displacement_distribution" and "error_breakdown".
+            The four-term error breakdown requires a closed-loop model.
 
     Returns:
-        Field positions, final science PSFs, jitter and requested diagnostics.
+        Field positions, final science PSFs, jitter and requested outputs.
 
     Raises:
         TypeError: If the request or required providers have incompatible types.
@@ -506,12 +518,18 @@ def simulate(
             provider support or produce invalid scientific results.
     """
     diagnostics_level = DiagnosticsLevel(diagnostics)
+    outputs = frozenset(outputs)
+    unknown_outputs = outputs - {"psfs_ho", "displacement_distribution", "error_breakdown"}
+    if unknown_outputs:
+        raise ValueError(f"Unknown simulation outputs: {sorted(unknown_outputs)}.")
     _validate_simulation_inputs(request, lo_model)
+    if isinstance(lo_model, MastselModel) and "error_breakdown" in outputs:
+        raise ValueError("error_breakdown requires a closed-loop model.")
     request = _prepare_observation(request, lo_model)
     science = lo_model._evaluate_science_psfs(request, science_psfs)
     if isinstance(lo_model, MastselModel):
-        return _simulate_mastsel(request, science, lo_model, diagnostics_level)
-    return _simulate_closed_loop(request, science, lo_model, diagnostics_level)
+        return _simulate_mastsel(request, science, lo_model, diagnostics_level, outputs)
+    return _simulate_closed_loop(request, science, lo_model, diagnostics_level, outputs)
 
 
 __all__ = [

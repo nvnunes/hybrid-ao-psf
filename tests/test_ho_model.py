@@ -370,9 +370,17 @@ def test_disk_cache_reuses_preparation_and_solution_across_noise_modes(
     request = config.request
     cache = tmp_path / "cache"
     gaussian = analytical_model(config, science_psfs=provider, cache_dir=cache)
-    simulate(request, lo_model=gaussian)
+    gaussian_reference = simulate(request, lo_model=gaussian)
     assert len(list(cache.glob("zenith-*.npz"))) == 1
     assert len(list(cache.glob("low-order-*.npz"))) == 1
+    with_breakdown = simulate(request, lo_model=gaussian, outputs=("error_breakdown",))
+    np.testing.assert_array_equal(with_breakdown.psfs, gaussian_reference.psfs)
+    assert with_breakdown.diagnostics is with_breakdown.psfs_ho is with_breakdown.displacement_distribution is None
+    breakdown = with_breakdown.error_breakdown
+    np.testing.assert_allclose(
+        breakdown.tilt_anisoplanatism + breakdown.temporal_tilt + breakdown.ho_tilt + breakdown.wfs_noise,
+        with_breakdown.jitter**2,
+    )
 
     numerical = replace(config, noise_model="sampled")
     reference = simulate(

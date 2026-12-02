@@ -117,6 +117,39 @@ def test_calibrated_model_rejects_observation_atmosphere(synthetic):
         simulate(observation, lo_model=model)
 
 
+@pytest.mark.parametrize("indices", [[4], [4, 8]])
+def test_precomputed_exposes_requested_science_outputs_without_debug(synthetic, indices):
+    model, record = synthetic
+    observation = request(record, indices)
+    science = Science(np.float64)
+    baseline = simulate(observation, science, lo_model=model, diagnostics="debug")
+    result = simulate(
+        observation, science, lo_model=model,
+        outputs=("psfs_ho", "displacement_distribution", "error_breakdown"),
+    )
+
+    assert result.diagnostics is None
+    assert baseline.error_breakdown is baseline.psfs_ho is baseline.displacement_distribution is None
+    np.testing.assert_array_equal(result.psfs, baseline.psfs)
+    np.testing.assert_array_equal(result.jitter, baseline.jitter)
+    np.testing.assert_array_equal(result.psfs_ho, baseline.diagnostics.psfs_ho)
+    np.testing.assert_array_equal(
+        result.displacement_distribution.covariance, baseline.diagnostics.covariance.ctot,
+    )
+    breakdown = result.error_breakdown
+    if len(indices) == 1:
+        assert breakdown.tilt_anisoplanatism[0] == 0 * u.mas**2
+    terms = baseline.diagnostics.e2e_calibrated.diagnostics.covariances
+    np.testing.assert_allclose(
+        breakdown.tilt_anisoplanatism + breakdown.temporal_tilt,
+        terms.atmospheric_residual.trace(axis1=-2, axis2=-1),
+    )
+    np.testing.assert_allclose(
+        breakdown.tilt_anisoplanatism + breakdown.temporal_tilt + breakdown.ho_tilt + breakdown.wfs_noise,
+        result.jitter**2,
+    )
+
+
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("indices", [[0], [0, 8], [0, 8, 2]])
 def test_calibrated_engine_matches_independent_gaussian_and_roundtrip(

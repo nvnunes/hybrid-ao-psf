@@ -1,10 +1,11 @@
 # Result Files
 
 Hybrid writes one observation in the [AO Core HDF5 format](https://github.com/nvnunes/ao-core).
-`save_result()` writes a `HybridResult` and its diagnostics. `run_configuration()`
+`save_result()` writes the science result and its diagnostics. `run_configuration()`
 also records the observation inputs, original INI and resolved file paths.
 `load_result()` returns the science result and diagnostics without opening
-the referenced inputs.
+the referenced inputs. The [optional Python outputs](api.md#results) are
+in-memory fields.
 
 ## Science Output
 

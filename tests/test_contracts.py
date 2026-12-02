@@ -202,7 +202,11 @@ def test_result_contains_the_science_outputs_and_physical_metadata():
         "jitter",
         "metadata",
         "diagnostics",
+        "psfs_ho",
+        "displacement_distribution",
+        "error_breakdown",
     ]
+    assert result.psfs_ho is result.displacement_distribution is result.error_breakdown is None
     np.testing.assert_array_equal(result.positions.to_value(u.arcsec), [[0, 0], [1, 0]])
     assert result.diagnostics is None
     with pytest.raises(TypeError, match="positions"):

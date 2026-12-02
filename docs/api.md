@@ -86,6 +86,30 @@ in all three. Its physical `metadata` is an `ao_core.stats.PsfMetadata` record
 accepted by the `ao_core.stats` measurement functions. The arrays are
 read-only and retain the simulation precision.
 
+Request any of the optional science outputs independently of diagnostics:
+
+```python
+result = simulate(
+    request,
+    lo_model=model,
+    outputs=("psfs_ho", "displacement_distribution", "error_breakdown"),
+)
+```
+
+- `psfs_ho` contains the science images before low-order blur, on the same grid as `psfs`.
+- `displacement_distribution` is the angular distribution used to blur those images.
+- `error_breakdown` is available for Analytical and Precomputed predictions. It
+  contains `tilt_anisoplanatism`, `temporal_tilt`, `ho_tilt`, and `wfs_noise` as
+  radial variance contributions in mas². The temporal and HO contributions
+  can be negative. The four values sum to `jitter**2` at each science position
+  within numerical precision.
+
+The optional fields default to `None`. `simulate_configuration()` accepts the
+same `outputs` argument. Analytical requests for the error breakdown use the
+prepared zenith state and recompute the residual terms for the asterism.
+The optional science outputs are available in memory. See
+[Result files](results.md) for the persisted quantities.
+
 Optional `diagnostics` provide validation and debug information
 from the low-order calculation. See [Engine diagnostics](engine.md#diagnostics)
 for the data provided at each level. A batch workflow can declare its fields before running the first observation:
