@@ -24,6 +24,15 @@ for later observations. Selecting a different profile replaces the cached
 profile. Predictions use CPU float64. Run `./visualize/serve.sh --help` for
 server options, including `--port` and `--data-root`.
 
+To stop the local server from another terminal, run:
+
+```bash
+./visualize/serve.sh stop
+```
+
+If you started it on a different port, pass that port to the stop command,
+for example `./visualize/serve.sh stop --port 63064`.
+
 Use **Lock FOV** to hold the angular field of view in both PSF plots as
 wavelength changes. Moving the zoom slider sets a new field to hold. If
 the selected field is outside the available zoom range, the plots show the
