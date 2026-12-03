@@ -49,6 +49,7 @@ def test_package_root_exports_supported_contracts() -> None:
         "run_configuration",
         "save_result",
         "simulate",
+        "simulate_batch",
         "simulate_configuration",
     }
     calibration_names = {

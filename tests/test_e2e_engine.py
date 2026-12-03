@@ -40,6 +40,7 @@ from hybrid_ao_psf import (
     save_result,
     save_sensing_calibration,
     simulate,
+    simulate_batch,
     simulate_configuration,
 )
 from hybrid_ao_psf.fitted.fourier import save_fourier_tables
@@ -52,6 +53,8 @@ synthetic = _synthetic
 
 
 class Science:
+    psf_shape = (11, 13)
+
     def __init__(self, dtype):
         y, x = np.mgrid[-5:6, -6:7]
         self.image = np.asarray(
@@ -269,6 +272,73 @@ def test_calibrated_gaussian_selects_sensing_by_ngs_count(synthetic, indices):
         result.diagnostics.psfs_ho, [1.0], result.diagnostics.covariance.ctot.value[:, None], 1.0,
     )
     np.testing.assert_allclose(result.psfs, expected, atol=1e-14)
+
+
+def test_precomputed_batch_preserves_single_star_family_and_field_order(
+    synthetic, monkeypatch,
+):
+    from hybrid_ao_psf.closed_loop.precomputed import _FittedLoLookup
+
+    baseline, record = synthetic
+    response = baseline.inputs.sensing.response
+    arrays = dict(response._arrays)
+    shape = (*arrays["gain"].shape, 2)
+    arrays["gain"] = np.broadcast_to([0.75, 0.95], shape)
+    arrays["log_variance_mas2"] = np.broadcast_to(np.log([0.5, 2.0]), shape)
+    fitted = type(response)._from_arrays(
+        arrays, response.controller, response.photometry, response.field_radius,
+        response.magnitude_intervals.value,
+    )
+    model = replace(
+        baseline,
+        inputs=replace(baseline.inputs, sensing=replace(baseline.inputs.sensing, response=fitted)),
+    )
+    observations = (
+        *(request(record, [index]) for index in range(9)),
+        request(record, [0, 8]),
+        replace(request(record, [0]), science_positions=record.positions[[1, 0]]),
+    )
+    options = {"lo_model": model, "requested_outputs": ("psfs_ho", "error_breakdown")}
+    science = Science(np.float64)
+    expected = tuple(simulate(case, science, **options) for case in observations)
+    initial = _FittedLoLookup.lookup_lo_inputs
+    filtered = _FittedLoLookup.lookup_filtered_lo_covariances
+    unfiltered = _FittedLoLookup.lookup_unfiltered_lo_covariances
+    families = []
+    filtered_calls = []
+    unfiltered_calls = []
+
+    def look_up(self, *, family, ngs_positions, ngs_magnitudes):
+        families.append((family, len(ngs_positions)))
+        return initial(self, family=family, ngs_positions=ngs_positions, ngs_magnitudes=ngs_magnitudes)
+
+    def covariances(self, **kwargs):
+        filtered_calls.append((len(kwargs["ngs_positions"]), len(kwargs["science_positions"])))
+        return filtered(self, **kwargs)
+
+    def tilt_covariances(self, *, left_positions, right_positions):
+        unfiltered_calls.append((left_positions, right_positions))
+        return unfiltered(self, left_positions=left_positions, right_positions=right_positions)
+
+    monkeypatch.setattr(_FittedLoLookup, "lookup_lo_inputs", look_up)
+    monkeypatch.setattr(_FittedLoLookup, "lookup_filtered_lo_covariances", covariances)
+    monkeypatch.setattr(_FittedLoLookup, "lookup_unfiltered_lo_covariances", tilt_covariances)
+    actual = simulate_batch(observations, science, **options)
+    assert families == [("single", 9), ("multi", 2)]
+    assert filtered_calls == [(9, 20), (2, 2)]
+    full_field = record.positions[[4, 5, 1, 0]]
+    assert sum(
+        np.array_equal(left, full_field) and np.array_equal(right, full_field)
+        for left, right in unfiltered_calls
+    ) == 1
+    for batched, single in zip(actual, expected, strict=True):
+        np.testing.assert_array_equal(batched.positions, single.positions)
+        np.testing.assert_allclose(batched.psfs, single.psfs, rtol=1e-13, atol=1e-16)
+        np.testing.assert_allclose(batched.jitter, single.jitter, rtol=1e-13)
+        np.testing.assert_array_equal(batched.psfs_ho, single.psfs_ho)
+        np.testing.assert_allclose(
+            batched.error_breakdown.wfs_noise, single.error_breakdown.wfs_noise
+        )
 
 
 def test_e2e_validation_reports_covariance_and_psd_without_debug(synthetic, tmp_path):
@@ -666,9 +736,16 @@ def test_closed_loop_passes_backend_and_precision_to_ao_core(configured, monkeyp
 
 
 def test_precomputed_uncertainty_reuses_the_fitted_solve(configured, monkeypatch):
-    from ao_core.models import FullPsfUncertainty, _joint_sampling
+    from types import SimpleNamespace
+
+    from ao_core.models import (
+        FullPsfUncertainty,
+        _batch_lo,
+        _full_psf_batch,
+        _joint_sampling,
+    )
     from ao_core.models.config import LoopConfig, Pupil
-    from ao_core.models.lo import LoBlurModel, _analytical
+    from ao_core.models.lo import LoBlurModel
 
     config = load_configuration("precomputed", configured)
     loop = LoopConfig(frame_rate=500 * u.Hz, gain=0.3 * u.one, delay_frames=2)
@@ -692,6 +769,8 @@ def test_precomputed_uncertainty_reuses_the_fitted_solve(configured, monkeypatch
     model = load_model(config)
     solved = []
     prepared = []
+    measured = []
+    responses = []
     solve_control = LoBlurModel.solve_control
     temporal_coma = object()
     expected = FullPsfUncertainty(metrics={})
@@ -707,8 +786,17 @@ def test_precomputed_uncertainty_reuses_the_fitted_solve(configured, monkeypatch
         prepared.append(controller)
         return temporal_coma
 
-    def measure(request, psfs, *, lo, **options):
-        np.testing.assert_array_equal(psfs, mean.psfs)
+    def prepare_response(lo, kx, ky):
+        response = SimpleNamespace(state=lo)
+        responses.append(response)
+        return response
+
+    def measure(request, psfs, *, lo_response, **options):
+        assert lo_response is responses[0]
+        lo = lo_response.state
+        row = len(measured)
+        np.testing.assert_array_equal(psfs, mean.psfs[row : row + 1])
+        measured.append(row)
         np.testing.assert_array_equal(request.exposures, [0.002, 0.004] * u.s)
         assert lo.control is solved[0]
         assert lo.coma is temporal_coma
@@ -716,7 +804,17 @@ def test_precomputed_uncertainty_reuses_the_fitted_solve(configured, monkeypatch
         return expected
 
     monkeypatch.setattr(LoBlurModel, "solve_control", staticmethod(record_solve))
-    monkeypatch.setattr(_analytical, "_residual_coma_model", prepare_coma)
+    monkeypatch.setattr(_batch_lo, "_residual_coma_model", prepare_coma)
+    monkeypatch.setattr(
+        _full_psf_batch,
+        "PupilSampling",
+        lambda *args, **kwargs: SimpleNamespace(
+            atmospheric_lags=None,
+            field=lambda position: None,
+            correction=SimpleNamespace(fx=None, fy=None),
+        ),
+    )
+    monkeypatch.setattr(_full_psf_batch, "_LoResponse", prepare_response)
     monkeypatch.setattr(_joint_sampling, "full_uncertainty", measure)
 
     mean = simulate(config.request, lo_model=model)
@@ -724,8 +822,9 @@ def test_precomputed_uncertainty_reuses_the_fitted_solve(configured, monkeypatch
     assert not prepared
     solved.clear()
     prediction = simulate(config.request, lo_model=model, exposures=[0.002, 0.004] * u.s)
-    assert prediction.uncertainty is expected
-    assert len(solved) == len(prepared) == 1
+    assert prediction.uncertainty.metrics == expected.metrics
+    assert measured == list(range(len(config.request.science_positions)))
+    assert len(solved) == len(prepared) == len(responses) == 1
 
     mismatched = replace(config, telescope=replace(config.telescope, diameter=7 * u.m))
     with pytest.raises(ValueError, match="Science PSF telescope diameter"):
@@ -1005,3 +1104,44 @@ def test_engine_result_owned_backing_and_unit_metadata(synthetic):
                 assert getattr(owner, name).unit == expected.unit
             value = value.base
         np.testing.assert_array_equal(getattr(owner, name), expected)
+
+
+def test_buffer_budget_rejects_batch_before_science_lookup(synthetic):
+    model, record = synthetic
+
+    class RecordedScience(Science):
+        def __init__(self):
+            super().__init__(np.float64)
+            self.fields = []
+
+        def evaluate(self, *, x, **kwargs):
+            self.fields.append(x.copy())
+            return super().evaluate(x=x, **kwargs)
+
+    science = RecordedScience()
+    positions = record.positions
+    cases = tuple(
+        replace(request(record, [star]), science_positions=positions[rows])
+        for star, rows in [(3, [4, 0]), (0, [2, 1]), (2, [5, 4]), (1, [1, 3])]
+    )
+    options = {"lo_model": model, "requested_outputs": ("psfs_ho", "error_breakdown")}
+    expected = simulate_batch(cases, science, **options)
+    assert len(science.fields) == 1
+
+    science.fields.clear()
+    with pytest.raises(MemoryError, match=r"Batch requires.*max_buffer_bytes=92000"):
+        simulate_batch(cases, science, max_buffer_bytes=92_000, **options)
+    assert not science.fields
+
+    actual = simulate_batch(cases, science, max_buffer_bytes=1_000_000, **options)
+    assert len(science.fields) == 1
+    for limited, default in zip(actual, expected, strict=True):
+        np.testing.assert_array_equal(limited.positions, default.positions)
+        np.testing.assert_array_equal(limited.psfs, default.psfs)
+        np.testing.assert_array_equal(limited.psfs_ho, default.psfs_ho)
+        np.testing.assert_array_equal(limited.jitter, default.jitter)
+
+    science.fields.clear()
+    with pytest.raises(TypeError, match="max_buffer_bytes"):
+        simulate(cases[0], science, max_buffer_bytes=1000, **options)
+    assert not science.fields

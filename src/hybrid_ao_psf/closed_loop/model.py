@@ -184,6 +184,7 @@ class ClosedLoopModel(BaseModel):
         wavelength=None,
         exposures=None,
         reconstructor_noise_covariance=None,
+        geometry=None,
     ):
         """Translate Hybrid's observation into the AO Core request and lookups."""
         analytical = self.kind is LowOrderModel.ANALYTICAL
@@ -209,32 +210,7 @@ class ClosedLoopModel(BaseModel):
                 2,
                 dtype=self.dtype,
             )
-        config = self.ho_configuration
-        if config is None and analytical:
-            physical = self.inputs.configuration
-            config = HoPsfConfiguration(
-                **{
-                    item.name: getattr(physical, item.name)
-                    for item in fields(Configuration)
-                },
-                inversion_floor=physical.inversion_floor,
-                estimator_regularization=physical.estimator_regularization,
-                tilt_removal="pupil_fit",
-                detector_origin="geometric",
-            )
-        if config is None and exposures is not None:
-            if self._configuration is None:
-                raise ValueError(
-                    "Precomputed sampling uncertainty requires a physical INI or ho_configuration"
-                )
-            config = _uncertainty_ho_configuration(self._configuration)
-        if config is None:
-            config = HoPsfConfiguration(
-                inversion_floor=0,
-                estimator_regularization=0,
-                tilt_removal="pupil_fit",
-                detector_origin="geometric",
-            )
+        config = self._physical_configuration(exposures) if geometry is None else geometry
         science = replace(
             config.science_sources or SourceConfig(),
             directions=science_positions,
@@ -307,6 +283,36 @@ class ClosedLoopModel(BaseModel):
             self.inputs.bind_ngs_ho(zenith_angle, diameter=config.telescope.diameter),
             None,
         )
+
+    def _physical_configuration(self, exposures):
+        """Resolve the shared physical geometry used by the observation."""
+        config = self.ho_configuration
+        if config is None and self.kind is LowOrderModel.ANALYTICAL:
+            physical = self.inputs.configuration
+            config = HoPsfConfiguration(
+                **{
+                    item.name: getattr(physical, item.name)
+                    for item in fields(Configuration)
+                },
+                inversion_floor=physical.inversion_floor,
+                estimator_regularization=physical.estimator_regularization,
+                tilt_removal="pupil_fit",
+                detector_origin="geometric",
+            )
+        if config is None and exposures is not None:
+            if self._configuration is None:
+                raise ValueError(
+                    "Precomputed sampling uncertainty requires a physical INI or ho_configuration"
+                )
+            config = _uncertainty_ho_configuration(self._configuration)
+        if config is None:
+            config = HoPsfConfiguration(
+                inversion_floor=0,
+                estimator_regularization=0,
+                tilt_removal="pupil_fit",
+                detector_origin="geometric",
+            )
+        return config
 
     def _diagnostics(self, blur, fitted, *, supplied_prior=False):
         if fitted is not None:

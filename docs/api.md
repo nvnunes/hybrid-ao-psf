@@ -162,6 +162,47 @@ match the physical atmosphere and LO frame rate to the fitted products,
 and the science PSF diameter to the physical configuration.
 An active modal science mirror loop requires unit gain and one frame of delay. [Ctot and diagnostic policies](engine.md)
 
+Use `simulate_batch()` for observations at the same zenith angle with
+one loaded closed-loop model. Each request supplies its own asterism,
+science positions and wavelength. The science source options are the same
+as for `simulate()`. When supplied, a shared science provider receives one
+query per wavelength for all distinct science positions in the batch.
+Its images share a detector grid, pupil and full-plane flux within each wavelength. Pass one whole-frame
+duration vector per request to return `HybridResult.uncertainty`.
+The longest exposure in the original request sets the sampling grid and
+Fourier period, so a shorter exposure can have a different variance than in a
+standalone `simulate()` call. The duration limits, diagnostics and output
+options follow `simulate()`. Fitted debug output adds a lookup per
+distinct asterism.
+
+```python
+from astropy import units as u
+
+from hybrid_ao_psf import simulate_batch
+
+results = simulate_batch(
+    (first_request, second_request),
+    lo_model=model,
+    exposures=([0.002, 3.0] * u.s, [3.0] * u.s),
+)
+```
+
+Results follow request order. Hybrid binds the shared providers and
+AO Core schedules the predictions. The normal `simulate()` entry
+point also supports MASTSEL.
+
+`simulate_batch()` uses a 4 GB (4,000,000,000 bytes) default budget for
+AO Core's estimated execution arrays and results. Override it with a positive
+integer `max_buffer_bytes`. An oversized batch raises `MemoryError` before
+prediction and reports the estimate and limit. Callers choose how to group
+their requests.
+
+Declare the science provider's `psf_shape` as a
+(rows, columns) tuple if its images exceed the configured detector or the
+detector field of view is unavailable. The layout bounds the images at
+every wavelength. An oversized returned image raises `ValueError`. Allow
+headroom for loaded products, provider-sized inputs and numeric library overhead.
+
 ### Covariance Corrections
 
 Set `MastselModel.ctot_correction` to a `HybridCtotCorrection` to replace the
@@ -244,9 +285,12 @@ coefficients in memory. The default, `loading="ondemand"`, reads the
 required Fourier chunks during prediction. Both modes load all other inputs
 the same way.
 
-For batch prediction, call `load_model_configuration(lo_model, ini)`, then
-`model = load_model(configuration)`. Supply each observation to
-`simulate(request, lo_model=model)`. For MASTSEL and the analytical path, set `MagnitudeZeropoint` in `[sources_LO]`.
+Load the model configuration once with
+`load_model_configuration(lo_model, ini)`, then call
+`model = load_model(configuration)`. Use `simulate_batch(requests, lo_model=model)`
+for compatible closed-loop observations and `simulate(request, lo_model=model)`
+for one observation. For MASTSEL and the analytical path, set
+`MagnitudeZeropoint` in `[sources_LO]`.
 The analytical path exposes this value on the bound model
 as `fixed_ngs_magnitude_zeropoint`. The source can be an INI path or an
 AO Core `IniSource` containing the stored text, its parser and the original

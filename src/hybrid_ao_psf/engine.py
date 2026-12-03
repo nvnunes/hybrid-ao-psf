@@ -7,14 +7,20 @@ The public entry points follow the execution and numerical helpers.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from configparser import ConfigParser
 from dataclasses import replace
 from io import StringIO
 from typing import get_args
 
 import numpy as np
-from ao_core.models import FullPsfInputs, FullPsfModel, FullPsfOutput
+from ao_core.models import (
+    FullPsfCase,
+    FullPsfInputs,
+    FullPsfModel,
+    FullPsfOutput,
+    FullPsfRequest,
+)
 from ao_core.models.ho import HoPsfPrediction
 from ao_core.models.lo import LowOrderDistribution
 from ao_core.models.optics import apply_finite_fov_otfs, image_plane_gaussian_otf
@@ -275,6 +281,19 @@ def _simulate_closed_loop(
         exposures=exposures,
         debug=debug,
     )
+    source = _bind_science_ho(request, science_psfs, model, full_request.config, fitted)
+    full_outputs = _closed_loop_outputs(debug, requested_outputs)
+    full_psf = FullPsfModel(model="full", backend=model.backend, precision=model.precision)
+    prediction = full_psf.predict(
+        full_request,
+        inputs=FullPsfInputs(science_ho=source, ngs_ho=ngs_ho, lo=fitted),
+        requested_outputs=tuple(full_outputs),
+        include_uncertainty=exposures is not None,
+    )
+    return _closed_loop_result(request, model, fitted, prediction, diagnostics_level, requested_outputs)
+
+
+def _bind_science_ho(request, science_psfs, model, config, fitted):
     source = None
     if science_psfs is not None or model.science_psfs is not None:
         def source(*, wavelength, science_positions):
@@ -283,7 +302,7 @@ def _simulate_closed_loop(
             )
             if fitted is None:
                 model.inputs.validate_science_psfs(
-                    science, diameter=full_request.config.telescope.diameter,
+                    science, diameter=config.telescope.diameter,
                 )
             return HoPsfPrediction(
                 positions=science_positions,
@@ -294,6 +313,10 @@ def _simulate_closed_loop(
     elif model.ho_configuration is None:
         raise ValueError("Supply science PSFs or a configuration for HoPsfModel.")
 
+    return source
+
+
+def _closed_loop_outputs(debug, requested_outputs):
     full_outputs = [FullPsfOutput.LO_COVARIANCE]
     if debug or "psfs_ho" in requested_outputs:
         full_outputs.append(FullPsfOutput.SCIENCE_HO)
@@ -303,13 +326,11 @@ def _simulate_closed_loop(
         full_outputs.append(FullPsfOutput.DISPLACEMENT)
     if "error_breakdown" in requested_outputs:
         full_outputs.append(FullPsfOutput.ERROR_BREAKDOWN)
-    full_psf = FullPsfModel(model="full", backend=model.backend, precision=model.precision)
-    prediction = full_psf.predict(
-        full_request,
-        inputs=FullPsfInputs(science_ho=source, ngs_ho=ngs_ho, lo=fitted),
-        requested_outputs=tuple(full_outputs),
-        include_uncertainty=exposures is not None,
-    )
+    return tuple(full_outputs)
+
+
+def _closed_loop_result(request, model, fitted, prediction, diagnostics_level, requested_outputs):
+    debug = diagnostics_level is DiagnosticsLevel.DEBUG
     covariance = prediction.lo_covariance
     ho = prediction.science_ho
     psfs_ho = None if ho is None else ho.psfs
@@ -568,10 +589,7 @@ def simulate(
             provider support or produce invalid scientific results.
     """
     diagnostics_level = DiagnosticsLevel(diagnostics)
-    requested_outputs = frozenset(requested_outputs)
-    unknown_outputs = requested_outputs.difference(get_args(HybridOutput))
-    if unknown_outputs:
-        raise ValueError(f"Unknown simulation outputs: {sorted(unknown_outputs)}.")
+    requested_outputs = _checked_outputs(requested_outputs)
     _validate_simulation_inputs(request, lo_model)
     if isinstance(lo_model, MastselModel) and "error_breakdown" in requested_outputs:
         raise ValueError("error_breakdown requires a closed-loop model.")
@@ -588,9 +606,116 @@ def simulate(
     )
 
 
+def _checked_outputs(requested_outputs):
+    outputs = frozenset(requested_outputs)
+    unknown = outputs.difference(get_args(HybridOutput))
+    if unknown:
+        raise ValueError(f"Unknown simulation outputs: {sorted(unknown)}.")
+    return outputs
+
+
+def simulate_batch(
+    requests: Sequence[HybridRequest],
+    science_psfs: PsfProvider | None = None,
+    *,
+    lo_model: ClosedLoopModel,
+    diagnostics: DiagnosticsLevel | str = DiagnosticsLevel.NONE,
+    requested_outputs: Iterable[HybridOutput] = (),
+    exposures: Sequence[u.Quantity] | None = None,
+    max_buffer_bytes: int | None = None,
+) -> tuple[HybridResult, ...]:
+    """Predict ordered, compatible closed-loop observations in one AO Core call.
+
+    Use one loaded model and the same zenith angle for all observations.
+    Each Hybrid request supplies one wavelength, its science field and its
+    guide stars. Optionally give one duration vector per observation for
+    sampling uncertainty. Results retain request and position order. Science
+    sources, diagnostics and optional outputs follow the single-observation
+    contract. Supply a common detector grid, pupil and full-plane flux at
+    each wavelength.
+    Fitted debug output adds a diagnostic lookup per distinct asterism.
+    Override the 4 GB buffer budget with a positive integer
+    `max_buffer_bytes`. An oversized batch raises `MemoryError` before
+    execution with the estimated bytes and limit.
+    """
+    if not isinstance(lo_model, ClosedLoopModel):
+        raise TypeError("simulate_batch requires a closed-loop model")
+    requests = tuple(requests)
+    if not requests:
+        raise ValueError("Supply one or more Hybrid requests")
+    diagnostics_level = DiagnosticsLevel(diagnostics)
+    requested_outputs = _checked_outputs(requested_outputs)
+    debug = diagnostics_level is DiagnosticsLevel.DEBUG
+    for request in requests:
+        _validate_simulation_inputs(request, lo_model)
+    if any(request.zenith_angle != requests[0].zenith_angle for request in requests[1:]):
+        raise ValueError("Batched Hybrid requests must share a zenith angle")
+    requests = tuple(_prepare_observation(request, lo_model) for request in requests)
+    durations = (None,) * len(requests) if exposures is None else tuple(exposures)
+    if len(durations) != len(requests):
+        raise ValueError("Supply one exposure vector per Hybrid request")
+    geometry = lo_model._physical_configuration(durations[0])
+    bound = [
+        lo_model._bind_lo_inputs(
+            ngs_positions=request.ngs_positions,
+            ngs_magnitude=request.ngs_magnitude,
+            ngs_photons_per_frame=request.ngs_photons_per_frame,
+            science_positions=request.science_positions,
+            zenith_angle=request.zenith_angle,
+            wavelength=request.wavelength,
+            exposures=times,
+            debug=False,
+            geometry=geometry,
+        )
+        for request, times in zip(requests, durations, strict=True)
+    ]
+    first, ngs_ho, fitted = bound[0]
+    source = _bind_science_ho(requests[0], science_psfs, lo_model, first.config, fitted)
+    provider = lo_model.science_psfs if science_psfs is None else science_psfs
+    shape = getattr(provider, "psf_shape", None)
+    cases = tuple(
+        FullPsfCase(
+            asterism=item.config.ngs if fitted is None else item.config.low_order_sources,
+            science_positions=item.config.science_sources.directions,
+            wavelengths=item.config.science_sources.wavelengths,
+            exposures=item.exposures,
+        )
+        for item, _, _ in bound
+    )
+    full_request = FullPsfRequest(config=first.config, lo_settings=first.lo_settings, cases=cases)
+    full_psf = FullPsfModel(model="full", backend=lo_model.backend, precision=lo_model.precision)
+    predictions = full_psf.predict(
+        full_request,
+        inputs=FullPsfInputs(science_ho=source, science_ho_shape=shape, ngs_ho=ngs_ho, lo=fitted),
+        requested_outputs=_closed_loop_outputs(debug, requested_outputs),
+        include_uncertainty=exposures is not None,
+        max_buffer_bytes=max_buffer_bytes,
+    )
+    results = []
+    debug_lookups = {}
+    for request, (prediction,) in zip(requests, predictions, strict=True):
+        lookup = fitted
+        if debug and fitted is not None:
+            key = tuple(zip(map(tuple, request.ngs_positions.value), request.ngs_magnitude.value, strict=True))
+            if key not in debug_lookups:
+                lookup = lo_model.inputs.bind(request.zenith_angle, debug=True)
+                lookup.lookup_lo_inputs(
+                    family="single" if len(request.ngs_positions) == 1 else "multi",
+                    ngs_positions=request.ngs_positions,
+                    ngs_magnitudes=request.ngs_magnitude,
+                )
+                debug_lookups[key] = lookup
+            lookup = debug_lookups[key]
+        results.append(
+            _closed_loop_result(request, lo_model, lookup, prediction, diagnostics_level, requested_outputs)
+        )
+    return tuple(results)
+
+
 __all__ = [
     "apply_finite_fov_otfs",
     "blur_psfs_with_ctot",
     "image_plane_gaussian_otf",
     "simulate",
+    "simulate_batch",
 ]

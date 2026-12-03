@@ -118,6 +118,7 @@ from .engine import (
     blur_psfs_with_ctot,
     image_plane_gaussian_otf,
     simulate,
+    simulate_batch,
 )
 from .fitted.coma import ComaResponseModel, load_coma_calibration
 from .fitted.contracts import CalibrationPhotometry, FixedGainIntegrator
@@ -186,6 +187,7 @@ __all__ = [  # noqa: RUF022
     "save_psf_library",
     "PsfMetricProvider",
     "simulate",
+    "simulate_batch",
     "simulate_configuration",
     "run_configuration",
     "HybridCtotCorrection",

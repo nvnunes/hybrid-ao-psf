@@ -176,7 +176,6 @@ class _FittedLoLookup:
         self.noise_model = products.noise_model
 
     def lookup_lo_inputs(self, *, family, ngs_positions, ngs_magnitudes):
-        del family
         products = self.products
         positions = _quantity(
             ngs_positions, u.arcsec, "ngs_positions", 2, dtype=products.dtype
@@ -188,6 +187,7 @@ class _FittedLoLookup:
             positions=positions,
             magnitudes=magnitudes,
             zenith_angle=self.zenith,
+            family=family,
         )
         coma = products.coma.predict(
             magnitude=magnitudes,

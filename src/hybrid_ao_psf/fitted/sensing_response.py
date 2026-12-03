@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
+from typing import Literal
 
 import numpy as np
 from ao_core.models.control import FixedGainIntegrator
@@ -352,19 +353,25 @@ class SensingResponseModel:
         )
 
     def predict(
-        self, *, positions: u.Quantity, magnitudes: u.Quantity, zenith_angle: u.Quantity
+        self,
+        *,
+        positions: u.Quantity,
+        magnitudes: u.Quantity,
+        zenith_angle: u.Quantity,
+        family: Literal["single", "multi"] | None = None,
     ) -> SensingPrediction:
         """Interpolate local scalar gain and per-axis variance for one NGS list.
 
         positions is (N,2); magnitudes is length N or a scalar shared by all NGS.
-        Use the response for the number of supplied stars. Viewing angle is
-        scalar. Enforce measured intervals, field radius,
+        Viewing angle is scalar. Enforce measured intervals, field radius,
         rectangular bounds and measurements at every nonzero-weight grid point.
 
         Args:
             positions: Cartesian angular x/y coordinates with shape ``(NGS, 2)``.
             magnitudes: One magnitude per coordinate, or a scalar for all positions.
             zenith_angle: Common angular viewing coordinate.
+            family: Asterism family for all queried stars. The default
+                selects the family from the number of supplied stars.
 
         Returns:
             Gain and per-axis angular noise variance in input order.
@@ -374,6 +381,8 @@ class SensingResponseModel:
             ValueError: If a query is invalid, outside calibrated range or needs an
                 unmeasured grid point.
         """
+        if family not in (None, "single", "multi"):
+            raise ValueError("family must be 'single' or 'multi'")
         precision = self.grid_precision
         positions = _quantity(positions, u.arcsec, "positions", 2, dtype=self.dtype)
         angle = _angle(zenith_angle, dtype=self.dtype)
@@ -440,9 +449,9 @@ class SensingResponseModel:
         gain_values = np.asarray(gain(query), dtype=self.dtype)
         log_variances = np.asarray(log_variance(query), dtype=self.dtype)
         if gain_values.ndim == 2:
-            family = int(len(positions) > 1)
-            gain_values = gain_values[:, family]
-            log_variances = log_variances[:, family]
+            family_index = int(len(positions) > 1 if family is None else family == "multi")
+            gain_values = gain_values[:, family_index]
+            log_variances = log_variances[:, family_index]
         return SensingPrediction(
             dtype=self.dtype,
             gain=gain_values * u.one,

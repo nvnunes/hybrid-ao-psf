@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 from ao_core.models.control import FixedGainIntegrator
@@ -69,7 +70,12 @@ class SensingModel:
         return self.response.controller
 
     def predict(
-        self, *, positions: u.Quantity, magnitudes: u.Quantity, zenith_angle: u.Quantity
+        self,
+        *,
+        positions: u.Quantity,
+        magnitudes: u.Quantity,
+        zenith_angle: u.Quantity,
+        family: Literal["single", "multi"] | None = None,
     ) -> SensingPrediction:
         """Return scalar gain and angular per-axis noise variance for each NGS.
 
@@ -77,6 +83,8 @@ class SensingModel:
             positions: Cartesian x/y coordinates with shape ``(NGS, 2)``.
             magnitudes: Calibrated-convention magnitude for each coordinate, or a scalar.
             zenith_angle: Common angular viewing coordinate.
+            family: Asterism family for all queried stars. The default
+                selects the family from the number of supplied stars.
 
         Returns:
             Dimensionless gains and per-axis variances in square milliarcseconds,
@@ -87,7 +95,7 @@ class SensingModel:
             ValueError: If inputs are invalid or require interpolation outside measured range.
         """
         return self.response.predict(
-            positions=positions, magnitudes=magnitudes, zenith_angle=zenith_angle
+            positions=positions, magnitudes=magnitudes, zenith_angle=zenith_angle, family=family
         )
 
 

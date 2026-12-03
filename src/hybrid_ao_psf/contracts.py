@@ -163,6 +163,9 @@ class PsfProvider(Protocol):
     Implementations may read existing images or interpolate samples. They own
     the supported coordinates, image sampling, flux convention, and source
     access. Each evaluation returns independent, read-only data.
+
+    Providers can declare `psf_shape` as a (rows, columns) bound for
+    batch buffer preflight.
     """
 
     def evaluate(

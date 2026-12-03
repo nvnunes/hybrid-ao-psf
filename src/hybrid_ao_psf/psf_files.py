@@ -57,11 +57,14 @@ class PsfFileProvider:
             Samples must include zenith angles for every cube.
         dtype: Image and output precision, float32 by default or float64.
             Hybrid applies the model precision before reading files.
+        psf_shape: Optional (rows, columns) bound for batch preflight. Supply
+            it if images exceed the configured detector or no field of view is set.
     """
 
     files: Sequence[Path]
     reader: Callable[[Path], PsfSamples]
     dtype: DTypeLike = np.float32
+    psf_shape: tuple[int, int] | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.files, (str, Path)):
