@@ -32,6 +32,12 @@ wavelength. Pixel scale varies linearly over the sampled physical axes.
 `hybrid_ao_psf_science_ho_psf_interpolator`. Version 3 stores the fitted linear
 grid. Version 4 stores the RBF method, source cubes, fitted weights and physical
 metadata. `load_psf_interpolator()` opens both versions for immediate evaluation.
+
+Set `full_flux` when building an interpolator to record the shared full-plane
+flux paired with the input pixels. The pickle stores it in
+`metadata["full_flux"]` and `evaluate()` returns it with the interpolated
+pixels. The builder defaults to 1.0. Loading files without this metadata
+also assigns 1.0.
 PSF images and metrics use float32 by default. Pass `dtype=np.float64` to
 `build_psf_interpolator()` when source precision must be retained,
 for example for fixed-spot WFS calibration. Both stored grids and provider

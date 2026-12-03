@@ -170,7 +170,7 @@ The recorded `E2ECalibratedModelPath` spelling is accepted for existing runs.
 
 Set `NoiseModel = gaussian` for Single Gaussian. Set `NoiseModel = fourier`
 to use `fourier.h5` beside the sensing manifest.
-Hybrid reads the neighboring packed tables for each guide star and
+Hybrid reads the neighboring packed tables for each guide star. AO Core
 restores the angular scale from the fitted sensing variance. Fourier
 requires square science PSFs. Saved Fourier results support `none` and
 `validation` diagnostics.
@@ -238,12 +238,13 @@ NGSHOPSFPath = ngs.pkl
 NoiseModel = sampled
 ```
 
-Use `load_model_configuration("analytical", path, dtype=...)` to resolve model settings independently of an observation.
-The public `load_model()` loader requires and binds the science PSF library.
-The shared physical AO sections, `NGSHOPSFPath` and `MagnitudeZeropoint` are
-required. Supply observation coordinates, NGS photometry, science wavelength
-and the science PSF library when rendering science PSFs.
-The other model settings and defaults below apply to both loading routes.
+Use `load_model_configuration("analytical", path, dtype=...)` to resolve model
+settings independently of an observation. For the standalone INI and CLI
+workflow, provide the science and NGS HO files. For Python, pass a resolved
+AO Core `ho_configuration` to `load_model()` and call `simulate()` to
+generate images for any omitted `ScienceHOPSFPath` or `NGSHOPSFPath`.
+Supply the shared physical AO settings, `MagnitudeZeropoint`, observation
+coordinates, guide photometry and science wavelength for either route.
 Both PSF paths accept an interpolator or an
 [HDF5 PSF library](interpolation.md#hdf5-psf-libraries). With a library,
 the requested positions, wavelength and zenith angle must be stored in the file.
@@ -262,5 +263,5 @@ fresh Fourier table per guide star in memory during prediction.
 positive and negative offsets on both axes. A configured zero contributes one
 zero offset; the default multi-NGS set contains none. These sets
 control the sensing-response calculation, separately for one and multiple NGSs.
-See [Analytical prediction](analytical.md) for physical requirements,
-preparation reuse and precision exceptions.
+See [Analytical prediction](analytical.md) for physical requirements
+and calculation precision.

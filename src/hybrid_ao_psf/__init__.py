@@ -28,6 +28,7 @@ from .contracts import (
     HybridCtotCorrection,
     HybridDiagnostics,
     HybridMastselStatistics,
+    HybridOutput,
     HybridRequest,
     HybridResult,
     LowOrderDistribution,
@@ -168,6 +169,7 @@ from .standalone import run_configuration, simulate_configuration
 __all__ = [  # noqa: RUF022
     # Simulation requests, execution and results
     "HybridRequest",
+    "HybridOutput",
     "LowOrderModel",
     "DEFAULT_LO_MODEL",
     "BaseModel",

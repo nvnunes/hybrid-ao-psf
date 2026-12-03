@@ -26,7 +26,7 @@ def save_simulation(path, request, science, *, lo_model, diagnostics):
 
 
 def test_result_hdf5_round_trip(tmp_path: Path) -> None:
-    expected = make_result()
+    expected = replace(make_result(), full_flux=2.5)
     path = save_result(tmp_path / "nested" / "result.h5", expected)
 
     with h5py.File(path, "r") as root:
@@ -47,6 +47,7 @@ def test_result_hdf5_round_trip(tmp_path: Path) -> None:
         assert root["simulation/precision"].asstr()[()] == "float32"
         assert root["meta/tel_pupil"].attrs["units"] == "1"
         assert root["psfs/data"].shape == (2, 4, 4)
+        assert root["meta/full_flux"][()] == 2.5
         assert root["stats/jitter"].attrs["units"] == "mas"
         rates = root["diagnostics/mastsel/frame_rate"]
         assert rates.dtype == expected.psfs.dtype and rates.attrs["units"] == "Hz"
@@ -56,6 +57,7 @@ def test_result_hdf5_round_trip(tmp_path: Path) -> None:
         assert "diagnostics/psfs_ho" in root
 
     actual = load_result(path)
+    assert actual.full_flux == expected.full_flux
     assert actual.diagnostics.mastsel.frame_rate.isscalar
     assert (
         actual.diagnostics.mastsel.frame_rate == expected.diagnostics.mastsel.frame_rate
@@ -128,12 +130,15 @@ def test_minimal_result_contains_no_diagnostics(tmp_path):
     expected = make_result(diagnostics=False)
     path = save_result(tmp_path / "result.h5", expected)
 
-    with h5py.File(path, "r") as root:
+    with h5py.File(path, "r+") as root:
         assert set(root) == {"setup", "options", "simulation", "meta", "psfs", "stats"}
         assert set(root["options"]) == {"wavelength"}
         assert root["simulation/diagnostics_level"].asstr()[()] == "none"
         assert root["simulation/extra_stat_fields/jitter"].asstr()[()] == "mas"
+        del root["simulation/meta_fields"]
+        del root["meta/full_flux"]
     actual = load_result(path)
+    assert actual.full_flux == 1.0
     assert actual.diagnostics is None
     np.testing.assert_array_equal(actual.psfs, expected.psfs)
     np.testing.assert_array_equal(actual.jitter, expected.jitter)

@@ -23,6 +23,7 @@ from .._units import _PhysicalRecord, quantity_value, require_quantity
 from .._validation import (
     coarsest_precision,
     coordinate_precision,
+    require_positive_scalar,
     validate_psf_dtype,
 )
 from ..contracts import PsfPrediction
@@ -40,7 +41,6 @@ from ._core import (
     make_read_only,
     rectangular_field_axes,
     require_finite_vector,
-    require_positive_scalar,
     require_positive_vector,
     require_pupil,
     save_file_contents,
@@ -162,6 +162,7 @@ class PsfInterpolator(_PhysicalRecord):
         tel_pupil: Shared, dimensionless two-dimensional telescope pupil.
         psf_grid: PSF pixels indexed by ``coordinate_order`` and then by image
             row and column.
+        full_flux: Shared full-plane flux of the fitted pixels.
         grid_precision: Coordinate precision used for rounding at grid boundaries.
         dtype: Float32 by default or explicit float64 for pixels and predictions.
     """
@@ -177,6 +178,7 @@ class PsfInterpolator(_PhysicalRecord):
     tel_diameter: u.Quantity
     tel_pupil: u.Quantity
     psf_grid: np.ndarray
+    full_flux: float = field(default=1.0, kw_only=True)
     method: str = field(default="rectangular", kw_only=True)
     _rbf: _PsfRbf | None = field(default=None, kw_only=True, repr=False)
     grid_precision: DTypeLike | None = field(default=None, kw_only=True)
@@ -186,6 +188,8 @@ class PsfInterpolator(_PhysicalRecord):
     )
 
     def __post_init__(self) -> None:
+        full_flux = require_positive_scalar(self.full_flux, label="full_flux")
+        object.__setattr__(self, "full_flux", full_flux)
         object.__setattr__(self, "coordinate_order", tuple(self.coordinate_order))
         object.__setattr__(
             self, "psf_shape", tuple(int(value) for value in self.psf_shape)
@@ -845,6 +849,7 @@ def _evaluate_psf_interpolator(
         psfs=psfs,
         dtype=interpolator.dtype,
         pixel_scale=pixel_scale,
+        full_flux=interpolator.full_flux,
         metadata=PsfMetadata(
             wavelength=wavelength,
             pixel_scale=pixel_scale,
@@ -1148,6 +1153,7 @@ def _to_file_contents(interpolator: PsfInterpolator) -> dict[str, Any]:
             "pixel_scale_grid": interpolator.pixel_scale_grid,
             "tel_diameter": interpolator.tel_diameter,
             "tel_pupil": interpolator.tel_pupil,
+            "full_flux": interpolator.full_flux,
         },
         "model": model,
     }
@@ -1215,6 +1221,7 @@ def _from_file_contents(file_contents: Mapping[str, Any]) -> PsfInterpolator:
             metadata.get("tel_pupil"), u.one, label="metadata.tel_pupil"
         ),
         psf_grid=psf_grid,
+        full_flux=metadata.get("full_flux", 1.0),
         method=method,
         _rbf=rbf,
         dtype=dtype,
@@ -1240,6 +1247,7 @@ def build_psf_interpolator(
     *,
     dtype: DTypeLike = np.float32,
     method: str = "rectangular",
+    full_flux: float = 1.0,
 ) -> PsfInterpolator:
     """Build a PSF image interpolator from one or more sampled field cubes.
 
@@ -1256,6 +1264,8 @@ def build_psf_interpolator(
             fits field position and airmass jointly at one wavelength.
             ``spatial_rbf`` fits field position with linear interpolation in
             airmass and wavelength. Both RBF methods use zero smoothing.
+        full_flux: Shared full-plane flux of the supplied pixels. Defaults
+            to 1.0 and is stored with the fitted pixels as supplied.
 
     Returns:
         A read-only PSF provider ready to evaluate or save.
@@ -1281,7 +1291,7 @@ def build_psf_interpolator(
         samples, dtype=dtype, coordinate_dtype=coordinate_dtype
     )
     if method in _RBF_METHODS:
-        return _build_psf_rbf(samples, method, grid_precision)
+        return _build_psf_rbf(samples, method, grid_precision, full_flux)
 
     field_x_axis, field_y_axis = rectangular_field_axes(
         samples.x,
@@ -1319,13 +1329,14 @@ def build_psf_interpolator(
         tel_diameter=samples.tel_diameter,
         tel_pupil=samples.tel_pupil,
         psf_grid=psf_grid,
+        full_flux=full_flux,
         dtype=dtype,
         grid_precision=grid_precision,
     )._with_dtype(dtype)
 
 
 def _build_psf_rbf(
-    samples: PsfSamples, method: str, grid_precision: np.dtype
+    samples: PsfSamples, method: str, grid_precision: np.dtype, full_flux: float
 ) -> PsfInterpolator:
     """Order the physical planes and fit a shared weight evaluator for their pixels."""
     wavelength = unique_sorted(samples.wavelength.to_value(u.um), label="wavelength")
@@ -1366,6 +1377,7 @@ def _build_psf_rbf(
         tel_diameter=samples.tel_diameter,
         tel_pupil=samples.tel_pupil,
         psf_grid=samples.psfs[cube_indices],
+        full_flux=full_flux,
         method=method,
         _rbf=rbf,
         grid_precision=grid_precision,

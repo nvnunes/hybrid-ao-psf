@@ -8,6 +8,7 @@ from dataclasses import replace
 import h5py
 import numpy as np
 import pytest
+from ao_core.models import FullPsfModel
 from ao_core.models.config import AtmosphereConfig
 from ao_core.models.lo import (
     CentroidErrorFourierTable,
@@ -125,7 +126,7 @@ def test_precomputed_exposes_requested_science_outputs_without_debug(synthetic, 
     baseline = simulate(observation, science, lo_model=model, diagnostics="debug")
     result = simulate(
         observation, science, lo_model=model,
-        outputs=("psfs_ho", "displacement_distribution", "error_breakdown"),
+        requested_outputs=("psfs_ho", "displacement_distribution", "error_breakdown"),
     )
 
     assert result.diagnostics is None
@@ -148,6 +149,13 @@ def test_precomputed_exposes_requested_science_outputs_without_debug(synthetic, 
         breakdown.tilt_anisoplanatism + breakdown.temporal_tilt + breakdown.ho_tilt + breakdown.wfs_noise,
         result.jitter**2,
     )
+
+
+def test_simulate_rejects_unknown_output_from_iterable(synthetic):
+    model, record = synthetic
+    outputs = iter(("psfs_ho", "unknown"))
+    with pytest.raises(ValueError, match="Unknown simulation outputs.*unknown"):
+        simulate(request(record, [4]), Science(np.float64), lo_model=model, requested_outputs=outputs)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -476,6 +484,22 @@ def configured(synthetic, tmp_path):
     return ini
 
 
+def test_closed_loop_uses_science_full_flux_from_artifact(configured):
+    config = load_configuration("precomputed", configured)
+    baseline = simulate_configuration(config, requested_outputs=("psfs_ho",))
+    science_path = config.science_psf_file
+    science = load_psf_interpolator(science_path)
+    save_psf_interpolator(
+        replace(science, full_flux=4.0), science_path, overwrite=True
+    )
+
+    result = simulate_configuration(config, requested_outputs=("psfs_ho",))
+    assert result.full_flux == 4.0
+    np.testing.assert_array_equal(result.psfs, baseline.psfs)
+    np.testing.assert_array_equal(result.psfs_ho, baseline.psfs_ho)
+    np.testing.assert_array_equal(result.jitter, baseline.jitter)
+
+
 def test_e2e_prediction_uses_shared_science_library(configured):
     original = load_configuration("precomputed", configured)
     settings, paths_and_observation = configured.read_text().split("[inputs]\n")
@@ -613,10 +637,122 @@ def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path):
         np.testing.assert_array_equal(actual.coefficients, expected.coefficients)
 
 
+
+def test_closed_loop_passes_backend_and_precision_to_ao_core(configured, monkeypatch):
+    config = load_configuration("precomputed", configured, dtype=np.float64)
+    # This fixture supplies both science HO images and precomputed LO inputs.
+    monkeypatch.setattr("ao_core.models.ho._model.require_mps", lambda: None)
+    calls = []
+    predict = FullPsfModel.predict
+
+    def record_prediction(model, *args, **kwargs):
+        calls.append((model.backend, model.precision))
+        return predict(model, *args, **kwargs)
+
+    monkeypatch.setattr(FullPsfModel, "predict", record_prediction)
+    cpu = simulate(config.request, lo_model=load_model(config))
+    mps = simulate(config.request, lo_model=load_model(config, backend="mps"))
+
+    lower_precision = simulate(
+        config.request, lo_model=load_model(config, precision="float32")
+    )
+
+    assert calls == [("cpu", "float64"), ("mps", "float32"), ("cpu", "float32")]
+    assert cpu.psfs.dtype == np.float64
+    assert mps.psfs.dtype == np.float32
+    np.testing.assert_array_equal(lower_precision.psfs, mps.psfs)
+    with pytest.raises(ValueError, match="requires precision='float32'"):
+        load_model(config, backend="mps", precision="float64")
+
+
+def test_precomputed_uncertainty_reuses_the_fitted_solve(configured, monkeypatch):
+    from ao_core.models import FullPsfUncertainty, _joint_sampling
+    from ao_core.models.config import LoopConfig, Pupil
+    from ao_core.models.lo import LoBlurModel, _analytical
+
+    config = load_configuration("precomputed", configured)
+    loop = LoopConfig(frame_rate=500 * u.Hz, gain=0.3 * u.one, delay_frames=2)
+    config = replace(
+        config,
+        base_config=config.base_config + "\n[sensor_HO]\nTipTiltRemoval = pupil_fit\n",
+        telescope=replace(config.telescope, diameter=8 * u.m),
+        atmosphere=AtmosphereConfig(
+            reference_wavelength=500 * u.nm,
+            fried_parameter=0.18 * u.m,
+            outer_scale=25 * u.m,
+            layer_weights=[1] * u.one,
+            layer_heights=[0] * u.m,
+            wind_speeds=[8] * u.m / u.s,
+            wind_directions=[0] * u.deg,
+        ),
+        pupil=Pupil(amplitude=np.ones((8, 8)), pitch=1 * u.m),
+        high_order_loop=loop,
+        low_order_loop=loop,
+    )
+    model = load_model(config)
+    solved = []
+    prepared = []
+    solve_control = LoBlurModel.solve_control
+    temporal_coma = object()
+    expected = FullPsfUncertainty(metrics={})
+
+    def record_solve(**inputs):
+        control = solve_control(**inputs)
+        solved.append(control)
+        return control
+
+    def prepare_coma(physical, controller, atmosphere, pupil):
+        assert physical.pupil is config.pupil
+        assert controller is solved[-1].controller
+        prepared.append(controller)
+        return temporal_coma
+
+    def measure(request, psfs, *, lo, **options):
+        np.testing.assert_array_equal(psfs, mean.psfs)
+        np.testing.assert_array_equal(request.exposures, [0.002, 0.004] * u.s)
+        assert lo.control is solved[0]
+        assert lo.coma is temporal_coma
+        assert lo.coma_responses.shape == (len(config.request.ngs_positions), 1)
+        return expected
+
+    monkeypatch.setattr(LoBlurModel, "solve_control", staticmethod(record_solve))
+    monkeypatch.setattr(_analytical, "_residual_coma_model", prepare_coma)
+    monkeypatch.setattr(_joint_sampling, "full_uncertainty", measure)
+
+    mean = simulate(config.request, lo_model=model)
+    assert mean.uncertainty is None
+    assert not prepared
+    solved.clear()
+    prediction = simulate(config.request, lo_model=model, exposures=[0.002, 0.004] * u.s)
+    assert prediction.uncertainty is expected
+    assert len(solved) == len(prepared) == 1
+
+    mismatched = replace(config, telescope=replace(config.telescope, diameter=7 * u.m))
+    with pytest.raises(ValueError, match="Science PSF telescope diameter"):
+        simulate(
+            config.request,
+            lo_model=load_model(mismatched),
+            exposures=[0.002, 0.004] * u.s,
+        )
+
+
+    wrong_loop = replace(loop, frame_rate=500.004 * u.Hz)
+    mismatched = replace(config, high_order_loop=wrong_loop, low_order_loop=wrong_loop)
+    with pytest.raises(ValueError, match="fitted LO controller frame rate"):
+        simulate(
+            config.request,
+            lo_model=load_model(mismatched),
+            exposures=np.array([1, 2]) * wrong_loop.frame_interval,
+        )
+
+
 def test_precomputed_defaults_to_single_gaussian_without_fourier(configured):
     config = load_configuration("precomputed", configured)
     assert config.noise_model == "gaussian"
-    result = simulate_configuration(config, diagnostics="debug")
+    result = simulate_configuration(
+        config, diagnostics="debug", requested_outputs=("psfs_ho",)
+    )
+    np.testing.assert_array_equal(result.psfs_ho, result.diagnostics.psfs_ho)
     np.testing.assert_array_equal(
         result.diagnostics.e2e_calibrated.displacement_distribution.weights,
         [1.0],

@@ -750,7 +750,7 @@ def test_none_diagnostics_omits_diagnostics(
 
     result = engine.simulate(
         _request(), science, lo_model=_model(ngs),
-        outputs=("psfs_ho", "displacement_distribution"),
+        requested_outputs=("psfs_ho", "displacement_distribution"),
     )
 
     assert result.diagnostics is None
@@ -759,7 +759,10 @@ def test_none_diagnostics_omits_diagnostics(
         result.displacement_distribution.covariance.trace(axis1=-2, axis2=-1), result.jitter**2,
     )
     with pytest.raises(ValueError, match="error_breakdown requires a closed-loop model"):
-        engine.simulate(_request(), science, lo_model=_model(ngs), outputs=("error_breakdown",))
+        engine.simulate(
+            _request(), science, lo_model=_model(ngs),
+            requested_outputs=("error_breakdown",),
+        )
 
 
 def test_rotated_roundoff_ctot_remains_active_after_conditioning(

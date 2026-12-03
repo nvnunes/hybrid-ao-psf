@@ -142,6 +142,7 @@ def _write_result(
         **simulation,
         "precision": result.psfs.dtype.name,
         "extra_stat_fields": {"jitter": "mas"},
+        "meta_fields": {"full_flux": None},
     }
     if fields:
         simulation["diagnostic_fields"] = fields
@@ -162,6 +163,7 @@ def _write_result(
                 "pixel_scale": _observation_scalar(metadata.pixel_scale, "pixel scale"),
                 "tel_diameter": metadata.tel_diameter,
                 "tel_pupil": metadata.tel_pupil,
+                "full_flux": result.full_flux,
             },
             psfs=result.psfs,
             stats={"jitter": result.jitter},
@@ -251,6 +253,7 @@ def load_result(path: str | Path) -> HybridResult:
         positions=np.column_stack((x, y)),
         psfs=psfs,
         jitter=values["stats"]["jitter"],
+        full_flux=values["meta"].get("full_flux", 1.0),
         metadata=PsfMetadata(
             wavelength=wavelength,
             pixel_scale=values["meta"]["pixel_scale"],

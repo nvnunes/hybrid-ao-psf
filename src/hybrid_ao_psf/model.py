@@ -1,9 +1,8 @@
 """Construct the low-order model selected by a resolved Hybrid configuration."""
 
-from pathlib import Path
 from typing import Literal
 
-from numpy.typing import DTypeLike
+from ao_core.models.ho import HoPsfConfiguration
 
 from ._base_model import BaseModel
 from ._validation import validate_psf_dtype
@@ -18,17 +17,23 @@ from .mastsel.model import MastselModel
 def load_model(
     configuration: HybridConfiguration,
     *,
-    dtype: DTypeLike | None = None,
-    cache_dir: str | Path | None = None,
+    backend: Literal["cpu", "mps"] = "cpu",
+    precision: Literal["float64", "float32"] | None = None,
+    ho_configuration: HoPsfConfiguration | None = None,
     loading: Literal["eager", "ondemand"] = "ondemand",
 ) -> MastselModel | ClosedLoopModel:
     """Build the selected model for full PSF prediction across successive observations.
 
     Args:
-        configuration: Resolved Hybrid configuration with the science PSF library
-            and the NGS inputs required by the selected model.
-        dtype: Optional precision override. Defaults to the configuration precision.
-        cache_dir: Optional directory for reusable analytical calculations.
+        configuration: Resolved Hybrid configuration and its artifact paths.
+            With `ho_configuration`, `HoPsfModel` can supply missing science
+            images and missing guide-star images for analytical LO prediction.
+        backend: AO Core execution backend for closed-loop prediction.
+            MASTSEL uses CPU.
+        precision: Optional numerical precision override. Defaults to the
+            configuration precision on CPU and to float32 on MPS.
+        ho_configuration: Resolved physical AO configuration for closed-loop
+            prediction. `HoPsfModel` uses it to calculate missing images.
         loading: Read fitted Fourier coefficients during model loading ("eager")
             or during prediction ("ondemand"). Other inputs use the same
             loading behavior in both modes.
@@ -44,24 +49,32 @@ def load_model(
         raise TypeError("configuration must be a HybridConfiguration.")
     if loading not in ("eager", "ondemand"):
         raise ValueError("loading must be 'eager' or 'ondemand'.")
-    configuration._check_prediction_paths()
-    precision = validate_psf_dtype(configuration.dtype if dtype is None else dtype)
     kind = configuration.lo_model
-    if cache_dir is not None and kind is not LowOrderModel.ANALYTICAL:
-        raise ValueError("cache_dir requires analytical inputs.")
+    if kind is LowOrderModel.MASTSEL and backend != "cpu":
+        raise ValueError("MASTSEL requires backend='cpu'.")
+    if precision is None:
+        precision = "float32" if backend == "mps" else configuration.dtype.name
+    dtype = validate_psf_dtype(precision)
+    if ho_configuration is None or kind is LowOrderModel.MASTSEL:
+        configuration._check_prediction_paths()
+    if ho_configuration is not None and kind is LowOrderModel.MASTSEL:
+        raise ValueError("ho_configuration requires a closed-loop model.")
     match kind:
         case LowOrderModel.MASTSEL:
-            return MastselModel.from_configuration(configuration, dtype=precision)
+            return MastselModel.from_configuration(configuration, dtype=dtype)
         case LowOrderModel.ANALYTICAL:
-            inputs = AnalyticalInputs(configuration, dtype=precision, cache_dir=cache_dir)
+            inputs = AnalyticalInputs(configuration, dtype=dtype)
         case LowOrderModel.PRECOMPUTED:
             inputs = PrecomputedInputs.from_configuration(
-                configuration, dtype=precision, eager=loading == "eager"
+                configuration, dtype=dtype, eager=loading == "eager"
             )
         case _:
             raise ValueError(f"Unknown Hybrid model: {kind!r}")
     return ClosedLoopModel(
         inputs=inputs,
-        dtype=precision,
-        science_psfs=BaseModel._configured_science_psfs(configuration, precision),
+        dtype=dtype,
+        backend=backend,
+        ho_configuration=ho_configuration,
+        science_psfs=BaseModel._configured_science_psfs(configuration, dtype),
+        _configuration=configuration if kind is LowOrderModel.PRECOMPUTED else None,
     )

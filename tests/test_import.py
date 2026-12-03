@@ -24,6 +24,7 @@ def test_package_root_exports_supported_contracts() -> None:
         "CovarianceDiagnostics",
         "MastselDiagnostics",
         "HybridMastselStatistics",
+        "HybridOutput",
         "HybridRequest",
         "HybridResult",
         "LowOrderModel",

@@ -12,9 +12,13 @@ from astropy import units as u
 from numpy.typing import DTypeLike
 
 from ._units import quantity_value
-from ._validation import coordinate_precision, validate_psf_dtype
+from ._validation import (
+    coordinate_precision,
+    require_positive_scalar,
+    validate_psf_dtype,
+)
 from .contracts import PsfPrediction
-from .interpolation._core import field_coordinates, require_positive_scalar
+from .interpolation._core import field_coordinates
 from .interpolation.psf import PsfSamples, _validate_and_convert_psf_samples
 
 

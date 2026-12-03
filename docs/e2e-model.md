@@ -60,11 +60,11 @@ each set with its matching NGS HO metrics.
 
 Saved photometry converts each magnitude to incident photons per frame.
 For sensing products fitted with separate one- and multi-NGS responses,
-Hybrid selects the response by the active guide-star count.
-Hybrid evaluates the fitted coma response, sensing gain and noise variance,
-and NGS spot metrics. The reconstructor uses the atmospheric covariances and
-the fitted pre-filter measurement-noise covariance. For one NGS, the
-reconstructor is the identity.
+AO Core selects the family by the active guide-star count. Hybrid evaluates
+the fitted coma response, sensing gain, noise variance and NGS spot metrics.
+For multiple NGSs, AO Core uses the atmospheric covariances and passes
+EE, FWHM and photon counts to the fitted noise-prior lookup. For one NGS,
+the reconstructor is the identity.
 
 The gain-weighted reconstructor determines the actual feedback matrix.
 The provider evaluates the fitted covariance functions at the scalar feedback
@@ -72,7 +72,7 @@ strengths supplied by the closed-loop model. When needed, interpolation uses the
 symmetric approximation to feedback. The shared discrete Lyapunov calculation
 uses the actual feedback matrix to propagate WFS noise.
 
-For a three-order calibration, Hybrid applies separate responses for coma
+For a three-order calibration, AO Core applies separate responses for coma
 orders 3, 5, and 7. The HO correction includes covariance between orders and
 each order's cross-covariance with atmospheric tilt. Covariance and response
 products must supply the same orders.

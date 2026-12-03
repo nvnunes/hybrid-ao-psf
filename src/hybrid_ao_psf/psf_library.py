@@ -15,11 +15,15 @@ from numpy.typing import DTypeLike
 
 from ._io import atomic_output_path
 from ._units import _angle, quantity_value
-from ._validation import coarsest_precision, coordinate_precision, validate_psf_dtype
+from ._validation import (
+    coarsest_precision,
+    coordinate_precision,
+    require_positive_scalar,
+    validate_psf_dtype,
+)
 from .contracts import PsfPrediction
 from .interpolation._core import (
     field_coordinates,
-    require_positive_scalar,
     require_pupil,
 )
 from .interpolation.psf import (

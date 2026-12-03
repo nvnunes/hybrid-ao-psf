@@ -17,8 +17,7 @@ configuration = load_model_configuration("analytical", "hybrid.ini")
 model = load_model(configuration)
 ```
 
-The loader binds the science HO PSFs and prepares the sampled pupil and
-NGS HO images. Pass positions, NGS photometry and zenith angle to
+The loader binds the configured science and NGS HO image sources. Pass positions, NGS photometry and zenith angle to
 `model.predict()` for the low-order distribution, or a `HybridRequest` to
 `simulate()` for the rendered science PSFs. Pass `dtype` to set output precision.
 
@@ -33,29 +32,14 @@ model = load_model(configuration)
 result = simulate(configuration.request, lo_model=model)
 ```
 
-The provider prepares pupil projections, coma orders 3/5/7, diffraction-based
-centroid calibration, and fixed tilt and coma Fourier inputs once.
-For batches, pass either `ngs_magnitude` or `ngs_photons_per_frame` for each
-observation to `prepare_requests()`. The model retains the common HO correction
-and centroid quadrature for repeated zenith angles and incident photon counts.
-Repetition across recent preparation calls also qualifies. Each model keeps
-up to four zenith states and 64 MiB of centroid table arrays. When space is
-needed, preparation evicts entries outside the current batch in order of the
-oldest request during preparation. Prediction uses the prepared entries and
-computes any misses for the current observation. Standalone callers can use `prepare_requests()` to reuse
-these calculations across repeated observations.
+AO Core calculates the low-order blur and science PSF. A supplied NGS
+image source provides the spots for measuring the WFS response. With a
+resolved HOPC configuration, AO Core can generate the guide or science
+images when the corresponding source is omitted.
 
-Pass `cache_dir` to `load_model()` to reuse prepared zenith state and solved
-low-order state across processes. Models with Single Gaussian or Sampled Centroid Error
-can share that directory. Cache keys use the physical inputs, including the
-evaluated NGS spots for each low-order solution. Debug predictions calculate
-the low-order terms for their full diagnostics.
-
-Physical calculations and cached state use float64/complex128. Completed
-displacement covariances convert to the selected output precision; debug
-diagnostics retain float64 calculation values.
-Science-image storage and convolution use the model precision. Changing
-output precision preserves loaded physical state and does not reopen files.
+Calculated sensing and control use float64. The displacement covariance,
+science images and convolution use the selected output precision. Debug
+diagnostics retain the float64 calculation values.
 
 ## Sampling And Fitting
 
@@ -107,12 +91,10 @@ model or changing their physical conventions.
 
 `predict()` receives angular Cartesian `ngs_positions` and `science_positions`,
 one of `ngs_magnitude` or `ngs_photons_per_frame`, and a scalar `zenith_angle`.
-The provider calls AO Core for sensing gains, measurement-noise variances
-and per-order coma responses. The closed-loop model calls AO Core to solve
-the reconstructor and feedback. The provider then evaluates the AO Core tilt
-and residual-coma models at the solved feedback strengths. AO Core uses
-the returned blocks to calculate the residual image motion and the
-selected displacement distribution. [Closed-loop model](architecture.md#shared-low-order-prediction)
+Hybrid resolves the observing settings and binds the NGS HO source.
+AO Core measures the sensing response, solves the reconstructor and
+feedback, evaluates tilt and coma covariance at the solved feedback
+strengths, and forms the selected displacement distribution. [Closed-loop model](architecture.md#shared-low-order-prediction)
 
 The reconstructor design prior is separate from actual WFS noise. Its default
 uses a centred Gaussian spot prescription with the supplied spot FWHM, EE and

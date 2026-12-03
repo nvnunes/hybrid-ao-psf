@@ -58,7 +58,9 @@ def test_rbf_image_round_trip_matches_direct_pixel_fit(tmp_path, method):
         degree=1,
     )((targets - mean) / scale).reshape(-1, 3, 3)
 
-    model = build_psf_interpolator(samples, method=method, dtype=np.float64)
+    model = build_psf_interpolator(
+        samples, method=method, dtype=np.float64, full_flux=3.0
+    )
     path = tmp_path / "psfs.pkl"
     save_psf_interpolator(model, path)
     with pytest.raises(FileExistsError):
@@ -74,11 +76,13 @@ def test_rbf_image_round_trip_matches_direct_pixel_fit(tmp_path, method):
     assert loaded.method == method
     np.testing.assert_allclose(prediction.psfs, expected, rtol=1e-13)
     np.testing.assert_array_equal(prediction.psfs, model.evaluate(**query).psfs)
+    assert prediction.full_flux == 3.0
     assert prediction.pixel_scale.value == pytest.approx(
         5 * query_wave.value + query_mass
     )
     single = load_psf_interpolator(path, dtype=np.float32).evaluate(**query)
     assert single.psfs.dtype == np.float32
+    assert single.full_flux == 3.0
     np.testing.assert_allclose(single.psfs, expected, rtol=2e-7)
     with pytest.raises(ValueError, match="x range"):
         loaded.evaluate(**dict(query, x=np.full(3, 2.0) * u.arcsec))

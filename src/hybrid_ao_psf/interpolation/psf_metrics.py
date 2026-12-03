@@ -33,6 +33,7 @@ from .._units import _PhysicalRecord, quantity_value, require_quantity
 from .._validation import (
     coarsest_precision,
     coordinate_precision,
+    require_positive_scalar,
     snap_coordinate_range,
     validate_psf_dtype,
 )
@@ -51,7 +52,6 @@ from ._core import (
     make_read_only,
     rectangular_field_axes,
     require_finite_vector,
-    require_positive_scalar,
     require_positive_vector,
     require_pupil,
     save_file_contents,

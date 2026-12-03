@@ -161,18 +161,6 @@ def require_positive_vector(
     return vector
 
 
-def require_positive_scalar(value: Any, *, label: str) -> float:
-    """Return a finite positive scalar float."""
-
-    array = np.asarray(value, dtype=float)
-    if array.ndim != 0:
-        raise ValueError(f"{label} must be scalar.")
-    scalar = float(array)
-    if not np.isfinite(scalar) or scalar <= 0.0:
-        raise ValueError(f"{label} must be finite and > 0.")
-    return scalar
-
-
 def require_pupil(
     value: Any, *, label: str = "tel_pupil", dtype=np.float32
 ) -> np.ndarray:

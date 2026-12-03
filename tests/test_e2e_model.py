@@ -542,6 +542,19 @@ def test_precision_immutability_and_input_rejection(synthetic, dtype, indices):
         )
 
 
+
+def test_float32_closed_loop_rejects_guide_positions_that_round_to_one(synthetic):
+    model, record = synthetic
+    model = model.prepare(dtype=np.float32)
+    with pytest.raises(ValueError, match="distinct"):
+        model.predict(
+            ngs_positions=[[1.0, 0], [1.0 + 1e-8, 0]] * u.arcsec,
+            ngs_magnitude=[9, 9] * u.mag,
+            science_positions=record.positions,
+            zenith_angle=record.zenith_angle,
+        )
+
+
 def test_feedback_limits_and_scalar_closed_form():
     for b in (0.5, 1.0, 1.7):
         values = scalar_feedback(np.eye(2) * b)

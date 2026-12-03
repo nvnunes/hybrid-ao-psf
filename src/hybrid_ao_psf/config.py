@@ -6,7 +6,7 @@ import ast
 import hashlib
 from configparser import BasicInterpolation, SectionProxy
 from copy import deepcopy
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from io import StringIO
 from pathlib import Path
 
@@ -20,7 +20,12 @@ from ao_core.io.ini import (
     resolve_ini_path,
 )
 from ao_core.models.config import Configuration
-from ao_core.models.ho import read_ho_reconstruction_settings
+from ao_core.models.ho import (
+    HoPsfConfiguration,
+    decode_ho_psf,
+    read_ho_reconstruction_settings,
+)
+from ao_core.models.lo import centroid_noise_frames
 from ao_core.photometry import WFSPhotometryConfig, photons_per_frame_to_magnitudes
 from astropy import units as u
 from numpy.typing import DTypeLike
@@ -33,7 +38,6 @@ from ._sensing_offsets import (
     _read_sensing_displacement_sets,
 )
 from ._validation import validate_psf_dtype
-from .analytical.noise import _noise_frames
 from .contracts import (
     DiagnosticsLevel,
     HybridRequest,
@@ -220,7 +224,7 @@ class HybridConfiguration(Configuration):
             if self.lo_model is LowOrderModel.ANALYTICAL:
                 ngs_shape = _load_psf_source(self.ngs_psf_file, dtype=np.float64).psf_shape
                 if self.noise_model == "sampled":
-                    frames = _noise_frames()
+                    frames = centroid_noise_frames()
             elif self.lo_model is LowOrderModel.PRECOMPUTED:
                 from .fitted.coma import load_coma_calibration
 
@@ -305,6 +309,19 @@ def load_model_configuration(
     if kind is LowOrderModel.PRECOMPUTED:
         return _calibrated_model_configuration(source, physical, dtype)
     return _mastsel_model_configuration(source, physical, dtype)
+
+
+def _uncertainty_ho_configuration(configuration: HybridConfiguration) -> HoPsfConfiguration:
+    """Resolve the physical inputs used for temporal covariance with fitted LO."""
+    parser = parse_ini(configuration.base_config)
+    source = IniSource(parser=parser, path=configuration.source)
+    physical = Configuration(
+        **{item.name: getattr(configuration, item.name) for item in fields(Configuration)}
+    )
+    if physical.pupil is None:
+        pupil = Configuration.from_ini(parser, ini_path=source.path).pupil
+        physical = replace(physical, pupil=pupil)
+    return replace(decode_ho_psf(source, physical), detector_origin="geometric")
 
 
 def _configuration_ini(ini: str | Path | IniSource) -> IniSource:
@@ -579,7 +596,10 @@ def _decode_ho_model_configuration(ini_source, physical, *, dtype):
         request=None,
         science_psf_file=None,
         ngs_metric_file=None,
-        ngs_psf_file=_resolved_path(section, "NGSHOPSFPath", source=path),
+        ngs_psf_file=(
+            _resolved_path(section, "NGSHOPSFPath", source=path)
+            if "NGSHOPSFPath" in section else None
+        ),
         source=path,
         base_config=ini_source.text,
         lo_model=LowOrderModel.ANALYTICAL,

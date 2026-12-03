@@ -11,9 +11,11 @@ from collections.abc import Iterable
 from configparser import ConfigParser
 from dataclasses import replace
 from io import StringIO
+from typing import get_args
 
 import numpy as np
-from ao_core.models import FullPsfModel
+from ao_core.models import FullPsfInputs, FullPsfModel, FullPsfOutput
+from ao_core.models.ho import HoPsfPrediction
 from ao_core.models.lo import LowOrderDistribution
 from ao_core.models.optics import apply_finite_fov_otfs, image_plane_gaussian_otf
 from astropy import units as u
@@ -21,7 +23,6 @@ from numpy.typing import DTypeLike
 
 from ._units import quantity_value
 from ._validation import validate_psf_dtype
-from .analytical.prediction import AnalyticalPrediction
 from .closed_loop.model import ClosedLoopModel
 from .contracts import (
     CTOT_PSD_TOLERANCE_NM2,
@@ -30,6 +31,7 @@ from .contracts import (
     HybridCtotContext,
     HybridCtotCorrection,
     HybridDiagnostics,
+    HybridOutput,
     HybridRequest,
     HybridResult,
     MastselDiagnostics,
@@ -113,7 +115,7 @@ def _simulate_mastsel(
     science: PsfPrediction,
     model: MastselModel,
     diagnostics_level: DiagnosticsLevel,
-    outputs: frozenset[str],
+    requested_outputs: frozenset[HybridOutput],
 ) -> HybridResult:
     """Evaluate the MASTSEL covariance and apply its conditioned Gaussian blur."""
     prediction = _predict_mastsel(request, model)
@@ -155,9 +157,10 @@ def _simulate_mastsel(
         psfs=psfs,
         jitter=_jitter_from_ctot(prediction.ctot),
         metadata=science.metadata,
+        full_flux=science.full_flux,
         diagnostics=diagnostics,
-        psfs_ho=science.psfs if "psfs_ho" in outputs else None,
-        displacement_distribution=distribution if "displacement_distribution" in outputs else None,
+        psfs_ho=science.psfs if "psfs_ho" in requested_outputs else None,
+        displacement_distribution=distribution if "displacement_distribution" in requested_outputs else None,
     )
 
 
@@ -257,45 +260,88 @@ def _predict_mastsel_ctot(
 # Closed-loop simulation
 
 
-def _simulate_closed_loop(request, science, model, diagnostics_level, outputs):
-    """Solve the loop and apply its displacement distribution to the science images."""
-    model.inputs.validate_science_psfs(science)
-    prediction = model.predict(
+def _simulate_closed_loop(
+    request, science_psfs, model, diagnostics_level, requested_outputs, exposures
+):
+    """Bind the Hybrid providers and adapt the shared AO Core result."""
+    debug = diagnostics_level is DiagnosticsLevel.DEBUG
+    full_request, ngs_ho, fitted = model._bind_lo_inputs(
         ngs_positions=request.ngs_positions,
         ngs_magnitude=request.ngs_magnitude,
         ngs_photons_per_frame=request.ngs_photons_per_frame,
         science_positions=request.science_positions,
         zenith_angle=request.zenith_angle,
-        diagnostics_level=diagnostics_level,
-        error_breakdown="error_breakdown" in outputs,
+        wavelength=request.wavelength,
+        exposures=exposures,
+        debug=debug,
     )
-    distribution = prediction.displacement_distribution
-    psfs = FullPsfModel.apply_blur(
-        ho_psfs=science.psfs, pixel_scale=science.pixel_scale,
-        displacement_distribution=distribution,
+    source = None
+    if science_psfs is not None or model.science_psfs is not None:
+        def source(*, wavelength, science_positions):
+            science = model._evaluate_science_psfs(
+                replace(request, wavelength=wavelength, science_positions=science_positions), science_psfs,
+            )
+            if fitted is None:
+                model.inputs.validate_science_psfs(
+                    science, diameter=full_request.config.telescope.diameter,
+                )
+            return HoPsfPrediction(
+                positions=science_positions,
+                psfs=science.psfs,
+                metadata=science.metadata,
+                full_flux=science.full_flux,
+            )
+    elif model.ho_configuration is None:
+        raise ValueError("Supply science PSFs or a configuration for HoPsfModel.")
+
+    full_outputs = [FullPsfOutput.LO_COVARIANCE]
+    if debug or "psfs_ho" in requested_outputs:
+        full_outputs.append(FullPsfOutput.SCIENCE_HO)
+    if debug:
+        full_outputs.append(FullPsfOutput.LO_DIAGNOSTICS)
+    if "displacement_distribution" in requested_outputs:
+        full_outputs.append(FullPsfOutput.DISPLACEMENT)
+    if "error_breakdown" in requested_outputs:
+        full_outputs.append(FullPsfOutput.ERROR_BREAKDOWN)
+    full_psf = FullPsfModel(model="full", backend=model.backend, precision=model.precision)
+    prediction = full_psf.predict(
+        full_request,
+        inputs=FullPsfInputs(science_ho=source, ngs_ho=ngs_ho, lo=fitted),
+        requested_outputs=tuple(full_outputs),
+        include_uncertainty=exposures is not None,
     )
-    covariance = distribution.covariance
+    covariance = prediction.lo_covariance
+    ho = prediction.science_ho
+    psfs_ho = None if ho is None else ho.psfs
     diagnostics = None
     if diagnostics_level is not DiagnosticsLevel.NONE:
-        debug = diagnostics_level is DiagnosticsLevel.DEBUG
-        analytical = isinstance(prediction, AnalyticalPrediction)
+        lo = None
+        if debug:
+            blur = prediction.lo_diagnostics
+            lo = model.inputs.prediction_type(
+                displacement_distribution=blur.displacement_distribution,
+                diagnostics=model._diagnostics(blur, fitted),
+                error_breakdown=prediction.error_breakdown,
+            )
         diagnostics = HybridDiagnostics(
             covariance=CovarianceDiagnostics(
                 ctot=covariance, psd_valid_mask=_displacement_psd_mask(covariance)
             ),
-            analytical=prediction if debug and analytical else None,
-            e2e_calibrated=prediction if debug and not analytical else None,
-            psfs_ho=science.psfs if debug else None,
+            analytical=lo if fitted is None else None,
+            e2e_calibrated=lo if fitted is not None else None,
+            psfs_ho=psfs_ho if debug else None,
         )
     return HybridResult(
         positions=request.science_positions,
-        psfs=psfs,
+        psfs=prediction.psfs,
         jitter=_jitter_from_ctot(covariance),
-        metadata=science.metadata,
+        metadata=prediction.metadata,
+        full_flux=prediction.full_flux,
         diagnostics=diagnostics,
-        psfs_ho=science.psfs if "psfs_ho" in outputs else None,
-        displacement_distribution=distribution if "displacement_distribution" in outputs else None,
+        psfs_ho=psfs_ho if "psfs_ho" in requested_outputs else None,
+        displacement_distribution=prediction.displacement_distribution,
         error_breakdown=prediction.error_breakdown,
+        uncertainty=prediction.uncertainty,
     )
 
 
@@ -486,14 +532,14 @@ def simulate(
     *,
     lo_model: MastselModel | ClosedLoopModel,
     diagnostics: DiagnosticsLevel | str = DiagnosticsLevel.NONE,
-    outputs: Iterable[str] = (),
+    requested_outputs: Iterable[HybridOutput] = (),
+    exposures: u.Quantity | None = None,
 ) -> HybridResult:
     """Run the selected low-order model and blur one field of science PSFs.
 
-    The science provider determines the sampling and flux convention. The
-    low-order models share finite-field convolution. The operation borrows the
-    providers, evaluates them at the selected model dtype, and returns
-    independent result arrays.
+    The science provider or `HoPsfModel` determines image sampling and flux.
+    AO Core applies the finite-field blur. The operation returns independent
+    result arrays.
 
     Args:
         request: Science field and asterism for one observation. Supply
@@ -505,12 +551,16 @@ def simulate(
         lo_model: Configured MASTSEL or closed-loop model, including its NGS
             provider and photometry settings.
         diagnostics: Optional data to retain. Use "none", "validation" or "debug".
-        outputs: Additional in-memory result fields to return. Select any of
+        requested_outputs: Additional in-memory result fields to return. Select any of
             "psfs_ho", "displacement_distribution" and "error_breakdown".
             The four-term error breakdown requires a closed-loop model.
+        exposures: Optional whole-frame durations for in-memory sampling
+            uncertainty with analytical or precomputed LO inputs. Use a resolved
+            physical AO configuration that matches any fitted products.
 
     Returns:
         Field positions, final science PSFs, jitter and requested outputs.
+        Sampling metrics are available in `result.uncertainty` when requested.
 
     Raises:
         TypeError: If the request or required providers have incompatible types.
@@ -518,18 +568,24 @@ def simulate(
             provider support or produce invalid scientific results.
     """
     diagnostics_level = DiagnosticsLevel(diagnostics)
-    outputs = frozenset(outputs)
-    unknown_outputs = outputs - {"psfs_ho", "displacement_distribution", "error_breakdown"}
+    requested_outputs = frozenset(requested_outputs)
+    unknown_outputs = requested_outputs.difference(get_args(HybridOutput))
     if unknown_outputs:
         raise ValueError(f"Unknown simulation outputs: {sorted(unknown_outputs)}.")
     _validate_simulation_inputs(request, lo_model)
-    if isinstance(lo_model, MastselModel) and "error_breakdown" in outputs:
+    if isinstance(lo_model, MastselModel) and "error_breakdown" in requested_outputs:
         raise ValueError("error_breakdown requires a closed-loop model.")
     request = _prepare_observation(request, lo_model)
-    science = lo_model._evaluate_science_psfs(request, science_psfs)
     if isinstance(lo_model, MastselModel):
-        return _simulate_mastsel(request, science, lo_model, diagnostics_level, outputs)
-    return _simulate_closed_loop(request, science, lo_model, diagnostics_level, outputs)
+        if exposures is not None:
+            raise ValueError("MASTSEL does not support sampling uncertainty.")
+        science = lo_model._evaluate_science_psfs(request, science_psfs)
+        return _simulate_mastsel(
+            request, science, lo_model, diagnostics_level, requested_outputs
+        )
+    return _simulate_closed_loop(
+        request, science_psfs, lo_model, diagnostics_level, requested_outputs, exposures,
+    )
 
 
 __all__ = [

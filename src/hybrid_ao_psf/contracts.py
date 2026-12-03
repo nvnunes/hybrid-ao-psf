@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
 import numpy as np
 from ao_core.models.config import AtmosphereConfig
@@ -21,9 +21,10 @@ from astropy import units as u
 from numpy.typing import DTypeLike
 
 from ._units import _PhysicalRecord
-from ._validation import validate_psf_dtype
+from ._validation import require_positive_scalar, validate_psf_dtype
 
 if TYPE_CHECKING:
+    from ao_core.models import FullPsfUncertainty
     from ao_core.models.residual import TiltErrorBreakdown
 
     from .analytical.prediction import AnalyticalPrediction
@@ -60,6 +61,10 @@ class DiagnosticsLevel(StrEnum):
     DEBUG = "debug"
 
 
+HybridOutput = Literal["psfs_ho", "displacement_distribution", "error_breakdown"]
+"""Optional science fields requested from a Hybrid prediction."""
+
+
 @dataclass(frozen=True)
 class PsfPrediction:
     """PSFs returned for requested coordinates.
@@ -70,6 +75,8 @@ class PsfPrediction:
             toward ``+y`` in the request's Cartesian frame.
         pixel_scale: Scalar angular pixel scale shared by the returned PSFs.
         metadata: Physical PSF metadata compatible with AO Core.
+        full_flux: Shared full-plane flux of these pixels, defaulting to 1.0
+            when the provider has no recorded value.
         dtype: PSF pixel precision, float32 by default. Explicit float64 retains
             double-precision source pixels; other precisions are rejected.
     """
@@ -78,6 +85,7 @@ class PsfPrediction:
     pixel_scale: u.Quantity
     metadata: PsfMetadata
     dtype: DTypeLike = field(default=np.float32, kw_only=True)
+    full_flux: float = field(default=1.0, kw_only=True)
 
     def __post_init__(self) -> None:
         dtype = validate_psf_dtype(self.dtype)
@@ -101,6 +109,8 @@ class PsfPrediction:
         object.__setattr__(self, "psfs", psfs)
         object.__setattr__(self, "pixel_scale", pixel_scale)
         object.__setattr__(self, "metadata", metadata)
+        full_flux = require_positive_scalar(self.full_flux, label="full_flux")
+        object.__setattr__(self, "full_flux", full_flux)
 
 
 @dataclass(frozen=True)
@@ -629,6 +639,8 @@ class HybridResult(_PhysicalRecord):
             the science images.
         error_breakdown: Requested closed-loop error budget, with four radial
             variance contributions in mas² in science field order.
+        uncertainty: Optional in-memory sampling uncertainty from AO Core.
+        full_flux: Shared full-plane flux paired with `psfs` and `psfs_ho`.
     """
 
     positions: u.Quantity
@@ -642,6 +654,8 @@ class HybridResult(_PhysicalRecord):
         | FourierCentroidErrorDistribution | None
     ) = None
     error_breakdown: TiltErrorBreakdown | None = None
+    uncertainty: FullPsfUncertainty | None = None
+    full_flux: float = field(default=1.0, kw_only=True)
 
     def __post_init__(self) -> None:
         dtype = validate_psf_dtype(np.asarray(self.psfs).dtype)
@@ -705,6 +719,8 @@ class HybridResult(_PhysicalRecord):
         object.__setattr__(self, "jitter", jitter)
         object.__setattr__(self, "metadata", metadata)
         object.__setattr__(self, "diagnostics", diagnostics)
+        full_flux = require_positive_scalar(self.full_flux, label="full_flux")
+        object.__setattr__(self, "full_flux", full_flux)
 
 
 def _readonly_array(
@@ -901,6 +917,7 @@ __all__ = [
     "HybridCtotCorrection",
     "HybridDiagnostics",
     "HybridMastselStatistics",
+    "HybridOutput",
     "HybridRequest",
     "HybridResult",
     "LowOrderDistribution",

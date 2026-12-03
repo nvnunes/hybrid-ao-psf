@@ -6,9 +6,9 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
+from ao_core.models.lo import centroid_noise_frames
 from astropy import units as u
 
-from ..analytical.noise import _noise_frames
 from ..fitted.fourier import (
     FOURIER_FREQUENCY_BAND,
     FOURIER_FREQUENCY_SPACING,
@@ -54,7 +54,7 @@ def _sample_plane_magnitude(provider, job):
         for family, offsets in enumerate((sensing.one_offsets, sensing.multi_offsets)):
             state = sensing._measure_spot(image, pixel, count, offsets, quadrature)
             seed = np.random.SeedSequence([20261024, 10000, family, zi, xi, yi, mi])
-            errors = sensing.sample_noise(state, np.random.default_rng(seed), _noise_frames(family + 1))
+            errors = sensing.sample_noise(state, np.random.default_rng(seed), centroid_noise_frames(family + 1))
             tables.append(((family, zi, xi, yi, mi), _packed_table(errors)))
     return tables
 

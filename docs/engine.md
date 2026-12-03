@@ -1,9 +1,9 @@
 # Engine
 
-`simulate(request, lo_model=model)` uses the science provider bound to a
-`MastselModel` or `ClosedLoopModel`. When constructing
-a model without a science provider, pass `science_psfs=provider` in the call.
-Each observation returns an immutable `HybridResult`. Reuse the bound model
+`simulate(request, lo_model=model)` uses the bound science provider or
+a provider passed as `science_psfs=`. A closed-loop model can use AO Core
+HOPC to generate science images with a resolved `ho_configuration`.
+Each observation returns an immutable `HybridResult`. Reuse the model
 to evaluate successive observations with the same providers.
 
 ## Scientific Path
@@ -18,22 +18,21 @@ For MASTSEL, one call:
 4. calls MASTSEL for Ctot and its angular conversion;
 5. invokes an optional field-wide covariance correction, then validates and,
    where permitted, conditions Ctot;
-6. applies the image-plane Gaussian OTF to a private selected-precision PSF copy using
-   the provider-owned pixel scale and finite-field convention; and
+6. calls AO Core's `FullPsfModel.apply_blur()` with the angular Gaussian
+   and the science provider's pixel scale; and
 7. constructs the science result and any requested diagnostics from the
    calculated covariance.
 
-`ClosedLoopModel.predict()` uses AO Core for the control solve and
-displacement distribution at the requested science positions. Hybrid
-evaluates the covariance blocks between the two calculations. Either
+`ClosedLoopModel.predict()` uses AO Core for the low-order displacement
+distribution at the requested science positions. For full science
+prediction, Hybrid binds the supplied sources to `FullPsfModel.predict()`. Either
 path can use Single Gaussian or Fourier. Analytical also supports
 Sampled Centroid Error and selects it by default.
 [Precomputed prediction](e2e-model.md) · [Analytical prediction](analytical.md)
-AO Core's `FullPsfModel` renders the distribution at the science pixel scale.
-Its covariance supplies
-Ctot and jitter.
+AO Core renders the distribution at the science pixel scale. Hybrid uses
+the resulting angular covariance for Ctot and jitter.
 
-All paths use the provider-owned pixel scale, physical x/y axes and the same
+All paths use the science image's pixel scale, physical x/y axes and the same
 finite-field FFT/crop on a private selected-precision PSF copy. The crop is not renormalized. Energy blurred beyond the retained
 PSF support remains absent from the result.
 

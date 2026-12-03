@@ -99,9 +99,10 @@ def _sample_reconstructor(inputs, signals, widths, bounds=None):
     signal, width = signal_grid.ravel(), width_grid.ravel()
     prior = np.empty(signal.size)
     # AO Core returns a square covariance matrix. Bound its temporary size.
+    sensing = inputs._sensing
     for start in range(0, signal.size, 256):
         batch = slice(start, start + 256)
-        prior[batch] = inputs._sensing.reconstructor_noise_prior(
+        prior[batch] = sensing.reconstructor_noise_prior(
             signal[batch], width[batch], np.ones(len(signal[batch]))
         ).diagonal()[::2]
     return {
@@ -176,7 +177,6 @@ def sample_analytical_inputs(
     feedback: ArrayLike,
     sensing_field: ArrayLike,
     magnitudes: ArrayLike,
-    cache_dir: str | Path | None = None,
     reconstructor_bounds: tuple[tuple[float, float], tuple[float, float]] | None = None,
     sensing_response_grid: tuple[ArrayLike, ArrayLike] | None = None,
     reconstructor_magnitudes: ArrayLike | None = None,
@@ -201,7 +201,6 @@ def sample_analytical_inputs(
             noise variance and coma response.
         magnitudes: Guide-star magnitudes at which to sample the WFS response
             using the configured magnitude zeropoint.
-        cache_dir: Optional Analytical cache directory for the zenith state.
         reconstructor_bounds: Optional additional (min, max) ranges for
             detected photons per frame and FWHM in mas. Retains the sampled
             knots and extends the prior to cover the requested ranges.
@@ -243,7 +242,7 @@ def sample_analytical_inputs(
             _sampling_axis(signal, "reconstructor signal"),
             _sampling_axis(width, "reconstructor FWHM"),
         )
-    inputs = AnalyticalInputs(configuration, dtype=np.float64, cache_dir=cache_dir)
+    inputs = AnalyticalInputs(configuration, dtype=np.float64)
     state = inputs._at_zenith(zenith_angle)
     photometry = CalibrationPhotometry(
         photons_per_frame_zeropoint=inputs._photons_per_frame(np.zeros(1) * u.mag)[0] * u.photon,

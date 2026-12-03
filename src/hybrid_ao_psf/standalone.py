@@ -13,7 +13,7 @@ from ._coordinates import _cartesian_to_polar
 from ._version import __version__
 from .closed_loop.model import ClosedLoopModel
 from .config import HybridConfiguration, load_configuration
-from .contracts import DiagnosticsLevel, HybridResult, LowOrderModel
+from .contracts import DiagnosticsLevel, HybridOutput, HybridResult, LowOrderModel
 from .engine import _prepare_observation, simulate
 from .mastsel.model import MastselModel
 from .model import load_model
@@ -25,7 +25,7 @@ def simulate_configuration(
     configuration: HybridConfiguration,
     *,
     diagnostics: DiagnosticsLevel | str = DiagnosticsLevel.NONE,
-    outputs: Iterable[str] = (),
+    requested_outputs: Iterable[HybridOutput] = (),
 ) -> HybridResult:
     """Load the configuration's fitted providers and run one simulation.
 
@@ -33,7 +33,7 @@ def simulate_configuration(
         configuration: Parsed Hybrid configuration with a model-specific
             request and paths to its PSF providers.
         diagnostics: Optional data to retain. Use "none", "validation" or "debug".
-        outputs: Optional in-memory result fields accepted by `simulate()`.
+        requested_outputs: Optional in-memory result fields accepted by `simulate()`.
 
     Returns:
         Final science PSFs, jitter and requested outputs.
@@ -52,7 +52,7 @@ def simulate_configuration(
         )
     return simulate(
         configuration.request, lo_model=load_model(configuration), diagnostics=diagnostics,
-        outputs=outputs,
+        requested_outputs=requested_outputs,
     )
 
 

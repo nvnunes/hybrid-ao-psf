@@ -14,12 +14,14 @@ in-memory fields.
 | `/setup/{sci_r,sci_theta}` | Science positions in arcseconds and degrees, in PSF order |
 | `/options/wavelength` | Common science wavelength |
 | `/meta/{pixel_scale,tel_diameter,tel_pupil}` | Physical PSF metadata with one common pixel scale |
+| `/meta/full_flux` | Shared full-plane flux paired with the stored PSFs |
 | `/psfs/data` | Final science PSFs with shape `(science, y, x)` |
 | `/stats/jitter` | Radial jitter in mas for each science position |
 
 Positions remain Cartesian in Python. The file stores polar coordinates,
 with zero angle at the origin. Quantity datasets carry a `units` attribute.
 The PSF pixels retain the result precision and the provider's flux convention.
+Files without `/meta/full_flux` load with a value of 1.0.
 
 ## Run Settings
 

@@ -156,7 +156,7 @@ def test_failed_science_file_overwrite_preserves_existing_file(
 
 
 def test_psf_interpolator_round_trips_and_compares_samples(tmp_path) -> None:
-    interpolator = build_psf_interpolator(_science_samples())
+    interpolator = build_psf_interpolator(_science_samples(), full_flux=2.5)
     path = tmp_path / "science.pkl"
 
     save_psf_interpolator(interpolator, path)
@@ -171,6 +171,7 @@ def test_psf_interpolator_round_trips_and_compares_samples(tmp_path) -> None:
     expected_flux = np.sum(_science_samples().psfs[0], axis=(-2, -1))
 
     assert loaded.coordinate_order == ("airmass", "wavelength", "y", "x")
+    assert prediction.full_flux == 2.5
     np.testing.assert_allclose(
         np.sum(prediction.psfs, axis=(-2, -1)), expected_flux, rtol=1.0e-6
     )
@@ -184,6 +185,23 @@ def test_psf_interpolator_round_trips_and_compares_samples(tmp_path) -> None:
     assert comparison.metric_max_abs_error["ee"].to_value(u.one) == pytest.approx(
         0.0, abs=1.0e-5
     )
+
+
+def test_psf_interpolator_defaults_full_flux_only_when_metadata_is_absent(tmp_path):
+    path = tmp_path / "science.pkl"
+    save_psf_interpolator(build_psf_interpolator(_science_samples()), path)
+    with path.open("rb") as file:
+        contents = pickle.load(file)
+    assert contents["metadata"].pop("full_flux") == 1.0
+    with path.open("wb") as file:
+        pickle.dump(contents, file)
+    assert load_psf_interpolator(path).full_flux == 1.0
+
+    contents["metadata"]["full_flux"] = 0.0
+    with path.open("wb") as file:
+        pickle.dump(contents, file)
+    with pytest.raises(ValueError, match="full_flux"):
+        load_psf_interpolator(path)
 
 
 def test_psf_pickle_rejects_old_file_version(tmp_path: Path) -> None:

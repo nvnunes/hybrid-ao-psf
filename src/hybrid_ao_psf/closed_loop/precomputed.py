@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from functools import partial
 
 import numpy as np
 from ao_core.models.config import AtmosphereConfig
 from ao_core.models.lo import (
-    FourierCentroidErrorBlurModel,
-    GaussianBlurModel,
+    FilteredLoCovariances,
     LoBlurModel,
+    LoInputs,
+    NgsHoMetrics,
 )
 from astropy import units as u
 from numpy.typing import DTypeLike, NDArray
@@ -25,7 +25,6 @@ from .._units import _angle, _quantity
 from .._validation import validate_psf_dtype
 from ..config import HybridConfiguration
 from ..contracts import (
-    HybridRequest,
     LowOrderModel,
     _freeze_input_files,
 )
@@ -44,12 +43,10 @@ from ..fitted.files import CalibrationFile
 from ..fitted.fourier import FittedFourierTables
 from ..fitted.reconstructor import (
     ReconstructorNoiseModel,
-    _evaluate_reconstructor_covariances,
     load_reconstructor_calibration,
 )
 from ..fitted.sensing import SensingModel, load_sensing_calibration
 from ..interpolation import PsfMetricInterpolator, load_psf_metric_interpolator
-from .model import _AsterismInputs
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -74,7 +71,11 @@ class PrecomputedInputs:
 
     @classmethod
     def from_configuration(
-        cls, configuration: HybridConfiguration, *, dtype: DTypeLike, eager: bool = False
+        cls,
+        configuration: HybridConfiguration,
+        *,
+        dtype: DTypeLike,
+        eager: bool = False,
     ) -> PrecomputedInputs:
         """Open the fitted products and optionally preload their Fourier coefficients."""
         if configuration.calibrated_inputs is None:
@@ -160,141 +161,156 @@ class PrecomputedInputs:
         """Use the fitted providers' evaluation precision for the loop solve."""
         return self.dtype
 
-    def prepare_requests(self, requests: Sequence[HybridRequest]) -> None:
-        """The fitted products are prepared when the provider loads."""
+    def bind(self, zenith_angle, *, debug=False):
+        """Bind one observation to the fitted lookups used by AO Core."""
+        return _FittedLoLookup(self, _angle(zenith_angle, dtype=self.dtype), debug)
 
-    def validate_science_psfs(self, science) -> None:
-        """Fitted inputs use the science grid supplied to the common model."""
 
-    def asterism_inputs(
-        self,
-        *,
-        ngs_positions: u.Quantity,
-        ngs_magnitude: u.Quantity | None,
-        science_positions: u.Quantity,
-        zenith_angle: u.Quantity,
-        ngs_photons_per_frame: u.Quantity | None,
-        reconstructor_noise_covariance: u.Quantity | None,
-        debug: bool,
-        error_breakdown: bool = False,
-    ) -> _AsterismInputs:
-        """Evaluate the fitted inputs and bind the post-feedback queries."""
-        if ngs_photons_per_frame is not None or reconstructor_noise_covariance is not None:
-            raise ValueError("Precomputed inputs require magnitudes and use the fitted noise prior.")
-        dtype = self.dtype
-        ngs_positions = _quantity(
-            ngs_positions, u.arcsec, "ngs_positions", 2, dtype=dtype
-        )
-        science_positions = _quantity(
-            science_positions, u.arcsec, "science_positions", 2, dtype=dtype
-        )
-        ngs_magnitude = _quantity(ngs_magnitude, u.mag, "ngs_magnitude", 1, dtype=dtype)
-        zenith_angle = _angle(zenith_angle, dtype=dtype)
-        if (
-            ngs_positions.shape != (len(ngs_magnitude), 2)
-            or not len(ngs_positions)
-            or len(np.unique(ngs_positions.value, axis=0)) != len(ngs_positions)
-        ):
-            raise ValueError("distinct NGS positions must align with magnitudes")
-        if science_positions.shape[1:] != (2,) or not len(science_positions):
-            raise ValueError("science_positions must be nonempty (S,2)")
+class _FittedLoLookup:
+    """Evaluate the loaded products at a single observation zenith angle."""
 
-        # Evaluate the fitted inputs for sensing, coma, and reconstruction.
-        sensing = self.sensing.predict(
-            positions=ngs_positions,
-            magnitudes=ngs_magnitude,
-            zenith_angle=zenith_angle,
+    def __init__(self, products, zenith, debug):
+        self.products = products
+        self.zenith = zenith
+        self.debug = debug
+        self.noise_model = products.noise_model
+
+    def lookup_lo_inputs(self, *, family, ngs_positions, ngs_magnitudes):
+        del family
+        products = self.products
+        positions = _quantity(
+            ngs_positions, u.arcsec, "ngs_positions", 2, dtype=products.dtype
         )
-        coma_responses = self.coma.predict(
-            magnitude=ngs_magnitude, zenith_angle=zenith_angle, positions=ngs_positions
+        magnitudes = _quantity(
+            ngs_magnitudes, u.mag, "ngs_magnitude", 1, dtype=products.dtype
         )
-        metrics = self.ngs_metrics.evaluate(
-            zenith_angle=zenith_angle, x=ngs_positions[:, 0], y=ngs_positions[:, 1]
+        sensing = products.sensing.predict(
+            positions=positions,
+            magnitudes=magnitudes,
+            zenith_angle=self.zenith,
         )
-        photons_per_frame = self.coma.photometry.magnitude_to_photons_per_frame(
-            ngs_magnitude
+        coma = products.coma.predict(
+            magnitude=magnitudes,
+            zenith_angle=self.zenith,
+            positions=positions,
         )
-        reconstructor_noise_prior = (
-            self.reconstructor.build_measurement_noise_covariance(
-                photons_per_frame=photons_per_frame, ee=metrics.ee, fwhm=metrics.fwhm
-            )
-        )
-        if np.any(photons_per_frame.value <= 0):
+        photons = products.coma.photometry.magnitude_to_photons_per_frame(magnitudes)
+        if np.any(photons.value <= 0):
             raise ValueError("positive photon counts required")
-        LoBlurModel.validate_covariance(
-            reconstructor_noise_prior.value, "reconstructor_noise_covariance"
-        )
-        reconstruction_covariances = None
-        if len(ngs_positions) > 1:
-            ngs_covariance, centre_ngs_covariance = _evaluate_reconstructor_covariances(
-                self.covariance, ngs_positions, zenith_angle
-            )
-            reconstruction_covariances = LoBlurModel.ReconstructorCovariances(
-                ngs_covariance=ngs_covariance,
-                centre_ngs_covariance=centre_ngs_covariance,
-                noise_prior=reconstructor_noise_prior,
-            )
-
-        if self.noise_model == "fourier":
-            tables = self.fourier_tables.predict(
-                ngs_positions, ngs_magnitude, zenith_angle, sensing.variance
-            )
-            noise_covariance_scales = None
-            blur_model = FourierCentroidErrorBlurModel(tables=tables, dtype=dtype)
-        else:
-            noise_covariance_scales = np.ones(1, dtype=dtype)
-            blur_model = GaussianBlurModel(dtype=dtype)
-        ngs = None
-        if debug:
-            ngs = _NgsDiagnostics(
-                photons_per_frame=photons_per_frame,
-                metrics=metrics,
-                coma_response_coefficients=coma_responses,
-                sensing=sensing,
-                reconstructor_noise_covariance=reconstructor_noise_prior,
-            )
-        return _AsterismInputs(
-            reconstruction_covariances=reconstruction_covariances,
+        if self.debug:
+            self.sensing = sensing
+            self.coma = coma
+            self.photons = photons
+            self.positions = positions
+            self.metrics = None
+            self.noise_prior = None
+        return LoInputs(
+            controller=products.covariance.controller,
             sensing_gains=sensing.gain,
             sensing_variances=sensing.variance,
-            coma_responses=coma_responses.value.reshape(len(ngs_positions), -1),
-            controller=self.covariance.controller,
-            covariance_blocks=partial(
-                _evaluate_filtered_covariances,
-                self.covariance,
-                ngs_positions,
-                science_positions,
-                zenith_angle,
-                error_breakdown=error_breakdown,
-                ngs_covariance=(
-                    reconstruction_covariances.ngs_covariance
-                    if reconstruction_covariances is not None else None
-                ),
-            ),
-            blur_model=blur_model,
-            diagnostics=(
-                partial(self._build_diagnostics, ngs, noise_covariance_scales)
-                if ngs is not None else None
-            ),
+            coma_responses=coma.value.reshape(len(positions), -1),
+            photons_per_frame=photons,
         )
 
-    @staticmethod
-    def _build_diagnostics(ngs, noise_covariance_scales, control, terms, residual):
+    def lookup_ngs_ho_metrics(self, *, ngs_positions):
+        positions = ngs_positions.astype(self.products.dtype).to(u.arcsec)
+        metrics = self.products.ngs_metrics.evaluate(
+            zenith_angle=self.zenith,
+            x=positions[:, 0],
+            y=positions[:, 1],
+        )
+        if self.debug:
+            self.metrics = metrics
+        return NgsHoMetrics(ee=metrics.ee, fwhm=metrics.fwhm)
+
+    def lookup_reconstructor_noise(self, *, photons_per_frame, ee, fwhm):
+        noise_prior = self.products.reconstructor.build_measurement_noise_covariance(
+            photons_per_frame=photons_per_frame,
+            ee=ee,
+            fwhm=fwhm,
+        )
+        LoBlurModel.validate_covariance(
+            noise_prior.value, "reconstructor_noise_covariance"
+        )
+        if self.debug:
+            self.noise_prior = noise_prior
+        return noise_prior
+
+    def lookup_normalized_centroid_error(
+        self, *, family, ngs_positions, ngs_magnitudes
+    ):
+        dtype = self.products.dtype
+        return self.products.fourier_tables.lookup(
+            ngs_positions.astype(dtype),
+            ngs_magnitudes.astype(dtype),
+            self.zenith,
+            family=family,
+        )
+
+    def lookup_unfiltered_lo_covariances(self, *, left_positions, right_positions):
+        left_x, left_y = left_positions.astype(self.products.dtype).T
+        right_x, right_y = right_positions.astype(self.products.dtype).T
+        return self.products.covariance.C_t_t(
+            left_x,
+            left_y,
+            right_x,
+            right_y,
+            zenith_angle=self.zenith,
+        )
+
+    def lookup_filtered_lo_covariances(
+        self,
+        *,
+        feedback_strengths,
+        ngs_positions,
+        science_positions,
+    ):
+        dtype = self.products.dtype
+        return _evaluate_filtered_covariances(
+            self.products.covariance,
+            ngs_positions.astype(dtype),
+            science_positions.astype(dtype),
+            self.zenith,
+            feedback_strengths,
+        )
+
+    def diagnostics(self, blur):
+        if not self.debug:
+            return None
+        if self.metrics is None:
+            self.lookup_ngs_ho_metrics(ngs_positions=self.positions)
+        if self.noise_prior is None:
+            self.lookup_reconstructor_noise(
+                photons_per_frame=self.photons,
+                ee=self.metrics.ee,
+                fwhm=self.metrics.fwhm,
+            )
+        control, residual = blur.control, blur.residual_covariance
         return E2ELowOrderDiagnostics(
-            ngs=ngs,
+            ngs=_NgsDiagnostics(
+                photons_per_frame=self.photons,
+                metrics=self.metrics,
+                coma_response_coefficients=self.coma,
+                sensing=self.sensing,
+                reconstructor_noise_covariance=self.noise_prior,
+            ),
             control=_ControlSolution(
                 reconstructor=control.reconstructor.value,
                 feedback=control.feedback,
                 scalar_feedback=control.scalar_feedback,
             ),
             covariances=_LowOrderCovariances(
-                terms=terms,
+                terms=blur.terms,
                 atmospheric_residual=residual.atmospheric_residual,
                 ho_correction=residual.ho_contribution,
                 noiseless=residual.noiseless,
                 noise_command=residual.command_noise,
             ),
-            noise_covariance_scales=noise_covariance_scales,
+            noise_covariance_scales=(
+                np.ones(1, dtype=self.products.dtype)
+                if self.noise_model == "gaussian"
+                else None
+            ),
         )
 
 
@@ -304,22 +320,25 @@ def _evaluate_filtered_covariances(
     science_positions: u.Quantity,
     zenith_angle: u.Quantity,
     strengths: NDArray,
-    *,
-    error_breakdown: bool = False,
-    ngs_covariance: u.Quantity | None = None,
-) -> LoBlurModel.CovarianceBlocks:
-    """Evaluate the six fitted blocks in star, feedback strength, then axis order."""
+) -> FilteredLoCovariances:
+    """Evaluate the five fitted blocks in star, feedback strength, then axis order."""
     ngs_x, ngs_y = np.repeat(ngs_positions, len(strengths), axis=0).T
     feedback = np.tile(strengths, len(ngs_positions))
     science_x, science_y = science_positions.T
     ngs_pairs = (
-        ngs_x[:, None], ngs_y[:, None],
-        ngs_x[None, :], ngs_y[None, :],
-        feedback[:, None], feedback[None, :],
+        ngs_x[:, None],
+        ngs_y[:, None],
+        ngs_x[None, :],
+        ngs_y[None, :],
+        feedback[:, None],
+        feedback[None, :],
     )
     science_ngs_pairs = (
-        science_x[:, None], science_y[:, None],
-        ngs_x[None, :], ngs_y[None, :], feedback[None, :],
+        science_x[:, None],
+        science_y[:, None],
+        ngs_x[None, :],
+        ngs_y[None, :],
+        feedback[None, :],
     )
 
     def flatten(block: u.Quantity) -> NDArray:
@@ -329,15 +348,16 @@ def _evaluate_filtered_covariances(
             left * left_axes, right * right_axes
         )
 
-    blocks = LoBlurModel.CovarianceBlocks(
-        science_tilt=covariance.C_t_t(
-            science_x, science_y, science_x, science_y, zenith_angle=zenith_angle
-        ).value,
-        filtered_tilt=flatten(covariance.C_Tt_Tt(*ngs_pairs, zenith_angle=zenith_angle)),
+    return FilteredLoCovariances(
+        filtered_tilt=flatten(
+            covariance.C_Tt_Tt(*ngs_pairs, zenith_angle=zenith_angle)
+        ),
         science_filtered_tilt=flatten(
             covariance.C_t_Tt(*science_ngs_pairs, zenith_angle=zenith_angle)
         ),
-        filtered_coma=flatten(covariance.C_Tc_Tc(*ngs_pairs, zenith_angle=zenith_angle)),
+        filtered_coma=flatten(
+            covariance.C_Tc_Tc(*ngs_pairs, zenith_angle=zenith_angle)
+        ),
         filtered_tilt_coma=flatten(
             covariance.C_Tt_Tc(*ngs_pairs, zenith_angle=zenith_angle)
         ),
@@ -345,27 +365,11 @@ def _evaluate_filtered_covariances(
             covariance.C_t_Tc(*science_ngs_pairs, zenith_angle=zenith_angle)
         ),
     )
-    if not error_breakdown:
-        return blocks
-
-    x, y = ngs_positions.T
-    if ngs_covariance is None:
-        ngs_tilt = covariance.C_t_t(
-            x[0], y[0], x[0], y[0], zenith_angle=zenith_angle,
-        ).value
-    else:
-        ngs_tilt = ngs_covariance.to_value(u.mas**2)
-    science_ngs_tilt = covariance.C_t_t(
-        science_x[:, None], science_y[:, None], x[None, :], y[None, :],
-        zenith_angle=zenith_angle,
-    )
-    return replace(
-        blocks,
-        unfiltered_tilt=(ngs_tilt, flatten(science_ngs_tilt).reshape(len(science_positions), 2, -1)),
-    )
 
 
-def _load_fitted_products(config, dtype, atmosphere, noise_model, *, eager: bool) -> PrecomputedInputs:
+def _load_fitted_products(
+    config, dtype, atmosphere, noise_model, *, eager: bool
+) -> PrecomputedInputs:
     """Construct the provider from resolved paths and verify its fitted files."""
     ngs_metrics_path = config.ngs_metrics
     if ngs_metrics_path is None:
@@ -378,7 +382,9 @@ def _load_fitted_products(config, dtype, atmosphere, noise_model, *, eager: bool
         ngs_metrics_path, hashlib.sha256(ngs_metrics_path.read_bytes()).hexdigest()
     )
     fourier_tables = (
-        FittedFourierTables.load(config.fourier_tables, eager=eager) if noise_model == "fourier" else None
+        FittedFourierTables.load(config.fourier_tables, eager=eager)
+        if noise_model == "fourier"
+        else None
     )
     covariance = load_covariance_calibration(paths["covariance"])
     calibrated_atmosphere = covariance.atmosphere
@@ -396,7 +402,11 @@ def _load_fitted_products(config, dtype, atmosphere, noise_model, *, eager: bool
         _input_files={
             **{f"{name}_model": str(path) for name, path in paths.items()},
             "ngs_metrics": str(ngs_metrics_path),
-            **({"fourier_tables": str(fourier_tables.path)} if fourier_tables is not None else {}),
+            **(
+                {"fourier_tables": str(fourier_tables.path)}
+                if fourier_tables is not None
+                else {}
+            ),
         },
     )
     ngs_metrics_file.verify()

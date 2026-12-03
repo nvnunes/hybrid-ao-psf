@@ -1,6 +1,6 @@
 """Calculated prediction from physical inputs and independent synthetic PSF files."""
 
-from dataclasses import replace
+from dataclasses import fields, replace
 from functools import partial
 
 import h5py
@@ -18,6 +18,7 @@ from ao_core.models.config import (
     SourceConfig,
     TelescopeConfig,
 )
+from ao_core.models.ho import HoPsfConfiguration
 from ao_core.models.lo._optics import prepare_pupil_modes
 from astropy import units as u
 
@@ -35,14 +36,13 @@ from hybrid_ao_psf import (
     save_result,
     simulate,
 )
-from hybrid_ao_psf.analytical._preparation_cache import _PreparationCache
 from hybrid_ao_psf.closed_loop.analytical import AnalyticalInputs
 
 
-def analytical_model(configuration, *, dtype=None, science_psfs=None, cache_dir=None):
+def analytical_model(configuration, *, dtype=None, science_psfs=None):
     dtype = configuration.dtype if dtype is None else dtype
     return ClosedLoopModel(
-        inputs=AnalyticalInputs(configuration, dtype=dtype, cache_dir=cache_dir),
+        inputs=AnalyticalInputs(configuration, dtype=dtype),
         science_psfs=science_psfs,
         dtype=dtype,
     )
@@ -104,16 +104,22 @@ def physical_model(tmp_path, monkeypatch):
         pupil=Pupil(amplitude=pupil, pitch=(8 / 24) * u.m),
         high_order_sources=SourceConfig(
             directions=[[0, 0], [20, -10]] * u.arcsec,
-            height=90000 * u.m, wavelengths=[589] * u.nm,
+            height=90000 * u.m,
+            wavelengths=[589] * u.nm,
         ),
         high_order_lenslets=LensletConfig(
-            pitches=[1] * u.m, counts=(8, 8),
+            pitches=[1] * u.m,
+            counts=(8, 8),
             grid_offsets=[[0.1, 0.2], [-0.2, 0.3]] * u.m,
         ),
-        mirrors=(DeformableMirrorConfig(
-            pitch=1 * u.m, actuator_count=9,
-            influence_model="gaussian", influence_coupling=0.25 * u.one,
-        ),),
+        mirrors=(
+            DeformableMirrorConfig(
+                pitch=1 * u.m,
+                actuator_count=9,
+                influence_model="gaussian",
+                influence_coupling=0.25 * u.one,
+            ),
+        ),
         low_order_sources=SourceConfig(wavelengths=[710] * u.nm),
         fitting=FittingConfig(
             directions=[[0, 0], [5, 10]] * u.arcsec, weights=[0.4, 0.6] * u.one
@@ -157,10 +163,30 @@ def physical_model(tmp_path, monkeypatch):
     return config, provider
 
 
+
+def test_analytical_model_rejects_unsupported_external_wfs_geometry(physical_model):
+    config, _ = physical_model
+    physical = HoPsfConfiguration(
+        **{field.name: getattr(config, field.name) for field in fields(Configuration)},
+        tilt_removal="pupil_fit",
+        inversion_floor=config.inversion_floor,
+        estimator_regularization=config.estimator_regularization,
+    )
+    physical = replace(
+        physical,
+        low_order_detector=replace(physical.low_order_detector, lenslet_counts=[2] * u.one),
+    )
+    model = analytical_model(config)
+    with pytest.raises(ValueError, match="one full-aperture centroid"):
+        replace(model, ho_configuration=physical)
+
+
 def test_bound_zeropoint_is_independent_of_caller_quantities(physical_model):
     config, provider = physical_model
     supplied = config.ngs_magnitude_zeropoint.copy()
-    model = analytical_model(replace(config, ngs_magnitude_zeropoint=supplied), science_psfs=provider)
+    model = analytical_model(
+        replace(config, ngs_magnitude_zeropoint=supplied), science_psfs=provider
+    )
 
     def predicted_photons():
         result = simulate(config.request, lo_model=model, diagnostics="debug")
@@ -178,20 +204,10 @@ def test_physical_model_rejects_observation_atmosphere(physical_model):
     config, provider = physical_model
     model = analytical_model(config, science_psfs=provider)
     request = replace(config.request, atmosphere=config.atmosphere)
-    with pytest.raises(ValueError, match="does not accept a per-observation atmosphere"):
+    with pytest.raises(
+        ValueError, match="does not accept a per-observation atmosphere"
+    ):
         simulate(request, lo_model=model, diagnostics="debug")
-
-
-def _prepare_requests(model, *rows):
-    return model.prepare_requests(
-        science_positions=[row.science_positions for row in rows],
-        ngs_positions=[row.ngs_positions for row in rows],
-        ngs_magnitude=[row.ngs_magnitude for row in rows],
-        ngs_photons_per_frame=[row.ngs_photons_per_frame for row in rows],
-        wavelength=[row.wavelength for row in rows],
-        zenith_angle=[row.zenith_angle for row in rows],
-        atmosphere=[row.atmosphere for row in rows],
-    )
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -212,10 +228,14 @@ def test_prediction_is_physical_and_self_contained(
     assert result.psfs.dtype == dtype
     assert prediction.displacement_distribution.dtype == dtype
     assert diagnostic.ngs.sensing_gains.dtype == np.float64
-    area_m2 = np.count_nonzero(config.pupil.amplitude) * config.pupil.pitch.to_value(u.m) ** 2
+    area_m2 = (
+        np.count_nonzero(config.pupil.amplitude) * config.pupil.pitch.to_value(u.m) ** 2
+    )
     expected_photons = 1e10 * area_m2 / 500 * 10 ** (-0.4 * request.ngs_magnitude.value)
     np.testing.assert_allclose(
-        diagnostic.ngs.photons_per_frame.to_value(u.photon), expected_photons, rtol=1e-15
+        diagnostic.ngs.photons_per_frame.to_value(u.photon),
+        expected_photons,
+        rtol=1e-15,
     )
     assert diagnostic.control.reconstructor.dtype == np.float64
     np.testing.assert_allclose(
@@ -227,9 +247,6 @@ def test_prediction_is_physical_and_self_contained(
     )
     if len(indices) == 1:
         np.testing.assert_array_equal(diagnostic.control.reconstructor, np.eye(2))
-    assert model.inputs._zenith_states.get(20.0) is None
-    photons = model.inputs._photons_per_frame(request.ngs_magnitude)
-    assert all(model.inputs._centroid_tables.get(count) is None for count in photons)
     path = tmp_path / "result.h5"
     save_result(path, result)
     config.ngs_psf_file.unlink()
@@ -243,7 +260,7 @@ def test_prediction_is_physical_and_self_contained(
         assert "diagnostics/analytical/ngs/psfs" in saved
 
 
-def test_physical_calculation_and_cached_state_retain_reference_precision(
+def test_covariance_preparation_retains_reference_precision(
     physical_model, monkeypatch
 ):
     from ao_core.models.ho import _components
@@ -258,8 +275,7 @@ def test_physical_calculation_and_cached_state_retain_reference_precision(
 
     monkeypatch.setattr(_components, "solve_commands", capture)
     model = analytical_model(config, dtype="float32")
-    _prepare_requests(model, config.request, config.request)
-    state = model.inputs._zenith_states.get(20.0)
+    state = model.inputs._at_zenith(20 * u.deg)
     assert observed == [(np.dtype("float64"), np.dtype("float64"))]
     assert state.coma.tilt.dtype == np.complex128
     assert all(layer.weight.dtype == np.float64 for layer in state.coma.layers)
@@ -296,62 +312,26 @@ def test_zero_read_noise_is_rejected_before_loading(physical_model):
 def test_precision_conversion_reuses_loaded_inputs_without_reopening(physical_model):
     config, _ = physical_model
     model = analytical_model(config, dtype="float64")
-    _prepare_requests(model, config.request, config.request)
     config.ngs_psf_file.unlink()
     prepared = model.prepare(dtype="float32")
     assert prepared.dtype == np.dtype("float32")
     assert prepared.inputs._ngs_psfs is model.inputs._ngs_psfs
-    assert prepared.inputs._at_zenith(20 * u.deg) is model.inputs._at_zenith(20 * u.deg)
     assert model.dtype == np.dtype("float64")
     assert ClosedLoopModel(inputs=prepared.inputs).dtype == np.dtype("float64")
 
 
-def test_zenith_states_share_fixed_coma_fourier_response(physical_model):
-    config, _ = physical_model
-    model = analytical_model(config)
-    first = config.request
-    second = replace(first, zenith_angle=30 * u.deg)
-    _prepare_requests(model, first, second, first, second)
-
-    za20 = model.inputs._at_zenith(20 * u.deg)
-    za30 = model.inputs._at_zenith(30 * u.deg)
-
-    assert za20.coma.tilt is za30.coma.tilt
-    assert za20.coma.coma is za30.coma.coma
-    assert za20.coma.layers[1].frequency is za30.coma.layers[1].frequency
-    assert za20.coma.layers[1].height != za30.coma.layers[1].height
-    assert za20.tilt.atmosphere.fried_parameter != za30.tilt.atmosphere.fried_parameter
-    assert model.inputs._at_zenith(20 * u.deg) is za20
-
-
 @pytest.mark.parametrize("noise_mode", ["gaussian", "sampled"])
-@pytest.mark.parametrize("photometry", ["magnitude", "photon_counts"])
-def test_prediction_reuses_prepared_zenith_and_centroid_tables(
-    physical_model, noise_mode, photometry, monkeypatch
-):
+def test_magnitude_and_explicit_photon_requests_agree(physical_model, noise_mode):
     config, provider = physical_model
     config = replace(config, noise_model=noise_mode)
     request = replace(config.request, ngs_magnitude=[14, 15] * u.mag)
-    lazy_model = analytical_model(config, science_psfs=provider)
-    photons = lazy_model.inputs._photons_per_frame(request.ngs_magnitude)
-    if photometry == "photon_counts":
-        request = replace(request, ngs_magnitude=None, ngs_photons_per_frame=photons * u.photon)
-    expected = simulate(request, lo_model=lazy_model, diagnostics="debug")
-
     model = analytical_model(config, science_psfs=provider)
-    _prepare_requests(model, request)
-    assert model.inputs._zenith_states.get(20.0) is None
-    prepared = _prepare_requests(model, request)[0]
-    assert model.inputs._zenith_states.get(20.0) is not None
-    assert all(model.inputs._centroid_tables.get(count) is not None for count in photons)
-
-    def unexpected_build(key):
-        pytest.fail(f"Prediction rebuilt the prepared entry for {key}.")
-
-    monkeypatch.setattr(AnalyticalInputs, "_build_zenith_state", lambda _, key: unexpected_build(key))
-    monkeypatch.setattr(model.inputs._sensing, "prepare_centroid_table", unexpected_build)
-    actual = simulate(prepared, lo_model=model, diagnostics="debug")
-
+    photons = model.inputs._photons_per_frame(request.ngs_magnitude)
+    expected = simulate(request, lo_model=model, diagnostics="debug")
+    explicit = replace(
+        request, ngs_magnitude=None, ngs_photons_per_frame=photons * u.photon
+    )
+    actual = simulate(explicit, lo_model=model, diagnostics="debug")
     np.testing.assert_array_equal(actual.psfs, expected.psfs)
     np.testing.assert_array_equal(actual.jitter, expected.jitter)
     expected_values = diagnostic_values(expected.diagnostics)
@@ -361,99 +341,6 @@ def test_prediction_reuses_prepared_zenith_and_centroid_tables(
         np.testing.assert_array_equal(actual_values[name], value, err_msg=name)
 
 
-def test_disk_cache_reuses_preparation_and_solution_across_noise_modes(
-    physical_model, tmp_path, monkeypatch
-):
-    from ao_core.models.lo import ResidualComaCovarianceModel
-
-    config, provider = physical_model
-    request = config.request
-    cache = tmp_path / "cache"
-    gaussian = analytical_model(config, science_psfs=provider, cache_dir=cache)
-    gaussian_reference = simulate(request, lo_model=gaussian)
-    assert len(list(cache.glob("zenith-*.npz"))) == 1
-    assert len(list(cache.glob("low-order-*.npz"))) == 1
-    with_breakdown = simulate(request, lo_model=gaussian, outputs=("error_breakdown",))
-    np.testing.assert_array_equal(with_breakdown.psfs, gaussian_reference.psfs)
-    assert with_breakdown.diagnostics is with_breakdown.psfs_ho is with_breakdown.displacement_distribution is None
-    breakdown = with_breakdown.error_breakdown
-    np.testing.assert_allclose(
-        breakdown.tilt_anisoplanatism + breakdown.temporal_tilt + breakdown.ho_tilt + breakdown.wfs_noise,
-        with_breakdown.jitter**2,
-    )
-
-    numerical = replace(config, noise_model="sampled")
-    reference = simulate(
-        request, lo_model=analytical_model(numerical, science_psfs=provider)
-    )
-
-    def unexpected_calculation(*args, **kwargs):
-        pytest.fail("The calculation should have been loaded from the cache.")
-
-    monkeypatch.setattr(ResidualComaCovarianceModel, "_prepare_layers", unexpected_calculation)
-    monkeypatch.setattr(AnalyticalInputs, "_measure_ngs", unexpected_calculation)
-    model = analytical_model(numerical, science_psfs=provider, cache_dir=cache)
-    prepared = _prepare_requests(model, request, request)
-    cached = simulate(prepared[0], lo_model=model)
-    np.testing.assert_array_equal(cached.psfs, reference.psfs)
-    np.testing.assert_array_equal(cached.jitter, reference.jitter)
-
-
-def test_prepare_cache_preserves_reused_keys_in_mixed_batches():
-    cache = _PreparationCache[float](2)
-    built = []
-
-    def build(key):
-        built.append(key)
-        return key
-
-    cache.prepare([10, 10, 20, 20, 31], build)
-    cache.prepare([20, 32, 33], build)
-    assert built == [10, 20]
-    assert cache.get(20) == 20
-    assert cache.get(31) is None
-    assert cache.get(10) == 10
-
-    # 31 qualifies on its second preparation. Reads leave eviction order intact.
-    cache.prepare([31, 34], build)
-    assert built == [10, 20, 31]
-    assert cache.get(10) is None
-    assert cache.get(20) == 20
-    assert cache.get(31) == 31
-
-
-def test_prepare_cache_skips_entries_that_cannot_fit_with_requested_entries():
-    cache = _PreparationCache[float](5)
-    cache.prepare([3, 3, 2, 2], float, size=int)
-    cache.prepare([3, 4, 4, 6, 6], float, size=int)
-
-    assert cache.get(3) == 3
-    assert cache.get(2) == 2
-    assert cache.get(4) is None
-    assert cache.get(6) is None
-
-    cache.prepare([4], float, size=int)
-    assert cache.get(4) == 4
-    assert cache.get(3) is None
-    assert cache.get(2) is None
-
-
-def test_preparation_skips_a_centroid_table_larger_than_its_cache(physical_model, monkeypatch):
-    config, _ = physical_model
-    model = analytical_model(config)
-    photons = model.inputs._photons_per_frame([12] * u.mag)[0]
-
-    def unexpected_build(count):
-        pytest.fail(f"Preparation tried to build an oversized table for {count} photons.")
-
-    monkeypatch.setattr(model.inputs._sensing, "prepare_centroid_table", unexpected_build)
-    model.inputs._centroid_tables.prepare(
-        [photons, photons], model.inputs._sensing.prepare_centroid_table,
-        size=model.inputs._sensing.centroid_table_bytes,
-    )
-    assert model.inputs._centroid_tables.get(photons) is None
-
-
 def test_centroid_table_budget_matches_retained_arrays(physical_model):
     config, _ = physical_model
     sensing = analytical_model(config).inputs._sensing
@@ -461,8 +348,13 @@ def test_centroid_table_budget_matches_retained_arrays(physical_model):
     table = sensing.prepare_centroid_table(photons)
     buffers = {}
     for array in (
-        table.conversion, table.coordinates, table.times, table.weights,
-        table.counts, *table.conditional, *table.differences,
+        table.conversion,
+        table.coordinates,
+        table.times,
+        table.weights,
+        table.counts,
+        *table.conditional,
+        *table.differences,
     ):
         while isinstance(array.base, np.ndarray):
             array = array.base
@@ -626,13 +518,17 @@ Precision = float32
     return ini
 
 
-def test_prediction_inputs_checksum_tracks_the_pupil_at_the_same_path(physical_ini, tmp_path):
+def test_prediction_inputs_checksum_tracks_the_pupil_at_the_same_path(
+    physical_ini, tmp_path
+):
     from astropy.io import fits
 
     from hybrid_ao_psf import load_model_configuration
 
     def checksum():
-        return load_model_configuration("analytical", physical_ini).prediction_inputs_checksum()
+        return load_model_configuration(
+            "analytical", physical_ini
+        ).prediction_inputs_checksum()
 
     original = checksum()
     pupil_path = tmp_path / "pupil.fits"
@@ -653,7 +549,7 @@ def test_ini_runs_with_standard_physical_sections_and_no_calibration_files(
 
     ini = physical_ini
     if noise_mode == "sampled":
-        from hybrid_ao_psf.analytical import noise
+        from ao_core.models.lo import _blur as noise
 
         monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 4096)
     assert load_configuration("analytical", ini).noise_model == "sampled"
@@ -673,7 +569,9 @@ def test_ini_runs_with_standard_physical_sections_and_no_calibration_files(
     assert parsed.reconstructor_noise_variance_multiplier == 1.25
     assert parsed.one_ngs_displacements == (0, 10, 30, 50, 70)
     result_path = tmp_path / "result.h5"
-    result = run_configuration("analytical", ini, output=result_path, diagnostics="debug")
+    result = run_configuration(
+        "analytical", ini, output=result_path, diagnostics="debug"
+    )
     loaded = load_result(result_path)
     np.testing.assert_array_equal(result.psfs, loaded.psfs)
     assert (
@@ -688,15 +586,21 @@ def test_ini_runs_with_standard_physical_sections_and_no_calibration_files(
     ini.write_text(
         ini.read_text()
         .replace("Magnitude = [12, 13]\n", "")
-        .replace("[sensor_LO]\n", f"[sensor_LO]\nNumberPhotons = {photons.value.tolist()}\n")
+        .replace(
+            "[sensor_LO]\n", f"[sensor_LO]\nNumberPhotons = {photons.value.tolist()}\n"
+        )
     )
 
     def reject_magnitude_conversion(*args, **kwargs):
         pytest.fail("Explicit photon counts must reach the model directly")
 
-    monkeypatch.setattr(AnalyticalInputs, "_photons_per_frame", reject_magnitude_conversion)
+    monkeypatch.setattr(
+        AnalyticalInputs, "_photons_per_frame", reject_magnitude_conversion
+    )
     counted_path = tmp_path / "counts.h5"
-    counted = run_configuration("analytical", ini, output=counted_path, diagnostics="debug")
+    counted = run_configuration(
+        "analytical", ini, output=counted_path, diagnostics="debug"
+    )
     loaded = load_result(counted_path)
     np.testing.assert_array_equal(
         loaded.diagnostics.analytical.diagnostics.ngs.photons_per_frame.value,
@@ -710,9 +614,9 @@ def test_ini_runs_with_standard_physical_sections_and_no_calibration_files(
 
 def test_fourier_noise_from_ini_predicts_in_memory(physical_ini, monkeypatch):
     from ao_core.models.lo import FourierCentroidErrorDistribution
+    from ao_core.models.lo import _blur as noise
 
     from hybrid_ao_psf import load_configuration, simulate_configuration
-    from hybrid_ao_psf.analytical import noise
 
     monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 4096)
     physical_ini.write_text(physical_ini.read_text() + "NoiseModel = fourier\n")
@@ -741,22 +645,30 @@ def test_standalone_uses_psf_libraries_for_both_image_sources(physical_ini, tmp_
         ("ngs", request.ngs_positions),
     ):
         source = provider.evaluate(
-            x=positions[:, 0], y=positions[:, 1],
-            zenith_angle=request.zenith_angle, wavelength=request.wavelength,
+            x=positions[:, 0],
+            y=positions[:, 1],
+            zenith_angle=request.zenith_angle,
+            wavelength=request.wavelength,
         )
         save_psf_library(
             PsfSamples(
-                x=positions[:, 0], y=positions[:, 1],
-                zenith_angle=request.zenith_angle, wavelength=request.wavelength,
-                psfs=source.psfs, pixel_scale=source.pixel_scale,
+                x=positions[:, 0],
+                y=positions[:, 1],
+                zenith_angle=request.zenith_angle,
+                wavelength=request.wavelength,
+                psfs=source.psfs,
+                pixel_scale=source.pixel_scale,
                 tel_diameter=source.metadata.tel_diameter,
                 tel_pupil=source.metadata.tel_pupil,
             ),
             tmp_path / f"{role}.h5",
         )
     expected = run_configuration(
-        "analytical", physical_ini, output=tmp_path / "interpolated.h5",
-        dtype=np.float64, diagnostics="debug",
+        "analytical",
+        physical_ini,
+        output=tmp_path / "interpolated.h5",
+        dtype=np.float64,
+        diagnostics="debug",
     )
     physical_ini.write_text(
         physical_ini.read_text()
@@ -765,18 +677,29 @@ def test_standalone_uses_psf_libraries_for_both_image_sources(physical_ini, tmp_
     )
     libraries = load_configuration("analytical", physical_ini, dtype=np.float64)
     libraries.validate_prediction_inputs()
-    assert libraries.diagnostic_fields("debug") == configuration.diagnostic_fields("debug")
+    assert libraries.diagnostic_fields("debug") == configuration.diagnostic_fields(
+        "debug"
+    )
     result_file = tmp_path / "exact.h5"
     result = run_configuration(
-        "analytical", physical_ini, output=result_file, dtype=np.float64,
+        "analytical",
+        physical_ini,
+        output=result_file,
+        dtype=np.float64,
         diagnostics="debug",
     )
     np.testing.assert_array_equal(result.psfs, expected.psfs)
-    np.testing.assert_array_equal(result.diagnostics.covariance.ctot, expected.diagnostics.covariance.ctot)
+    np.testing.assert_array_equal(
+        result.diagnostics.covariance.ctot, expected.diagnostics.covariance.ctot
+    )
     np.testing.assert_array_equal(load_result(result_file).psfs, result.psfs)
     with h5py.File(result_file) as saved:
-        assert saved["simulation/science_ho_psf_library_path"].asstr()[()] == str(tmp_path / "science.h5")
-        assert saved["simulation/ngs_ho_psf_library_path"].asstr()[()] == str(tmp_path / "ngs.h5")
+        assert saved["simulation/science_ho_psf_library_path"].asstr()[()] == str(
+            tmp_path / "science.h5"
+        )
+        assert saved["simulation/ngs_ho_psf_library_path"].asstr()[()] == str(
+            tmp_path / "ngs.h5"
+        )
 
 
 def test_asymmetric_lgs_directions_and_offsets_reach_physical_geometry_unchanged(
@@ -869,7 +792,9 @@ def test_explicit_prior_matches_reference_acceptance_before_wfs_work(
     def unexpected(*args):
         raise AssertionError("Invalid prior must fail before measuring the WFS")
 
-    monkeypatch.setattr(model.inputs._sensing, "measure", unexpected)
+    from ao_core.models.lo import NgsSensingModel
+
+    monkeypatch.setattr(NgsSensingModel, "measure", unexpected)
     with pytest.raises(ValueError, match="symmetric|positive semidefinite"):
         model.predict(
             ngs_positions=config.request.ngs_positions,
@@ -907,7 +832,7 @@ def test_debug_covariances_are_immutable_in_generated_and_loaded_records(
 @pytest.mark.parametrize("mode", ["gaussian", "sampled"])
 @pytest.mark.parametrize("stars", [1, 3])
 def test_debug_fields_before_prediction(physical_model, monkeypatch, mode, stars):
-    from hybrid_ao_psf.analytical import noise
+    from ao_core.models.lo import _blur as noise
 
     monkeypatch.setattr(noise, "_ONE_NGS_NOISE_FRAMES", 8192)
     monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 4096)
@@ -916,10 +841,13 @@ def test_debug_fields_before_prediction(physical_model, monkeypatch, mode, stars
     fields = config.diagnostic_fields("debug")
     assert fields["analytical/ngs/psfs"]["shape"] == ("num_ngs", 41, 41)
     request = replace(
-        config.request, ngs_positions=[[-10, 0], [10, 0], [0, 15]][:stars] * u.arcsec,
+        config.request,
+        ngs_positions=[[-10, 0], [10, 0], [0, 15]][:stars] * u.arcsec,
         ngs_magnitude=[12, 13, 14][:stars] * u.mag,
     )
-    result = simulate(request, provider, lo_model=analytical_model(config), diagnostics="debug")
+    result = simulate(
+        request, provider, lo_model=analytical_model(config), diagnostics="debug"
+    )
     values = diagnostic_values(result.diagnostics, fields=fields)
     assert values.keys() == fields.keys()
     for path, value in values.items():
@@ -931,8 +859,8 @@ def test_debug_fields_before_prediction(physical_model, monkeypatch, mode, stars
         retained = diagnostic_values(result.diagnostics)[path]
         assert len(retained) == (8192 if stars == 1 else 4096)
         assert values[path].shape == (8192, 2)
-        np.testing.assert_array_equal(values[path][:len(retained)], retained)
-        assert np.isnan(values[path][len(retained):]).all()
+        np.testing.assert_array_equal(values[path][: len(retained)], retained)
+        assert np.isnan(values[path][len(retained) :]).all()
 
 
 @pytest.mark.parametrize(
@@ -953,7 +881,7 @@ def test_invalid_prior_multiplier_fails_before_loading(physical_model, multiplie
 def test_prior_multiplier_scales_only_calculated_prior(
     physical_model, monkeypatch, tmp_path, noise_mode, num_ngs
 ):
-    from hybrid_ao_psf.analytical import noise
+    from ao_core.models.lo import _blur as noise
 
     monkeypatch.setattr(noise, "_ONE_NGS_NOISE_FRAMES", 4096)
     monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 4096)
@@ -1064,9 +992,9 @@ def test_model_only_loader_matches_standalone_without_observation_inputs(
     physical_ini, monkeypatch, noise_mode
 ):
     from ao_core.io.ini import parse_ini
+    from ao_core.models.lo import _blur as noise
 
     from hybrid_ao_psf import load_configuration, simulate_configuration
-    from hybrid_ao_psf.analytical import noise
 
     monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 4096)
     physical_ini.write_text(physical_ini.read_text() + f"NoiseModel = {noise_mode}\n")
@@ -1077,9 +1005,7 @@ def test_model_only_loader_matches_standalone_without_observation_inputs(
     parser.remove_option("telescope", "ZenithAngle")
     for key in ("Zenith", "Azimuth", "Magnitude"):
         parser.remove_option("sources_LO", key)
-    for key in (
-        "ScienceHOPSFPath",
-    ):
+    for key in ("ScienceHOPSFPath",):
         parser.remove_option("hybrid", key)
     with physical_ini.open("w") as stream:
         parser.write(stream)
@@ -1120,7 +1046,6 @@ def test_model_only_loader_matches_standalone_without_observation_inputs(
             actual.displacement_distribution.noise_displacements,
             expected.displacement_distribution.noise_displacements,
         )
-    assert loaded.inputs._zenith_states.get(request.zenith_angle.to_value(u.deg)) is None
     with pytest.raises(ValueError, match="observation request and science PSF path"):
         simulate_configuration(loaded.inputs.configuration)
 

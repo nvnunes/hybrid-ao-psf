@@ -23,7 +23,7 @@ photon rates directly or provide magnitudes with an explicit caller-owned
 zeropoint. Hybrid converts magnitudes using MASTSEL geometry and AO Core.
 
 `MastselModel` and `ClosedLoopModel` inherit from `BaseModel`. The closed-loop
-model uses `AnalyticalInputs` to calculate inputs during prediction or
+model uses `AnalyticalInputs` to resolve the observation and guide image source or
 `PrecomputedInputs` to evaluate fitted products. The Analytical builder
 samples AO Core and fits from the retained arrays. E2E calibration owns the
 measurements and fits that produce Calibrated products. Both builders save
@@ -126,20 +126,17 @@ provide pixel-space covariance or precomputed OTFs directly.
 
 ## Shared Low-Order Prediction
 
-`ClosedLoopModel` obtains the controller, reconstructor inputs, WFS gains,
-coma responses and sensing variances from its provider. AO Core's
-`LoBlurModel.solve_control()` returns the reconstructor and scalar feedback
-strengths. Hybrid then evaluates unfiltered science tilt and the five
-filtered covariance families at those strengths. AO Core's
-`compute_blur()` evaluates the residual covariance and forms the angular
-displacement distribution. `FullPsfModel.apply_blur()` applies it to the
-science HO images. Hybrid assembles the result, diagnostics and cache
-records.
+`simulate()` binds the observation and its input lookups and calls AO
+Core's `FullPsfModel.predict()` for closed-loop prediction. AO Core
+chooses the source for each optical component and owns sensing for
+calculated CLTC, the control solve, the residual covariance and the
+PSF convolution. Hybrid adapts the result and requested diagnostics.
 
 [Analytical inputs](analytical.md#prediction) come from NGS HO images,
-atmosphere and system configuration. The provider supplies a centroid-noise
-sampler for Sampled Centroid Error and builds tables for Fourier. Precomputed
-inputs come from fitted products, including a table bank for Fourier blur. [Precomputed composition](e2e-model.md#composition)
+atmosphere and system configuration. Precomputed inputs come from fitted
+sensing and covariance products, the NGS metric interpolator and
+reconstructor noise lookup, and a table bank for Fourier blur.
+[Precomputed composition](e2e-model.md#composition)
 
 ## E2E Calibration Boundary
 
@@ -215,9 +212,9 @@ See [Result files](results.md) for the layout and validation contract.
 
 ## Analytical Inputs
 
-`AnalyticalInputs` resolves NGS images and photometry and manages reuse of
-prepared zenith and centroid state. AO Core supplies the pupil preparation,
-NGS sensing response, and tilt and order-resolved residual coma covariances.
-Physical calculation and cached state use float64 and complex128. Completed
-prediction arrays use the selected output precision.
+`AnalyticalInputs` resolves photometry and binds the configured NGS image
+lookup. AO Core prepares the pupil, measures the WFS response and calculates
+tilt and order-resolved residual coma covariances for the observation.
+The physical calculations use float64 and complex128. Completed prediction
+arrays use the selected output precision.
 [Analytical prediction](analytical.md)

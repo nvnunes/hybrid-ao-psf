@@ -107,7 +107,7 @@ correction and standalone tests protect that peer path.
 ## Analytical Prediction Coverage
 
 `test_ho_model.py` exercises physical construction, binary/centred pupil and
-read-noise rejection, fixed float64 calculation/cached state, output precision,
+read-noise rejection, float64 physical calculation, output precision,
 prior/noise separation, actuation-gain equivalence, configured asymmetric LGS
 geometry and independent HO timing. It uses synthetic PSF files and shared
 physical INI sections. The tests construct the input provider without science

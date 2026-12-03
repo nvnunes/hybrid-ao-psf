@@ -205,7 +205,10 @@ def test_result_contains_the_science_outputs_and_physical_metadata():
         "psfs_ho",
         "displacement_distribution",
         "error_breakdown",
+        "uncertainty",
+        "full_flux",
     ]
+    assert result.full_flux == 1.0
     assert result.psfs_ho is result.displacement_distribution is result.error_breakdown is None
     np.testing.assert_array_equal(result.positions.to_value(u.arcsec), [[0, 0], [1, 0]])
     assert result.diagnostics is None

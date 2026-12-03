@@ -84,15 +84,17 @@ the science PSFs. [Analytical prediction](analytical.md) ·
 science `psfs` and radial `jitter`. Row `i` identifies the same field point
 in all three. Its physical `metadata` is an `ao_core.stats.PsfMetadata` record
 accepted by the `ao_core.stats` measurement functions. The arrays are
-read-only and retain the simulation precision.
+read-only and retain the simulation precision. The PSF pixels keep the
+science HO flux scale. Use `result.full_flux` as the denominator when a
+metric requires fractions of the full-plane flux.
 
-Request any of the optional science outputs independently of diagnostics:
+Use `requested_outputs` to request any `HybridOutput` independently of diagnostics.
 
 ```python
 result = simulate(
     request,
     lo_model=model,
-    outputs=("psfs_ho", "displacement_distribution", "error_breakdown"),
+    requested_outputs=("psfs_ho", "displacement_distribution", "error_breakdown"),
 )
 ```
 
@@ -105,8 +107,8 @@ result = simulate(
   within numerical precision.
 
 The optional fields default to `None`. `simulate_configuration()` accepts the
-same `outputs` argument. Analytical requests for the error breakdown use the
-prepared zenith state and recompute the residual terms for the asterism.
+same `requested_outputs` argument. AO Core computes the requested error budget as
+part of the observation's CLTC solve.
 The optional science outputs are available in memory. See
 [Result files](results.md) for the persisted quantities.
 
@@ -139,11 +141,26 @@ Use `save_result()` to save the science output and diagnostics of a
 ## Simulation
 
 Call `simulate(request, lo_model=model)` with a bound science provider. A
-model constructed without one takes `science_psfs=provider` in `simulate()`.
-The engine evaluates the selected LO prediction, applies
-the selected blur, derives jitter and returns `HybridResult`. Providers are borrowed and
-may be reused across calls. See [Engine](engine.md) for the Ctot and diagnostic
-policies.
+model constructed without one can take `science_psfs=provider` in
+`simulate()`. For closed-loop prediction, pass a resolved AO Core
+`ho_configuration` to `load_model()` to calculate HO images whose provider
+is omitted. Hybrid binds the sources and calls AO Core for prediction,
+then adapts the covariance, jitter and diagnostics to `HybridResult`.
+
+For calculated and precomputed closed-loop predictions, pass whole-frame
+durations up to 20 s to `simulate(exposures=...)` and read
+`result.uncertainty` in memory. AO Core uses the same mean PSFs and solved
+LO control for every requested duration. Supply the physical inputs in
+the model INI or as `ho_configuration` when loading the model. The temporal
+calculation requires an even, centred binary pupil grid, the atmosphere,
+four finite laser beacons, matching HO and LO frame cadence, and
+geometrically centred science PSFs.
+For an INI, use `[sensor_HO] TipTiltRemoval = pupil_fit`. For an explicit
+`ho_configuration`, set `tilt_removal="pupil_fit"` and
+`detector_origin="geometric"`. For precomputed predictions,
+match the physical atmosphere and LO frame rate to the fitted products,
+and the science PSF diameter to the physical configuration.
+An active modal science mirror loop requires unit gain and one frame of delay. [Ctot and diagnostic policies](engine.md)
 
 ### Covariance Corrections
 
@@ -213,10 +230,14 @@ application crops and clips numerical negatives without renormalizing flux.
 and converts the polar source positions to a Cartesian observation request. See
 [Configuration](configuration.md) for the field contract.
 
-`load_model(configuration, dtype=...)` requires a science PSF library and the
-NGS inputs for the selected model. Reuse the loaded model for successive
-calls to `simulate(request, lo_model=model)`. The default precision is
-`configuration.dtype`.
+`load_model(configuration, precision=...)` uses the configured input libraries
+and the selected model. A resolved `ho_configuration` allows AO Core to
+generate omitted HO images on the closed-loop path. Reuse the loaded model
+for successive calls to `simulate(request, lo_model=model)`. Each call
+solves LO for its observation. The CPU default is `configuration.dtype`.
+For closed-loop prediction, `load_model(configuration, backend="mps")`
+passes MPS to AO Core and uses float32. An explicit `precision` on MPS must
+be float32. MASTSEL uses CPU.
 
 Use `load_model(configuration, loading="eager")` to keep the fitted Fourier
 coefficients in memory. The default, `loading="ondemand"`, reads the
