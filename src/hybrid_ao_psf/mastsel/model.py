@@ -15,7 +15,8 @@ from typing import Any
 
 import numpy as np
 from ao_core.io.ini import parse_ini, read_ini_array, read_ini_scalar
-from ao_core.models.config import AtmosphereConfig
+from ao_core.models.config import AtmosphereConfig, SourceConfig
+from ao_core.models.ho import HoPsfConfiguration, HoPsfModel, HoPsfRequest
 from ao_core.photometry import (
     WFSPhotometryConfig,
     magnitudes_to_effective_photons_per_second,
@@ -36,6 +37,7 @@ from ..contracts import (
     NonPsdPolicy,
     PsfMetricPrediction,
     PsfMetricProvider,
+    PsfPrediction,
     PsfProvider,
     _positive_scalar,
     _vector_with_length,
@@ -53,6 +55,7 @@ class MastselModel(_PhysicalRecord, BaseModel):
             to a separate copy of this configuration.
         ngs_metrics: Provider of NGS high-order EE, FWHM and Strehl.
         dtype: Prediction output precision. Defaults to float64.
+        ho_configuration: Optional AO Core configuration for science HO prediction.
         ngs_magnitude_zeropoint: Pre-aperture photon flux per area and second at
             magnitude zero, used when a magnitude request omits its zeropoint.
         non_psd_policy: Handling of materially non-PSD MASTSEL covariance.
@@ -67,6 +70,7 @@ class MastselModel(_PhysicalRecord, BaseModel):
     accepts_observation_atmosphere = True
 
     mastsel_ini: str
+    ho_configuration: HoPsfConfiguration | None = None
     ngs_metrics: PsfMetricProvider
     ngs_magnitude_zeropoint: u.Quantity | None = None
     non_psd_policy: NonPsdPolicy | str = NonPsdPolicy.ERROR
@@ -96,6 +100,28 @@ class MastselModel(_PhysicalRecord, BaseModel):
         object.__setattr__(self, "ngs_magnitude_zeropoint", zeropoint)
         object.__setattr__(self, "non_psd_policy", NonPsdPolicy(self.non_psd_policy))
         object.__setattr__(self, "_parsed_ini", parse_ini(ini))
+
+    def _evaluate_science_psfs(self, request, provider=None):
+        if provider is not None or self.science_psfs is not None or self.ho_configuration is None:
+            return super()._evaluate_science_psfs(request, provider)
+        config = self.ho_configuration.with_updates(zenith_angle=request.zenith_angle)
+        config = replace(
+            config,
+            science_sources=SourceConfig(
+                directions=request.science_positions,
+                wavelengths=request.wavelength.reshape(1),
+            ),
+            atmosphere=request.atmosphere if request.atmosphere is not None else config.atmosphere,
+        )
+        model = HoPsfModel(model="full", precision=self.dtype.name)
+        prediction = model.predict(HoPsfRequest(config=config))
+        return PsfPrediction(
+            psfs=prediction.psfs,
+            pixel_scale=prediction.metadata.pixel_scale,
+            metadata=prediction.metadata,
+            full_flux=prediction.full_flux,
+            dtype=self.dtype,
+        )
 
     @classmethod
     def from_configuration(cls, configuration: HybridConfiguration, *, dtype: DTypeLike) -> MastselModel:

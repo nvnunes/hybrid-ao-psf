@@ -49,7 +49,7 @@ def analytical_model(configuration, *, dtype=None, science_psfs=None):
 
 
 def load_analytical_model(path, *, dtype=None):
-    configuration = load_model_configuration("analytical", path, dtype=dtype)
+    configuration = load_model_configuration(path, lo_model="analytical", dtype=dtype)
     return analytical_model(configuration)
 
 
@@ -527,7 +527,7 @@ def test_prediction_inputs_checksum_tracks_the_pupil_at_the_same_path(
 
     def checksum():
         return load_model_configuration(
-            "analytical", physical_ini
+            physical_ini, lo_model="analytical"
         ).prediction_inputs_checksum()
 
     original = checksum()
@@ -552,25 +552,25 @@ def test_ini_runs_with_standard_physical_sections_and_no_calibration_files(
         from ao_core.models.lo import _blur as noise
 
         monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 4096)
-    assert load_configuration("analytical", ini).noise_model == "sampled"
+    assert load_configuration(ini, lo_model="analytical").noise_model == "sampled"
     ini.write_text(ini.read_text() + f"NoiseModel = {noise_mode}\n")
-    parsed = load_configuration("analytical", ini)
+    parsed = load_configuration(ini, lo_model="analytical")
     assert parsed.noise_model == noise_mode
-    assert load_model_configuration("analytical", ini).noise_model == noise_mode
+    assert load_model_configuration(ini, lo_model="analytical").noise_model == noise_mode
     assert replace(parsed, noise_model=None).noise_model == "sampled"
     assert parsed.reconstructor_noise_variance_multiplier == 1
     ini_text = ini.read_text()
     for invalid in ("0", "-1", "nan", "inf"):
         ini.write_text(ini_text + f"ReconstructorNoiseVarianceMultiplier = {invalid}\n")
         with pytest.raises(ValueError, match="positive and finite|finite"):
-            load_configuration("analytical", ini)
+            load_configuration(ini, lo_model="analytical")
     ini.write_text(ini_text + "ReconstructorNoiseVarianceMultiplier = 1.25\n")
-    parsed = load_configuration("analytical", ini)
+    parsed = load_configuration(ini, lo_model="analytical")
     assert parsed.reconstructor_noise_variance_multiplier == 1.25
     assert parsed.one_ngs_displacements == (0, 10, 30, 50, 70)
     result_path = tmp_path / "result.h5"
     result = run_configuration(
-        "analytical", ini, output=result_path, diagnostics="debug"
+        ini, lo_model="analytical", output=result_path, diagnostics="debug"
     )
     loaded = load_result(result_path)
     np.testing.assert_array_equal(result.psfs, loaded.psfs)
@@ -599,7 +599,7 @@ def test_ini_runs_with_standard_physical_sections_and_no_calibration_files(
     )
     counted_path = tmp_path / "counts.h5"
     counted = run_configuration(
-        "analytical", ini, output=counted_path, diagnostics="debug"
+        ini, lo_model="analytical", output=counted_path, diagnostics="debug"
     )
     loaded = load_result(counted_path)
     np.testing.assert_array_equal(
@@ -620,7 +620,7 @@ def test_fourier_noise_from_ini_predicts_in_memory(physical_ini, monkeypatch):
 
     monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 4096)
     physical_ini.write_text(physical_ini.read_text() + "NoiseModel = fourier\n")
-    configuration = load_configuration("analytical", physical_ini)
+    configuration = load_configuration(physical_ini, lo_model="analytical")
     assert configuration.noise_model == "fourier"
     result = simulate_configuration(configuration, diagnostics="debug")
     distribution = result.diagnostics.analytical.displacement_distribution
@@ -637,7 +637,7 @@ def test_standalone_uses_psf_libraries_for_both_image_sources(physical_ini, tmp_
         save_psf_library,
     )
 
-    configuration = load_configuration("analytical", physical_ini, dtype=np.float64)
+    configuration = load_configuration(physical_ini, lo_model="analytical", dtype=np.float64)
     request = configuration.request
     provider = load_psf_interpolator(configuration.science_psf_file, dtype=np.float64)
     for role, positions in (
@@ -664,8 +664,8 @@ def test_standalone_uses_psf_libraries_for_both_image_sources(physical_ini, tmp_
             tmp_path / f"{role}.h5",
         )
     expected = run_configuration(
-        "analytical",
         physical_ini,
+        lo_model="analytical",
         output=tmp_path / "interpolated.h5",
         dtype=np.float64,
         diagnostics="debug",
@@ -675,15 +675,15 @@ def test_standalone_uses_psf_libraries_for_both_image_sources(physical_ini, tmp_
         .replace("ScienceHOPSFPath = ngs.pkl", "ScienceHOPSFPath = science.h5")
         .replace("NGSHOPSFPath = ngs.pkl", "NGSHOPSFPath = ngs.h5")
     )
-    libraries = load_configuration("analytical", physical_ini, dtype=np.float64)
+    libraries = load_configuration(physical_ini, lo_model="analytical", dtype=np.float64)
     libraries.validate_prediction_inputs()
     assert libraries.diagnostic_fields("debug") == configuration.diagnostic_fields(
         "debug"
     )
     result_file = tmp_path / "exact.h5"
     result = run_configuration(
-        "analytical",
         physical_ini,
+        lo_model="analytical",
         output=result_file,
         dtype=np.float64,
         diagnostics="debug",
@@ -998,7 +998,7 @@ def test_model_only_loader_matches_standalone_without_observation_inputs(
 
     monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 4096)
     physical_ini.write_text(physical_ini.read_text() + f"NoiseModel = {noise_mode}\n")
-    complete = load_configuration("analytical", physical_ini)
+    complete = load_configuration(physical_ini, lo_model="analytical")
     standalone = analytical_model(complete)
     parser = parse_ini(physical_ini.read_text())
     parser.remove_section("sources_science")
@@ -1046,7 +1046,7 @@ def test_model_only_loader_matches_standalone_without_observation_inputs(
             actual.displacement_distribution.noise_displacements,
             expected.displacement_distribution.noise_displacements,
         )
-    with pytest.raises(ValueError, match="observation request and science PSF path"):
+    with pytest.raises(ValueError, match="observation request"):
         simulate_configuration(loaded.inputs.configuration)
 
 

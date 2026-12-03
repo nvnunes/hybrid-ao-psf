@@ -85,15 +85,14 @@ def test_real_mastsel_engine_matches_retained_hybrid_golden(tmp_path: Path) -> N
     configuration_path.write_text(_reference_ini(), encoding="utf-8")
     result_path = tmp_path / "results" / "hybrid.h5"
     result = run_configuration(
-        "mastsel", configuration_path, output=result_path, diagnostics="debug"
+        configuration_path, lo_model="mastsel", output=result_path, diagnostics="debug"
     )
     persisted = load_result(result_path)
     cli_output = tmp_path / "results" / "cli.h5"
     assert (
         cli.main(
             [
-                "mastsel",
-                str(configuration_path),
+                str(configuration_path), "--lo-model", "mastsel",
                 "--output",
                 str(cli_output),
                 "--precision",
@@ -150,7 +149,7 @@ def test_real_mastsel_engine_matches_retained_hybrid_golden(tmp_path: Path) -> N
     )
 
     # Compare the compatibility conversion against a direct effective rate.
-    configuration = load_configuration("mastsel", configuration_path, dtype=np.float64)
+    configuration = load_configuration(configuration_path, lo_model="mastsel", dtype=np.float64)
     science = load_psf_interpolator(science_path)
     model = MastselModel(
         mastsel_ini=configuration.mastsel_ini,

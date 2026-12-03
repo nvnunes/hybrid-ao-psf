@@ -18,7 +18,7 @@ and run this from the repository root.
 from astropy import units as u
 from hybrid_ao_psf import load_model, load_model_configuration
 
-configuration = load_model_configuration("precomputed", "examples/e2e-calibrated/hybrid.ini")
+configuration = load_model_configuration("examples/e2e-calibrated/hybrid.ini", lo_model="precomputed")
 model = load_model(configuration)
 result = model.predict(
     ngs_positions=[[30, 0], [-15, 25.98076211353316]] * u.arcsec,
@@ -127,7 +127,7 @@ Pass the loaded model to the same engine used for MASTSEL:
 ```python
 from hybrid_ao_psf import load_configuration, load_model, simulate
 
-configuration = load_configuration("precomputed", "examples/e2e-calibrated/hybrid.ini")
+configuration = load_configuration("examples/e2e-calibrated/hybrid.ini", lo_model="precomputed")
 model = load_model(configuration)
 result = simulate(configuration.request, lo_model=model)
 ```

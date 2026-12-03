@@ -13,7 +13,14 @@ from ._coordinates import _cartesian_to_polar
 from ._version import __version__
 from .closed_loop.model import ClosedLoopModel
 from .config import HybridConfiguration, load_configuration
-from .contracts import DiagnosticsLevel, HybridOutput, HybridResult, LowOrderModel
+from .contracts import (
+    DiagnosticsLevel,
+    HoModel,
+    HybridOutput,
+    HybridResult,
+    LoModel,
+    LowOrderModel,
+)
 from .engine import _prepare_observation, simulate
 from .mastsel.model import MastselModel
 from .model import load_model
@@ -45,10 +52,10 @@ def simulate_configuration(
     """
     if not isinstance(configuration, HybridConfiguration):
         raise TypeError("configuration must be a HybridConfiguration.")
-    if configuration.request is None or configuration.science_psf_file is None:
+    if configuration.request is None:
         raise ValueError(
-            "Standalone simulation requires an observation request and science PSF path; "
-            "use load_configuration() for a complete standalone INI."
+            "Standalone simulation requires an observation request. "
+            "Use load_configuration() for a complete standalone INI."
         )
     return simulate(
         configuration.request, lo_model=load_model(configuration), diagnostics=diagnostics,
@@ -68,11 +75,15 @@ def _simulation_settings(
         "base_config": configuration.base_config,
         "diagnostics_level": diagnostics.value,
     }
-    science_kind = "library" if isinstance(model.science_psfs, PsfLibrary) else "interpolator"
-    settings[f"science_ho_psf_{science_kind}_path"] = str(configuration.science_psf_file)
+    if configuration.ho_model is not None:
+        settings["ho_model"] = configuration.ho_model
+    if configuration.science_psf_file is not None:
+        science_kind = "library" if isinstance(model.science_psfs, PsfLibrary) else "interpolator"
+        settings[f"science_ho_psf_{science_kind}_path"] = str(configuration.science_psf_file)
     if configuration.lo_model is LowOrderModel.ANALYTICAL:
-        ngs_kind = "library" if isinstance(model.inputs._ngs_psfs, PsfLibrary) else "interpolator"
-        settings[f"ngs_ho_psf_{ngs_kind}_path"] = str(configuration.ngs_psf_file)
+        if configuration.ngs_psf_file is not None:
+            ngs_kind = "library" if isinstance(model.inputs._ngs_psfs, PsfLibrary) else "interpolator"
+            settings[f"ngs_ho_psf_{ngs_kind}_path"] = str(configuration.ngs_psf_file)
         settings["noise_model"] = configuration.noise_model
         return settings
     if isinstance(model, MastselModel):
@@ -90,9 +101,10 @@ def _simulation_settings(
 
 
 def run_configuration(
-    lo_model: LowOrderModel | str,
-    path: str | Path,
+    ini: str | Path,
     *,
+    ho_model: HoModel | None = None,
+    lo_model: LoModel | None = None,
     output: str | Path,
     overwrite: bool = False,
     dtype: DTypeLike | None = None,
@@ -101,8 +113,9 @@ def run_configuration(
     """Run a single Hybrid INI and save its standalone HDF5 result.
 
     Args:
-        lo_model: Low-order model to run.
-        path: Hybrid INI containing the model settings and observation.
+        ini: Hybrid INI containing the model settings and observation.
+        ho_model: Science HO choice. Infer it from the science library when omitted.
+        lo_model: LO choice. Infer it from the fitted model bank when omitted.
         output: HDF5 destination. Relative paths resolve against the working directory.
         overwrite: Whether an existing result file may be replaced.
         dtype: Prediction precision override. Defaults to float64.
@@ -117,7 +130,7 @@ def run_configuration(
         ValueError: If configuration or scientific inputs are invalid.
     """
     diagnostics = DiagnosticsLevel(diagnostics)
-    configuration = load_configuration(lo_model, path, dtype=dtype)
+    configuration = load_configuration(ini, ho_model=ho_model, lo_model=lo_model, dtype=dtype)
     configuration._validate_saved_diagnostics(diagnostics)
     destination = Path(output).expanduser().resolve()
 

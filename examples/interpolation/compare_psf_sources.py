@@ -30,7 +30,7 @@ def main(
         raise ValueError(f"{science_dir} contains no FITS PSF cubes.")
     samples = read_psf_samples(files[0])
     indices = [0, len(samples.x) // 2]
-    configuration = load_configuration("mastsel", configuration)
+    configuration = load_configuration(configuration, lo_model="mastsel")
     request = replace(
         configuration.request,
         science_positions=np.column_stack((samples.x[indices], samples.y[indices])),

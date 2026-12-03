@@ -70,7 +70,7 @@ def test_new_model_reads_replaced_libraries_with_identical_file_stats(tmp_path):
         save_psf_metric_interpolator(metrics, metric_path, overwrite=True)
 
     write_libraries(1.0)
-    config = load_model_configuration("mastsel", ini)
+    config = load_model_configuration(ini, lo_model="mastsel")
     first = load_model(config)
     checksum = config.prediction_inputs_checksum()
     previous = {p: p.stat() for p in (science_path, metric_path)}

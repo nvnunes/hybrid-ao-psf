@@ -205,7 +205,7 @@ def synthetic():
 
 
 def _load_lo_only(path, *, dtype=None):
-    configuration = load_model_configuration("precomputed", path, dtype=dtype)
+    configuration = load_model_configuration(path, lo_model="precomputed", dtype=dtype)
     inputs = PrecomputedInputs.from_configuration(configuration, dtype=configuration.dtype)
     return ClosedLoopModel(inputs=inputs, dtype=configuration.dtype)
 

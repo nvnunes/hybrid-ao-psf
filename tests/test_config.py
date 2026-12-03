@@ -58,13 +58,40 @@ non_psd_policy = clip
     )
 
 
+@pytest.mark.parametrize(
+    ("science_path", "bank_path", "expected_ho", "expected_lo"),
+    [
+        (True, True, "interpolated", "precomputed"),
+        (False, True, "analytical", "precomputed"),
+        (True, False, "interpolated", "analytical"),
+        (False, False, "analytical", "analytical"),
+    ],
+)
+def test_infers_ho_and_lo_independently(tmp_path, science_path, bank_path, expected_ho, expected_lo):
+    ini = tmp_path / "hybrid.ini"
+    lines = ["[hybrid]", "[sources_LO]", "MagnitudeZeropoint = 1e10"]
+    if science_path:
+        (tmp_path / "science.pkl").touch()
+        lines.insert(1, "ScienceHOPSFPath = science.pkl")
+    if bank_path:
+        lines.insert(1, "PrecomputedModelPath = fits")
+    ini.write_text("\n".join(lines))
+    configuration = load_model_configuration(ini)
+    assert (configuration.ho_model, configuration.lo_model) == (expected_ho, expected_lo)
+    if science_path:
+        overridden = load_model_configuration(ini, ho_model="analytical")
+        assert overridden.science_psf_file is None
+        assert overridden.ho_model == "analytical"
+        assert overridden.lo_model == expected_lo
+
+
 @pytest.mark.parametrize("retain_text", [False, True])
 def test_model_configuration_uses_resolved_native_settings(retain_text):
     text = "[telescope]\nTelescopeDiameter=8\n"
     parser = parse_ini(text)
     parser["telescope"]["TelescopeDiameter"] = "9"
     source = IniSource(parser=parser, text=text if retain_text else None)
-    configuration = load_model_configuration("mastsel", source)
+    configuration = load_model_configuration(source, lo_model="mastsel")
     assert parse_ini(configuration.mastsel_ini).getfloat("telescope", "TelescopeDiameter") == 9
     if retain_text:
         assert configuration.base_config == text
@@ -84,7 +111,7 @@ def test_load_configuration_resolves_paths_and_cartesian_coordinates(
             .replace("ngs_metric_file", "NGSMetricsPath")
         )
 
-    configuration = load_configuration("mastsel", path)
+    configuration = load_configuration(path, lo_model="mastsel")
 
     assert configuration.source == path.resolve()
     assert configuration.science_psf_file == (path.parent / "science.pkl").resolve()
@@ -114,12 +141,12 @@ def test_library_paths_use_the_embedded_ini_directory(tmp_path):
     source = IniSource(parser=parse_ini(ini.read_text()), path=ini)
     ini.unlink()
 
-    config = load_model_configuration("mastsel", source)
+    config = load_model_configuration(source, lo_model="mastsel")
     assert config.science_psf_file == science
     assert config.ngs_metric_file == tmp_path / "ngs.pkl"
     config.ngs_metric_file.unlink()
     with pytest.raises(FileNotFoundError, match="ngs_metric_file"):
-        load_model_configuration("mastsel", source)
+        load_model_configuration(source, lo_model="mastsel")
 
 
 def test_load_mastsel_magnitudes_with_supplied_zeropoint(tmp_path):
@@ -133,8 +160,8 @@ def test_load_mastsel_magnitudes_with_supplied_zeropoint(tmp_path):
         "Magnitude = [12, 15]\nMagnitudeZeropoint = 2e10\n\n[sensor_LO]",
     )
     path.write_text(text)
-    configuration = load_configuration("mastsel", path)
-    batch = load_model_configuration("mastsel", path)
+    configuration = load_configuration(path, lo_model="mastsel")
+    batch = load_model_configuration(path, lo_model="mastsel")
     assert batch.mastsel_ini == configuration.mastsel_ini
     assert batch.ngs_magnitude_zeropoint == configuration.ngs_magnitude_zeropoint
     assert configuration.base_config == text
@@ -152,8 +179,8 @@ def test_checksum_follows_native_wind_psd_path(tmp_path, monkeypatch):
     path.write_bytes(b"first")
     ini = tmp_path / "simulation.ini"
     ini.write_text(ini.read_text().replace("[telescope]", "[telescope]\nwindPsdFile = 'aoSystem/wind.fits'"))
-    config = load_model_configuration("mastsel", ini)
-    standalone = load_configuration("mastsel", ini)
+    config = load_model_configuration(ini, lo_model="mastsel")
+    standalone = load_configuration(ini, lo_model="mastsel")
     assert standalone.mastsel_ini == config.mastsel_ini
     assert ast.literal_eval(parse_ini(config.mastsel_ini)["telescope"]["windPsdFile"]) == str(path)
     original = config.prediction_inputs_checksum()
@@ -169,7 +196,7 @@ def test_load_configuration_rejects_ngs_flux_shape(tmp_path: Path) -> None:
     _write_config(path, flux="[1000]")
 
     with pytest.raises(ValueError, match="must match sources_LO"):
-        load_configuration("mastsel", path)
+        load_configuration(path, lo_model="mastsel")
 
 
 def test_load_configuration_rejects_independent_pixel_scale(tmp_path: Path) -> None:
@@ -177,7 +204,7 @@ def test_load_configuration_rejects_independent_pixel_scale(tmp_path: Path) -> N
     _write_config(path, hybrid_extra="pixel_scale_mas = 4.0")
 
     with pytest.raises(ValueError, match="science PSF file owns the pixel scale"):
-        load_configuration("mastsel", path)
+        load_configuration(path, lo_model="mastsel")
 
 
 def test_previous_interpolator_path_keys_still_load(tmp_path: Path) -> None:
@@ -185,7 +212,7 @@ def test_previous_interpolator_path_keys_still_load(tmp_path: Path) -> None:
     _write_config(path)
     text = path.read_text().replace("science_psf_file", "science_psf_artifact")
     path.write_text(text.replace("ngs_metric_file", "ngs_metric_artifact"))
-    configuration = load_configuration("mastsel", path)
+    configuration = load_configuration(path, lo_model="mastsel")
     assert configuration.science_psf_file == (tmp_path / "science.pkl").resolve()
     assert configuration.ngs_metric_file == (tmp_path / "ngs.pkl").resolve()
 
@@ -201,13 +228,13 @@ def test_conflicting_interpolator_path_is_rejected(
     path = tmp_path / "simulation.ini"
     _write_config(path, hybrid_extra=f"{key} = other.pkl")
     with pytest.raises(ValueError, match=rf"Conflicting hybrid\.{error_key}"):
-        load_configuration("mastsel", path)
+        load_configuration(path, lo_model="mastsel")
 
 
 def test_mastsel_model_parses_once_and_isolates_each_run(tmp_path, monkeypatch):
     path = tmp_path / "simulation.ini"
     _write_config(path)
-    configuration = load_configuration("mastsel", path)
+    configuration = load_configuration(path, lo_model="mastsel")
     parse = mastsel_model.parse_ini
     parsed = []
 

@@ -1,5 +1,6 @@
 """Construct the low-order model selected by a resolved Hybrid configuration."""
 
+from dataclasses import replace
 from typing import Literal
 
 from ao_core.models.ho import HoPsfConfiguration
@@ -55,13 +56,14 @@ def load_model(
     if precision is None:
         precision = "float32" if backend == "mps" else configuration.dtype.name
     dtype = validate_psf_dtype(precision)
-    if ho_configuration is None or kind is LowOrderModel.MASTSEL:
+    if ho_configuration is None:
+        ho_configuration = configuration.ho_configuration
+    if ho_configuration is None:
         configuration._check_prediction_paths()
-    if ho_configuration is not None and kind is LowOrderModel.MASTSEL:
-        raise ValueError("ho_configuration requires a closed-loop model.")
     match kind:
         case LowOrderModel.MASTSEL:
-            return MastselModel.from_configuration(configuration, dtype=dtype)
+            model = MastselModel.from_configuration(configuration, dtype=dtype)
+            return replace(model, ho_configuration=ho_configuration) if ho_configuration is not None else model
         case LowOrderModel.ANALYTICAL:
             inputs = AnalyticalInputs(configuration, dtype=dtype)
         case LowOrderModel.PRECOMPUTED:

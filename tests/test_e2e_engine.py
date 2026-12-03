@@ -555,7 +555,7 @@ def configured(synthetic, tmp_path):
 
 
 def test_closed_loop_uses_science_full_flux_from_artifact(configured):
-    config = load_configuration("precomputed", configured)
+    config = load_configuration(configured, lo_model="precomputed")
     baseline = simulate_configuration(config, requested_outputs=("psfs_ho",))
     science_path = config.science_psf_file
     science = load_psf_interpolator(science_path)
@@ -571,7 +571,7 @@ def test_closed_loop_uses_science_full_flux_from_artifact(configured):
 
 
 def test_e2e_prediction_uses_shared_science_library(configured):
-    original = load_configuration("precomputed", configured)
+    original = load_configuration(configured, lo_model="precomputed")
     settings, paths_and_observation = configured.read_text().split("[inputs]\n")
     _, observation = paths_and_observation.split("[native]\n")
     observation = "[native]\n" + observation
@@ -586,8 +586,8 @@ def test_e2e_prediction_uses_shared_science_library(configured):
         "[hybrid]\n" + shared_paths + "NGSHOPSFPath = ngs.pkl\nLOActuationGain = 1.2\n",
     ))
 
-    batch = load_model_configuration("precomputed", configured)
-    standalone = load_configuration("precomputed", configured)
+    batch = load_model_configuration(configured, lo_model="precomputed")
+    standalone = load_configuration(configured, lo_model="precomputed")
     assert batch.science_psf_file == standalone.science_psf_file == original.science_psf_file
     assert batch.calibrated_inputs.science_psf == batch.science_psf_file
     assert standalone.calibrated_inputs == batch.calibrated_inputs == original.calibrated_inputs
@@ -601,14 +601,14 @@ def test_e2e_prediction_rejects_mixed_path_sections(configured):
     with configured.open("a") as stream:
         stream.write("ScienceHOPSFPath = different.pkl\n")
     with pytest.raises(ValueError, match="one section for E2E prediction paths"):
-        load_model_configuration("precomputed", configured)
+        load_model_configuration(configured, lo_model="precomputed")
 
 
 def test_precomputed_single_gaussian_debug_roundtrip(configured, tmp_path):
     """Use a calibrated product's covariance with an explicit Single Gaussian."""
     with configured.open("a") as stream:
         stream.write("NoiseModel = gaussian\n")
-    config = load_configuration("precomputed", configured)
+    config = load_configuration(configured, lo_model="precomputed")
     fields = config.diagnostic_fields("debug")
     assert fields["e2e_calibrated/displacement_distribution/weights"]["shape"] == (1,)
     result = simulate_configuration(config, diagnostics="debug")
@@ -626,16 +626,16 @@ def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path):
         replace(science, psf_shape=(11, 11), psf_grid=science.psf_grid[..., 1:-1]),
         science_path, overwrite=True,
     )
-    gaussian = replace(load_configuration("precomputed", configured), noise_model="gaussian")
+    gaussian = replace(load_configuration(configured, lo_model="precomputed"), noise_model="gaussian")
     gaussian_checksum = gaussian.prediction_inputs_checksum()
     original_ini = configured.read_text()
     with configured.open("a") as stream:
         stream.write("NoiseModel = fourier\n")
-    config = load_configuration("precomputed", configured)
+    config = load_configuration(configured, lo_model="precomputed")
     path = config.calibrated_inputs.fourier_tables
     output = tmp_path / "fourier-result.h5"
     with pytest.raises(ValueError, match="Saved Fourier results"):
-        run_configuration("precomputed", configured, output=output, diagnostics="debug")
+        run_configuration(configured, lo_model="precomputed", output=output, diagnostics="debug")
     with pytest.raises(FileNotFoundError, match="fourier.h5"):
         load_model(config)
 
@@ -661,7 +661,7 @@ def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path):
     )
 
     configured.write_text(original_ini)
-    default = load_configuration("precomputed", configured)
+    default = load_configuration(configured, lo_model="precomputed")
     assert default.noise_model == "fourier"
     assert default.prediction_inputs_checksum() == config.prediction_inputs_checksum()
     with pytest.raises(ValueError, match="Saved Fourier results"):
@@ -675,13 +675,13 @@ def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path):
         expected = np.einsum("i,j,k,ijkab->ab", weights, weights, [0.5, 0.5], packed[1, 0])
         np.testing.assert_allclose(table.coefficients[centre:], expected, rtol=0, atol=1e-10)
     configured.write_text(original_ini + "NoiseModel = gaussian\n")
-    override = load_configuration("precomputed", configured)
+    override = load_configuration(configured, lo_model="precomputed")
     assert override.noise_model == "gaussian"
     baseline = simulate_configuration(override, diagnostics="validation")
     configured.write_text(original_ini)
     np.testing.assert_array_equal(result.diagnostics.covariance.ctot, baseline.diagnostics.covariance.ctot)
     assert not np.array_equal(result.psfs, baseline.psfs)
-    saved = run_configuration("precomputed", configured, output=output, diagnostics="validation")
+    saved = run_configuration(configured, lo_model="precomputed", output=output, diagnostics="validation")
     np.testing.assert_array_equal(load_result(output).psfs, saved.psfs)
     np.testing.assert_array_equal(saved.psfs, result.psfs)
 
@@ -709,7 +709,7 @@ def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path):
 
 
 def test_closed_loop_passes_backend_and_precision_to_ao_core(configured, monkeypatch):
-    config = load_configuration("precomputed", configured, dtype=np.float64)
+    config = load_configuration(configured, lo_model="precomputed", dtype=np.float64)
     # This fixture supplies both science HO images and precomputed LO inputs.
     monkeypatch.setattr("ao_core.models.ho._model.require_mps", lambda: None)
     calls = []
@@ -747,7 +747,7 @@ def test_precomputed_uncertainty_reuses_the_fitted_solve(configured, monkeypatch
     from ao_core.models.config import LoopConfig, Pupil
     from ao_core.models.lo import LoBlurModel
 
-    config = load_configuration("precomputed", configured)
+    config = load_configuration(configured, lo_model="precomputed")
     loop = LoopConfig(frame_rate=500 * u.Hz, gain=0.3 * u.one, delay_frames=2)
     config = replace(
         config,
@@ -846,7 +846,7 @@ def test_precomputed_uncertainty_reuses_the_fitted_solve(configured, monkeypatch
 
 
 def test_precomputed_defaults_to_single_gaussian_without_fourier(configured):
-    config = load_configuration("precomputed", configured)
+    config = load_configuration(configured, lo_model="precomputed")
     assert config.noise_model == "gaussian"
     result = simulate_configuration(
         config, diagnostics="debug", requested_outputs=("psfs_ho",)
@@ -859,7 +859,7 @@ def test_precomputed_defaults_to_single_gaussian_without_fourier(configured):
 
 
 def test_precomputed_rejects_dual_gaussian_selector(configured):
-    config = load_configuration("precomputed", configured)
+    config = load_configuration(configured, lo_model="precomputed")
     with pytest.raises(ValueError, match="must be gaussian or fourier"):
         replace(config, noise_model="dual-gaussian")
     with pytest.raises(ValueError, match="must be gaussian or fourier"):
@@ -867,17 +867,17 @@ def test_precomputed_rejects_dual_gaussian_selector(configured):
     with configured.open("a") as stream:
         stream.write("NoiseModel = dual-gaussian\n")
     with pytest.raises(ValueError, match="must be gaussian or fourier"):
-        load_configuration("precomputed", configured)
+        load_configuration(configured, lo_model="precomputed")
 
 
 def test_e2e_configuration_rejects_divergent_metric_paths(configured):
-    config = load_model_configuration("precomputed", configured)
+    config = load_model_configuration(configured, lo_model="precomputed")
     with pytest.raises(ValueError, match=r"must match calibrated_inputs\.ngs_metrics"):
         replace(config, ngs_metric_file=config.ngs_metric_file.with_name("other.pkl"))
 
 
 def test_prediction_inputs_checksum_checks_calibrated_manifest_and_arrays(configured):
-    config = load_model_configuration("precomputed", configured)
+    config = load_model_configuration(configured, lo_model="precomputed")
     baseline = config.prediction_inputs_checksum()
     manifest = config.calibrated_inputs.covariance_model
     with manifest.open("ab") as stream:
@@ -892,7 +892,7 @@ def test_prediction_inputs_checksum_checks_calibrated_manifest_and_arrays(config
 
 
 def test_calibration_rejects_array_replacement_during_load(configured, monkeypatch):
-    config = load_model_configuration("precomputed", configured)
+    config = load_model_configuration(configured, lo_model="precomputed")
     manifest = config.calibrated_inputs.covariance_model
     array_file = manifest.parent / json.loads(manifest.read_text())["array_file"]
     original_load = np.load
@@ -913,11 +913,11 @@ def test_calibration_rejects_array_replacement_during_load(configured, monkeypat
 def test_saved_configuration_builds_calibrated_model_after_original_ini_is_removed(configured):
     from ao_core.io.ini import read_ini_source
 
-    standalone = load_configuration("precomputed", configured)
+    standalone = load_configuration(configured, lo_model="precomputed")
     expected = simulate_configuration(standalone)
     source = read_ini_source(configured)
     configured.unlink()
-    batch = load_model_configuration("precomputed", source)
+    batch = load_model_configuration(source, lo_model="precomputed")
     assert batch.request is None
     actual = simulate(standalone.request, lo_model=load_model(batch))
     np.testing.assert_array_equal(actual.psfs, expected.psfs)
@@ -941,7 +941,7 @@ def test_calibrated_model_checks_nominal_atmosphere(configured, entrypoint):
     def load(path):
         if entrypoint == "lo-only":
             return _load_lo_only(path)
-        return load_model(load_model_configuration("precomputed", path))
+        return load_model(load_model_configuration(path, lo_model="precomputed"))
 
     assert load(configured).nominal_atmosphere.fried_parameter == 0.186 * u.m
     text = configured.read_text()
@@ -962,7 +962,7 @@ def test_calibrated_model_checks_nominal_atmosphere(configured, entrypoint):
 def test_standalone_and_cli_are_native_free_and_analysis_is_self_contained(
     configured, tmp_path
 ):
-    config = load_configuration("precomputed", configured)
+    config = load_configuration(configured, lo_model="precomputed")
     assert config.dtype == np.float64 and config.mastsel_ini is None
     np.testing.assert_allclose(
         config.request.science_positions.to_value(u.arcsec), [[0, 0], [0, 1]], atol=1e-14
@@ -970,11 +970,11 @@ def test_standalone_and_cli_are_native_free_and_analysis_is_self_contained(
     np.testing.assert_allclose(
         config.request.ngs_positions.to_value(u.arcsec), [[-1, -1], [1, 1]], atol=1e-14
     )
-    assert load_configuration("precomputed", configured, dtype=np.float32).dtype == np.float32
+    assert load_configuration(configured, lo_model="precomputed", dtype=np.float32).dtype == np.float32
     memory_result = simulate_configuration(config, diagnostics="validation")
     result_path = tmp_path / "standalone.h5"
     assert not result_path.exists()
-    direct = run_configuration("precomputed", configured, output=result_path)
+    direct = run_configuration(configured, lo_model="precomputed", output=result_path)
     np.testing.assert_array_equal(memory_result.psfs, direct.psfs)
     assert memory_result.diagnostics is not None
     assert memory_result.diagnostics.psfs_ho is None
@@ -1010,7 +1010,7 @@ def guarded(name, globals=None, locals=None, fromlist=(), level=0):
     return original(name, globals, locals, fromlist, level)
 builtins.__import__=guarded
 from hybrid_ao_psf.cli import main
-main(['precomputed',sys.argv[1],'--output',sys.argv[2],'--diagnostics','debug'])
+main([sys.argv[1], '--lo-model', 'precomputed','--output',sys.argv[2],'--diagnostics','debug'])
 """
     run_directory = tmp_path / "run"
     run_directory.mkdir()
@@ -1041,7 +1041,7 @@ def test_cli_requires_explicit_output(configured, capsys):
     from hybrid_ao_psf.cli import main
 
     with pytest.raises(SystemExit) as raised:
-        main(["precomputed", str(configured)])
+        main([str(configured), "--lo-model", "precomputed"])
     assert raised.value.code == 2
     assert "--output" in capsys.readouterr().err
 
@@ -1068,7 +1068,7 @@ def test_e2e_configuration_rejects_foreign_hybrid_fields(configured, field):
     with configured.open("a") as stream:
         stream.write(f"{field} = ignored\n")
     with pytest.raises(ValueError, match="unsupported E2E"):
-        load_configuration("precomputed", configured)
+        load_configuration(configured, lo_model="precomputed")
 
 
 @pytest.mark.parametrize("key", ["SciencePSFPath", "NGSMetricsPath", "CovarianceModelPath"])
@@ -1076,7 +1076,7 @@ def test_e2e_prediction_requires_its_input_paths(configured, key):
     lines = configured.read_text().splitlines(keepends=True)
     configured.write_text("".join(line for line in lines if not line.startswith(f"{key} = ")))
     with pytest.raises(ValueError, match=key):
-        load_configuration("precomputed", configured)
+        load_configuration(configured, ho_model="interpolated", lo_model="precomputed")
 
 
 def test_engine_result_owned_backing_and_unit_metadata(synthetic):

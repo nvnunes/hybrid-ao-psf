@@ -40,7 +40,7 @@ result:
 ```python
 from hybrid_ao_psf import run_configuration
 
-result = run_configuration("mastsel", "path/to/simulation.ini", output="results/hybrid.h5")
+result = run_configuration("path/to/simulation.ini", lo_model="mastsel", output="results/hybrid.h5")
 print(result.psfs.shape)
 ```
 

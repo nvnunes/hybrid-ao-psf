@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from configparser import ConfigParser
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -74,22 +75,33 @@ class FittedModelPaths:
         return self.sensing_model.with_name(FOURIER_TABLE_FILE)
 
 
-def read_fitted_paths(parser, source):
+def read_fitted_paths(parser, source, *, include_science=True):
     """Resolve shared fitted-path keys, including recorded calibration INIs."""
     if parser.defaults():
         raise ValueError("[DEFAULT] values are not supported in the shared E2E INI")
+    if not include_science:
+        parser = _without_science_paths(parser)
     if parser.has_section("e2e"):
         if any(name in parser for name in ("inputs", "outputs", "settings")):
             raise ValueError("Use either [e2e] or separate [inputs] and [outputs].")
         fields = (*_MODEL_KEYS, "science_psf", "ngs_psf", "ngs_metrics")
         values = _read_path_section(
             parser, source, "e2e", {name: name for name in fields},
-            required=fields, additional=("precision",),
+            required=fields if include_science else tuple(key for key in fields if key != "science_psf"),
+            additional=("precision",),
         )
         values.pop("ngs_psf")
     else:
         values = _read_prediction_paths(parser, source)
     return FittedModelPaths(source=source, **values)
+
+
+def _without_science_paths(parser):
+    parser = deepcopy(parser)
+    for section, key in (("hybrid", "ScienceHOPSFPath"), ("inputs", "SciencePSFPath"), ("e2e", "science_psf")):
+        if parser.has_section(section):
+            parser.remove_option(section, key)
+    return parser
 
 
 def _read_prediction_paths(parser: ConfigParser, source: Path) -> dict[str, Path]:

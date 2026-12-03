@@ -9,6 +9,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field, fields, replace
 from io import StringIO
 from pathlib import Path
+from typing import get_args
 
 import numpy as np
 from ao_core.io.ini import (
@@ -40,7 +41,9 @@ from ._sensing_offsets import (
 from ._validation import validate_psf_dtype
 from .contracts import (
     DiagnosticsLevel,
+    HoModel,
     HybridRequest,
+    LoModel,
     LowOrderModel,
     NonPsdPolicy,
     _positive_scalar,
@@ -73,6 +76,8 @@ class HybridConfiguration(Configuration):
 
     Attributes:
         request: Validated standalone observation, or None for model-only loading.
+        ho_model: Selected science high-order model.
+        ho_configuration: Physical settings for science HO prediction on demand.
         lo_model: Selected low-order model.
         mastsel_ini: MASTSEL configuration text for MASTSEL runs.
         non_psd_policy: Covariance conditioning policy for MASTSEL.
@@ -105,6 +110,8 @@ class HybridConfiguration(Configuration):
     source: Path | None
     lo_model: LowOrderModel
     base_config: str
+    ho_model: HoModel | None = None
+    ho_configuration: HoPsfConfiguration | None = None
     ngs_magnitude_zeropoint: u.Quantity | None = None
     calibrated_inputs: FittedModelPaths | None = None
     mastsel_ini: str | None = None
@@ -147,23 +154,27 @@ class HybridConfiguration(Configuration):
 
     def _check_prediction_paths(self) -> None:
         """Require both science and NGS inputs for predicting a science PSF."""
-        if self.science_psf_file is None:
-            raise ValueError("PSF prediction requires a science PSF library.")
+        if self.science_psf_file is None and (
+            self.ho_model == "interpolated" or self.ho_configuration is None
+        ):
+            raise ValueError("PSF prediction requires a science PSF library (ScienceHOPSFPath or SciencePSFPath).")
         if self.lo_model is LowOrderModel.ANALYTICAL:
-            if self.ngs_psf_file is None:
+            if self.ngs_psf_file is None and self.ho_configuration is None:
                 raise ValueError("Analytical prediction requires an NGS PSF library.")
         elif self.ngs_metric_file is None:
-            raise ValueError("PSF prediction requires an NGS metric library.")
+            raise ValueError("PSF prediction requires an NGS metric library (NGSMetricsPath).")
 
     def validate_prediction_inputs(self) -> None:
         """Open the libraries required for PSF prediction and validate their formats."""
         self._check_prediction_paths()
-        BaseModel.load_science_psfs(self.science_psf_file, self.dtype)
+        if self.science_psf_file is not None:
+            BaseModel.load_science_psfs(self.science_psf_file, self.dtype)
         match self.lo_model:
             case LowOrderModel.MASTSEL | LowOrderModel.PRECOMPUTED:
                 load_psf_metric_interpolator(self.ngs_metric_file)
             case LowOrderModel.ANALYTICAL:
-                _load_psf_source(self.ngs_psf_file, dtype=np.float64)
+                if self.ngs_psf_file is not None:
+                    _load_psf_source(self.ngs_psf_file, dtype=np.float64)
             case _:
                 raise ValueError(f"Unknown Hybrid model: {self.lo_model!r}")
 
@@ -180,7 +191,12 @@ class HybridConfiguration(Configuration):
         self._check_prediction_paths()
         checksum = hashlib.sha256(self.lo_model.value.encode("ascii"))
         ngs_library = self.ngs_psf_file if self.lo_model is LowOrderModel.ANALYTICAL else self.ngs_metric_file
-        libraries = [self.science_psf_file, ngs_library]
+        libraries = [path for path in (self.science_psf_file, ngs_library) if path is not None]
+        if self.ho_configuration is not None:
+            role = b"analytical science HO" if self.science_psf_file is None else b"analytical NGS HO"
+            checksum.update(role)
+            checksum.update(self.base_config.encode())
+            libraries.extend(_ho_optical_paths(self))
         if self._wind_psd_file is not None:
             libraries.append(self._wind_psd_file)
         for library in libraries:
@@ -220,9 +236,17 @@ class HybridConfiguration(Configuration):
         coma_orders = 1
         if level is DiagnosticsLevel.DEBUG:
             self._check_prediction_paths()
-            science_shape = BaseModel.load_science_psfs(self.science_psf_file, self.dtype).psf_shape
+            if self.science_psf_file is None:
+                side = int(self.ho_configuration.science_detector.field_of_view.to_value(u.pix))
+                science_shape = side, side
+            else:
+                science_shape = BaseModel.load_science_psfs(self.science_psf_file, self.dtype).psf_shape
             if self.lo_model is LowOrderModel.ANALYTICAL:
-                ngs_shape = _load_psf_source(self.ngs_psf_file, dtype=np.float64).psf_shape
+                if self.ngs_psf_file is not None:
+                    ngs_shape = _load_psf_source(self.ngs_psf_file, dtype=np.float64).psf_shape
+                else:
+                    side = int(self.low_order_detector.field_of_view.to_value(u.pix))
+                    ngs_shape = side, side
                 if self.noise_model == "sampled":
                     frames = centroid_noise_frames()
             elif self.lo_model is LowOrderModel.PRECOMPUTED:
@@ -242,13 +266,18 @@ class HybridConfiguration(Configuration):
 
 
 def load_configuration(
-    lo_model: LowOrderModel | str, ini: str | Path | IniSource, *, dtype: DTypeLike | None = None
+    ini: str | Path | IniSource,
+    *,
+    ho_model: HoModel | None = None,
+    lo_model: LoModel | None = None,
+    dtype: DTypeLike | None = None,
 ) -> HybridConfiguration:
     """Load the model and observation settings for a standalone Hybrid run.
 
     Args:
-        lo_model: Low-order model to run.
         ini: Hybrid INI path or parsed INI source with its original directory.
+        ho_model: Science HO choice. Infer it from the science library when omitted.
+        lo_model: LO choice. Infer it from the fitted model bank when omitted.
         dtype: Optional float32 or float64 precision override.
 
     Returns:
@@ -261,7 +290,8 @@ def load_configuration(
     ini = _configuration_ini(ini)
     if not ini.parser.has_section(_HYBRID_SECTION):
         raise ValueError("Configuration requires [hybrid].")
-    configuration = load_model_configuration(lo_model, ini, dtype=dtype)
+    configuration = load_model_configuration(ini, ho_model=ho_model, lo_model=lo_model, dtype=dtype)
+    configuration._check_prediction_paths()
     match configuration.lo_model:
         case LowOrderModel.MASTSEL:
             return _mastsel_observation(ini, configuration)
@@ -272,14 +302,19 @@ def load_configuration(
 
 
 def load_model_configuration(
-    lo_model: LowOrderModel | str, ini: str | Path | IniSource, *, dtype: DTypeLike | None = None
+    ini: str | Path | IniSource,
+    *,
+    ho_model: HoModel | None = None,
+    lo_model: LoModel | None = None,
+    dtype: DTypeLike | None = None,
 ) -> HybridConfiguration:
     """Resolve settings for a selected model independently of any observation.
 
     Args:
-        lo_model: Low-order model selected by the caller.
         ini: INI path or parsed AO Core IniSource. For an embedded INI, its
             original directory resolves relative paths without reopening the file.
+        ho_model: Science HO choice. Infer it from the science library when omitted.
+        lo_model: LO choice. Infer it from the fitted model bank when omitted.
         dtype: Prediction precision override. Defaults to float64.
 
     Returns:
@@ -290,7 +325,8 @@ def load_model_configuration(
         ValueError: If the model selection, settings or precision are invalid.
     """
     source = _configuration_ini(ini)
-    kind = LowOrderModel(lo_model)
+    ho_model, kind = _select_models(source, ho_model, lo_model)
+    analytical_ho = ho_model == "analytical"
     dtype = np.float64 if dtype is None else dtype
     if source.text is None:
         stream = StringIO()
@@ -298,17 +334,65 @@ def load_model_configuration(
         source = replace(source, text=stream.getvalue())
     parser = source.parser
     physical = Configuration.from_ini(
-        parser, ini_path=source.path, load_pupil=kind is LowOrderModel.ANALYTICAL
+        parser, ini_path=source.path, load_pupil=analytical_ho or kind is LowOrderModel.ANALYTICAL
     )
     if kind is LowOrderModel.ANALYTICAL:
         model = _decode_ho_model_configuration(source, physical, dtype=dtype)
-        section = parser["hybrid"]
-        if "ScienceHOPSFPath" in section:
-            model = replace(model, science_psf_file=_resolved_path(section, "ScienceHOPSFPath", source=source.path))
-        return model
-    if kind is LowOrderModel.PRECOMPUTED:
-        return _calibrated_model_configuration(source, physical, dtype)
-    return _mastsel_model_configuration(source, physical, dtype)
+        if not analytical_ho:
+            model = replace(model, science_psf_file=_resolved_path(parser["hybrid"], "ScienceHOPSFPath", source=source.path))
+    elif kind is LowOrderModel.PRECOMPUTED:
+        model = _calibrated_model_configuration(source, physical, dtype, include_science=not analytical_ho)
+    else:
+        model = _mastsel_model_configuration(source, physical, dtype, include_science=not analytical_ho)
+    analytical_ngs = kind is LowOrderModel.ANALYTICAL and model.ngs_psf_file is None
+    ho_configuration = decode_ho_psf(source, physical) if analytical_ho or analytical_ngs else None
+    if ho_model == "interpolated" and model.science_psf_file is None:
+        raise ValueError("PSF prediction requires a science PSF library (ScienceHOPSFPath or SciencePSFPath).")
+    return replace(model, ho_model=ho_model, ho_configuration=ho_configuration)
+
+
+def _select_models(source, ho_model, lo_model):
+    parser = source.parser
+    hybrid = parser["hybrid"] if parser.has_section("hybrid") else {}
+    if lo_model is None:
+        has_bank = any(hybrid.get(key, "").strip() for key in (
+            "PrecomputedModelPath", "E2ECalibratedModelPath",
+        )) or any(parser.has_option("inputs", key) for key in (
+            "CovarianceModelPath", "ComaModelPath", "SensingModelPath", "ReconstructorModelPath",
+        )) or parser.has_section("e2e")
+        lo_model = "precomputed" if has_bank else "analytical"
+    if lo_model not in get_args(LoModel):
+        raise ValueError(f"Invalid lo_model {lo_model!r}. Choose from {', '.join(get_args(LoModel))}.")
+    if ho_model is None:
+        has_library = bool(hybrid.get("ScienceHOPSFPath", "").strip())
+        if lo_model == "mastsel":
+            has_library |= any(key in hybrid for key in ("science_psf_file", "science_psf_artifact"))
+        elif lo_model == "precomputed":
+            has_library |= parser.has_option("inputs", "SciencePSFPath") or parser.has_option("e2e", "science_psf")
+        ho_model = "interpolated" if has_library else "analytical"
+    if ho_model not in get_args(HoModel):
+        raise ValueError(f"Invalid ho_model {ho_model!r}. Choose from {', '.join(get_args(HoModel))}.")
+    return ho_model, LowOrderModel(lo_model)
+
+
+def _ho_optical_paths(configuration):
+    parser = parse_ini(configuration.base_config)
+    paths = []
+    for section, keys in (
+        ("telescope", ("PathPupil", "PathApodizer", "PathStaticOn")),
+        ("DM", ("SurfaceGeometry", "PathInfGeometry")),
+        ("DM_science", ("SurfaceGeometry", "PathInfGeometry")),
+    ):
+        if section not in parser:
+            continue
+        if section != "telescope" and "SurfaceGeometry" in parser[section]:
+            keys = ("SurfaceGeometry",)
+        for key in keys:
+            value = parser.get(section, key, fallback="").strip().strip("'\"")
+            if value:
+                source = configuration.source or Path(value).expanduser()
+                paths.append(resolve_ini_path(value, source=source, label=f"{section}.{key}"))
+    return paths
 
 
 def _uncertainty_ho_configuration(configuration: HybridConfiguration) -> HoPsfConfiguration:
@@ -334,14 +418,14 @@ def _configuration_ini(ini: str | Path | IniSource) -> IniSource:
     return read_ini_source(path)
 
 
-def _calibrated_model_configuration(source, physical, dtype):
+def _calibrated_model_configuration(source, physical, dtype, *, include_science):
     """Resolve the fitted inputs and prediction libraries from the calibrated INI."""
     parser = source.parser
     if source.path is None:
         raise ValueError("E2E-Calibrated requires the source path to resolve its fitted inputs.")
     if parser.get("hybrid", "NonPSDPolicy", fallback="error") != "error":
         raise ValueError("E2E-calibrated configuration requires NonPSDPolicy = error.")
-    inputs = read_fitted_paths(parser, source.path)
+    inputs = read_fitted_paths(parser, source.path, include_science=include_science)
     noise_model = parser.get("hybrid", "NoiseModel", fallback=None)
     return HybridConfiguration.from_config(
         physical, lo_model=LowOrderModel.PRECOMPUTED, source=source.path, base_config=source.text,
@@ -351,14 +435,15 @@ def _calibrated_model_configuration(source, physical, dtype):
     )
 
 
-def _mastsel_model_configuration(source, physical, dtype):
+def _mastsel_model_configuration(source, physical, dtype, *, include_science):
     """Resolve the MASTSEL model inputs from its INI."""
     parser = source.parser
     section = parser["hybrid"] if parser.has_section("hybrid") else {}
     if "pixel_scale_mas" in section:
         raise ValueError("hybrid.pixel_scale_mas is not supported; the science PSF file owns the pixel scale.")
-    science_psf_file = _mastsel_library_path(
-        section, "ScienceHOPSFPath", "science_psf_file", source=source.path,
+    science_psf_file = (
+        _mastsel_library_path(section, "ScienceHOPSFPath", "science_psf_file", source=source.path)
+        if include_science else None
     )
     ngs_metric_file = _mastsel_library_path(
         section, "NGSMetricsPath", "ngs_metric_file", source=source.path,
@@ -419,8 +504,6 @@ def _mastsel_observation(ini_source: IniSource, configuration: HybridConfigurati
         raise ValueError("Set the result path with --output or the Python output argument.")
     if "diagnostics_level" in hybrid_section:
         raise ValueError("Set diagnostics with --diagnostics or the Python run argument.")
-    if configuration.science_psf_file is None or configuration.ngs_metric_file is None:
-        raise ValueError("Standalone MASTSEL requires a science PSF file and an NGS metric file.")
     science_sources = configuration.science_sources
     low_order_sources = configuration.low_order_sources
     telescope_config = configuration.telescope
@@ -535,11 +618,9 @@ def _calibrated_observation(ini_source: IniSource, configuration: HybridConfigur
         zenith_angle=telescope.zenith_angle,
     )
     science_psf_path = configuration.science_psf_file
-    if science_psf_path is None:
-        raise ValueError("Standalone prediction requires [hybrid] ScienceHOPSFPath or [inputs] SciencePSFPath.")
     if configuration.ngs_metric_file is None:
         raise ValueError("Calibrated prediction requires NGSMetricsPath.")
-    if not science_psf_path.is_file():
+    if science_psf_path is not None and not science_psf_path.is_file():
         raise FileNotFoundError(f"science PSF file not found: {science_psf_path}")
     return replace(configuration, request=request)
 
@@ -617,8 +698,6 @@ def _decode_ho_model_configuration(ini_source, physical, *, dtype):
 
 def _ho_observation(configuration: HybridConfiguration) -> HybridConfiguration:
     """Add a standalone observation to the physical model configuration."""
-    if configuration.science_psf_file is None:
-        raise ValueError("Configuration requires hybrid.ScienceHOPSFPath.")
     science, ngs, telescope = (
         configuration.science_sources,
         configuration.low_order_sources,

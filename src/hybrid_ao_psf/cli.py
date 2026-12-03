@@ -5,8 +5,9 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 from pathlib import Path
+from typing import get_args
 
-from .contracts import DiagnosticsLevel, LowOrderModel
+from .contracts import DiagnosticsLevel, HoModel, LoModel
 from .standalone import run_configuration
 
 
@@ -16,12 +17,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         prog="hybrid-ao-psf",
         description="Run one Hybrid AO PSF simulation with the selected low-order model.",
     )
-    parser.add_argument("model", choices=[model.value for model in LowOrderModel], help="low-order model")
     parser.add_argument(
         "configuration",
         type=Path,
         help="Hybrid INI for the selected model and observation",
     )
+    parser.add_argument("--ho-model", choices=get_args(HoModel), help="science high-order model")
+    parser.add_argument("--lo-model", choices=get_args(LoModel), help="low-order model")
     parser.add_argument(
         "--output",
         type=Path,
@@ -47,8 +49,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = parser.parse_args(argv)
     try:
         run_configuration(
-            arguments.model,
             arguments.configuration,
+            ho_model=arguments.ho_model,
+            lo_model=arguments.lo_model,
             output=arguments.output,
             overwrite=arguments.overwrite,
             dtype=arguments.precision,

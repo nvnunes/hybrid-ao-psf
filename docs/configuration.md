@@ -1,7 +1,21 @@
 # Configuration
 
-Run `hybrid-ao-psf <model> <ini> --output <hdf5>` with `mastsel`, `analytical` or
-`precomputed`. The INI provides the settings for that model and observation.
+Choose the science HO and LO models independently. The CLI takes an INI
+followed by optional `--ho-model` and `--lo-model` flags. The corresponding
+Python arguments are `ho_model=` and `lo_model=`.
+
+- For science HO, use `analytical` to predict the PSF with AO Core Full or
+  `interpolated` to read `ScienceHOPSFPath`. Omit the choice to use
+  `interpolated` when a science library is configured and `analytical` otherwise.
+- For LO, use `analytical`, `precomputed`, or `mastsel`. Omit the choice to
+  use `precomputed` when a fitted model bank is configured and `analytical`
+  otherwise.
+
+Analytical science HO uses `[sensor_science] PixelScale` in mas per pixel
+and `FieldOfView` in pixels. AO Core reads the rest of the optical
+configuration from the same INI.
+
+Run `hybrid-ao-psf <ini> --output <hdf5>` for one observation.
 Hybrid library paths resolve relative to the INI.
 The loader assembles each model's INI coordinates into Cartesian `(x, y)` rows
 for `HybridRequest.science_positions` and `HybridRequest.ngs_positions`.
@@ -196,7 +210,7 @@ interpolators, then runs the following commands.
 bin=../../.conda/bin
 "$bin/python" generate_synthetic_telemetry.py hybrid.ini --output products/telemetry
 "$bin/python" calibrate.py hybrid.ini --input products/telemetry --output products/models
-"$bin/hybrid-ao-psf" precomputed hybrid.ini --precision float64 \
+"$bin/hybrid-ao-psf" hybrid.ini --lo-model precomputed --precision float64 \
   --output results/hybrid.h5 --diagnostics debug --overwrite
 ```
 
@@ -238,7 +252,7 @@ NGSHOPSFPath = ngs.pkl
 NoiseModel = sampled
 ```
 
-Use `load_model_configuration("analytical", path, dtype=...)` to resolve model
+Use `load_model_configuration(path, lo_model="analytical", dtype=...)` to resolve model
 settings independently of an observation. For the standalone INI and CLI
 workflow, provide the science and NGS HO files. For Python, pass a resolved
 AO Core `ho_configuration` to `load_model()` and call `simulate()` to

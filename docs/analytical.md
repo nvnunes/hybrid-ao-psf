@@ -13,7 +13,7 @@ Load the model independently of an observation.
 ```python
 from hybrid_ao_psf import load_model, load_model_configuration
 
-configuration = load_model_configuration("analytical", "hybrid.ini")
+configuration = load_model_configuration("hybrid.ini", lo_model="analytical")
 model = load_model(configuration)
 ```
 
@@ -27,7 +27,7 @@ request and science PSF library:
 ```python
 from hybrid_ao_psf import load_configuration, load_model, simulate
 
-configuration = load_configuration("analytical", "hybrid.ini")
+configuration = load_configuration("hybrid.ini", lo_model="analytical")
 model = load_model(configuration)
 result = simulate(configuration.request, lo_model=model)
 ```

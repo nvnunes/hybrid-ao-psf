@@ -155,7 +155,7 @@ class Profile:
     @classmethod
     def load(cls, ini: Path) -> Profile:
         """Load one profile whose science PSFs can interpolate across its physical axes."""
-        cfg = load_model_configuration("precomputed", ini)
+        cfg = load_model_configuration(ini, lo_model="precomputed")
         model = load_model(cfg, dtype=np.float64, loading="eager")
         science = model.science_psfs
         inputs = model.inputs

@@ -81,8 +81,8 @@ evaluation; validation helpers are private. Public comparison operations measure
 interpolation errors against reference samples. The engine converts built-in
 providers internally at the model precision. The combined
 configuration uses AO Core's shared physical fields. Batch callers use
-`load_model_configuration(lo_model, ini)` for model settings and provider paths.
-Standalone `load_configuration(lo_model, ini)` uses the same selection and adds the
+`load_model_configuration(ini, lo_model=…)` for model settings and provider paths.
+Standalone `load_configuration(ini, lo_model=…)` uses the same selection and adds the
 observation request. Standalone runs pass the HDF5 destination to
 `run_configuration()`.
 

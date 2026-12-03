@@ -119,7 +119,7 @@ for the data provided at each level. A batch workflow can declare its fields bef
 ```python
 from hybrid_ao_psf import diagnostic_values, load_model_configuration
 
-configuration = load_model_configuration("analytical", "hybrid.ini")
+configuration = load_model_configuration("hybrid.ini", lo_model="analytical")
 fields = configuration.diagnostic_fields("debug")
 # After simulating a row:
 values = diagnostic_values(result.diagnostics, fields=fields)
@@ -233,7 +233,7 @@ from hybrid_ao_psf import (
     simulate,
 )
 
-configuration = load_configuration("mastsel", "examples/mastsel/hybrid.ini")
+configuration = load_configuration("examples/mastsel/hybrid.ini", lo_model="mastsel")
 correction = HybridCtotCorrection(apply=lambda ctot, context: 2 * ctot)
 model = MastselModel.from_metric_file(
     mastsel_ini=configuration.mastsel_ini,
@@ -266,7 +266,7 @@ application crops and clips numerical negatives without renormalizing flux.
 
 ## Configuration
 
-`load_configuration(lo_model, ini)` reads one model-specific INI and returns
+`load_configuration(ini, lo_model=…)` reads one model-specific INI and returns
 `HybridConfiguration`. It resolves model and library paths relative to the INI
 and converts the polar source positions to a Cartesian observation request. See
 [Configuration](configuration.md) for the field contract.
@@ -286,7 +286,7 @@ required Fourier chunks during prediction. Both modes load all other inputs
 the same way.
 
 Load the model configuration once with
-`load_model_configuration(lo_model, ini)`, then call
+`load_model_configuration(ini, lo_model=…)`, then call
 `model = load_model(configuration)`. Use `simulate_batch(requests, lo_model=model)`
 for compatible closed-loop observations and `simulate(request, lo_model=model)`
 for one observation. For MASTSEL and the analytical path, set
@@ -319,7 +319,7 @@ file and is the operation used by the CLI.
 Run one INI directly:
 
 ```bash
-hybrid-ao-psf mastsel path/to/simulation.ini --output results/hybrid.h5
+hybrid-ao-psf path/to/simulation.ini --lo-model mastsel --output results/hybrid.h5
 ```
 
 Supply the required HDF5 destination with `--output` on the CLI or

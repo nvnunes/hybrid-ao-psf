@@ -10,4 +10,4 @@ bin=../../.conda/bin
   --skip-ngs-psf \
   --output products
 
-"$bin/hybrid-ao-psf" mastsel hybrid.ini --output results/hybrid.h5 --diagnostics debug --overwrite
+"$bin/hybrid-ao-psf" hybrid.ini --lo-model mastsel --output results/hybrid.h5 --diagnostics debug --overwrite
