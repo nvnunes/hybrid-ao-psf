@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
+from ao_core.models import RamCache
 from ao_core.photometry import photons_per_frame_to_magnitudes
 from numpy.typing import DTypeLike
 
@@ -107,8 +109,10 @@ def run_configuration(
     lo_model: LoModel | None = None,
     output: str | Path,
     overwrite: bool = False,
+    backend: Literal["cpu", "mps"] = "cpu",
     dtype: DTypeLike | None = None,
     diagnostics: DiagnosticsLevel | str = DiagnosticsLevel.NONE,
+    cache: RamCache | None = None,
 ) -> HybridResult:
     """Run a single Hybrid INI and save its standalone HDF5 result.
 
@@ -118,8 +122,11 @@ def run_configuration(
         lo_model: LO choice. Infer it from the fitted model bank when omitted.
         output: HDF5 destination. Relative paths resolve against the working directory.
         overwrite: Whether an existing result file may be replaced.
-        dtype: Prediction precision override. Defaults to float64.
+        backend: AO Core execution backend. MASTSEL uses CPU.
+        dtype: Prediction precision override. Defaults to float64 on CPU
+            and float32 on MPS.
         diagnostics: Optional data to retain and save. Use "none", "validation" or "debug".
+        cache: Optional caller-owned AO Core cache for Analytical and Precomputed LO.
 
     Returns:
         The saved simulation result.
@@ -130,11 +137,15 @@ def run_configuration(
         ValueError: If configuration or scientific inputs are invalid.
     """
     diagnostics = DiagnosticsLevel(diagnostics)
+    if dtype is None and backend == "mps":
+        dtype = "float32"
     configuration = load_configuration(ini, ho_model=ho_model, lo_model=lo_model, dtype=dtype)
     configuration._validate_saved_diagnostics(diagnostics)
     destination = Path(output).expanduser().resolve()
 
-    model = load_model(configuration)
+    model = load_model(
+        configuration, backend=backend, precision=configuration.dtype.name, cache=cache,
+    )
     result = simulate(configuration.request, lo_model=model, diagnostics=diagnostics)
     request = _prepare_observation(configuration.request, model)
     ngs_r, ngs_theta = _cartesian_to_polar(request.ngs_positions.astype(np.float64))

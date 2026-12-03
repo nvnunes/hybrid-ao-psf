@@ -39,9 +39,9 @@ _VERSION = 1
 _LOOKUP_FIELDS = ("zenith_angle", "wavelength", "x", "y", "pixel_scale")
 
 
-def _file_identity(path: Path) -> tuple[int, int, int, int]:
+def _file_identity(path: Path) -> tuple[int, int, int, int, int]:
     info = path.stat()
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 def _validate_lookup(lookup: np.ndarray) -> None:
@@ -82,7 +82,7 @@ class PsfLibrary:
     _grid_precision: np.dtype = field(init=False, repr=False)
     _tel_diameter: float = field(init=False, repr=False)
     _tel_pupil: np.ndarray = field(init=False, repr=False)
-    _identity: tuple[int, int, int, int] = field(init=False, repr=False)
+    _identity: tuple[int, int, int, int, int] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         path = Path(self.path).expanduser().resolve()
@@ -143,6 +143,10 @@ class PsfLibrary:
         object.__setattr__(library, "dtype", validate_psf_dtype(dtype))
         return library
 
+    def _check_current_file(self):
+        if _file_identity(self.path) != self._identity:
+            raise ValueError(f"{self.path}: PSF library changed. Open it again.")
+
     def evaluate(
         self,
         *,
@@ -189,8 +193,7 @@ class PsfLibrary:
         # HDF5 requires increasing, distinct row indices. Restore caller order
         # after reading, including any repeated requests.
         rows, order = np.unique(indices, return_inverse=True)
-        if _file_identity(self.path) != self._identity:
-            raise ValueError(f"{self.path}: PSF library changed. Open it again.")
+        self._check_current_file()
         with h5py.File(self.path, "r") as library:
             images = library["psfs"][rows][order]
         if _file_identity(self.path) != self._identity:

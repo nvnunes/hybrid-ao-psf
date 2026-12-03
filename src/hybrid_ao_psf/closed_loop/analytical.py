@@ -36,7 +36,7 @@ from ..contracts import (
     PsfPrediction,
 )
 from ..interpolation import load_psf_interpolator
-from ..psf_library import PsfLibrary
+from ..psf_library import PsfLibrary, _file_identity
 
 
 @dataclass(frozen=True)
@@ -207,14 +207,21 @@ class AnalyticalInputs:
         object.__setattr__(self, "_controller", controller)
         object.__setattr__(self, "_photometry", photometry)
         ngs_path = configuration.ngs_psf_file
-        ngs_psfs = (
-            None
-            if ngs_path is None
-            else PsfLibrary(ngs_path, dtype=np.float64)
-            if h5py.is_hdf5(ngs_path)
-            else load_psf_interpolator(ngs_path, dtype=np.float64)
-        )
+        ngs_psfs = None
+        identity = ()
+        if ngs_path is not None:
+            ngs_path = ngs_path.resolve()
+            identity = _file_identity(ngs_path)
+            ngs_psfs = (
+                PsfLibrary(ngs_path, dtype=np.float64)
+                if h5py.is_hdf5(ngs_path)
+                else load_psf_interpolator(ngs_path, dtype=np.float64)
+            )
+            if _file_identity(ngs_path) != identity:
+                raise ValueError(f"{ngs_path}: NGS PSF source changed while opening it.")
+            identity = ("hybrid-ngs-ho-v1", str(ngs_path), *identity)
         object.__setattr__(self, "_ngs_psfs", ngs_psfs)
+        object.__setattr__(self, "_ngs_psf_identity", identity)
 
     @property
     def _pupil(self):
@@ -383,6 +390,8 @@ class AnalyticalInputs:
     def bind_ngs_ho(self, zenith_angle, *, diameter):
         if self._ngs_psfs is None:
             return None
+        if isinstance(self._ngs_psfs, PsfLibrary):
+            self._ngs_psfs._check_current_file()
         zenith = _angle(zenith_angle)
 
         def lookup(*, wavelength, ngs_positions):
@@ -396,6 +405,10 @@ class AnalyticalInputs:
                 full_flux=1.0,
             )
 
+        lookup.cache_identity = (
+            *self._ngs_psf_identity, self.dtype.name,
+            zenith.to_value(u.deg), diameter.to_value(u.m),
+        )
         return lookup
 
     def validate_science_psfs(self, science: PsfPrediction, *, diameter) -> None:

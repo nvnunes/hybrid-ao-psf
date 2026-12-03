@@ -8,7 +8,7 @@ from dataclasses import replace
 import h5py
 import numpy as np
 import pytest
-from ao_core.models import FullPsfModel
+from ao_core.models import FullPsfModel, RamCache
 from ao_core.models.config import AtmosphereConfig
 from ao_core.models.lo import (
     CentroidErrorFourierTable,
@@ -716,18 +716,19 @@ def test_closed_loop_passes_backend_and_precision_to_ao_core(configured, monkeyp
     predict = FullPsfModel.predict
 
     def record_prediction(model, *args, **kwargs):
-        calls.append((model.backend, model.precision))
+        calls.append((model.backend, model.precision, model.cache))
         return predict(model, *args, **kwargs)
 
     monkeypatch.setattr(FullPsfModel, "predict", record_prediction)
-    cpu = simulate(config.request, lo_model=load_model(config))
+    cache = RamCache()
+    cpu = simulate(config.request, lo_model=load_model(config, cache=cache))
     mps = simulate(config.request, lo_model=load_model(config, backend="mps"))
 
     lower_precision = simulate(
         config.request, lo_model=load_model(config, precision="float32")
     )
 
-    assert calls == [("cpu", "float64"), ("mps", "float32"), ("cpu", "float32")]
+    assert calls == [("cpu", "float64", cache), ("mps", "float32", None), ("cpu", "float32", None)]
     assert cpu.psfs.dtype == np.float64
     assert mps.psfs.dtype == np.float32
     np.testing.assert_array_equal(lower_precision.psfs, mps.psfs)
@@ -740,12 +741,11 @@ def test_precomputed_uncertainty_reuses_the_fitted_solve(configured, monkeypatch
 
     from ao_core.models import (
         FullPsfUncertainty,
-        _batch_lo,
         _full_psf_batch,
         _joint_sampling,
     )
     from ao_core.models.config import LoopConfig, Pupil
-    from ao_core.models.lo import LoBlurModel
+    from ao_core.models.lo import LoBlurModel, _analytical
 
     config = load_configuration(configured, lo_model="precomputed")
     loop = LoopConfig(frame_rate=500 * u.Hz, gain=0.3 * u.one, delay_frames=2)
@@ -804,7 +804,7 @@ def test_precomputed_uncertainty_reuses_the_fitted_solve(configured, monkeypatch
         return expected
 
     monkeypatch.setattr(LoBlurModel, "solve_control", staticmethod(record_solve))
-    monkeypatch.setattr(_batch_lo, "_residual_coma_model", prepare_coma)
+    monkeypatch.setattr(_analytical, "_residual_coma_model", prepare_coma)
     monkeypatch.setattr(
         _full_psf_batch,
         "PupilSampling",
@@ -1044,6 +1044,118 @@ def test_cli_requires_explicit_output(configured, capsys):
         main([str(configured), "--lo-model", "precomputed"])
     assert raised.value.code == 2
     assert "--output" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("cache_flag", ["--disk-cache-bytes", "--disk-cache-path"])
+def test_cli_requires_both_disk_cache_flags(cache_flag, tmp_path, monkeypatch, capsys):
+    from hybrid_ao_psf.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as raised:
+        main(["simulation.ini", "--output", "result.h5", cache_flag, "1000"])
+    assert raised.value.code == 2
+    assert "--disk-cache-path and --disk-cache-bytes must be supplied together" in capsys.readouterr().err
+
+
+def test_cli_uses_only_nearest_cache_defaults(tmp_path, monkeypatch):
+    from hybrid_ao_psf import cli
+
+    parent = tmp_path / ".hybrid-ao-psf.toml"
+    parent.write_text('[cache]\ndisk_path = "cache"\ndisk_bytes = 2000\n')
+    run_directory = tmp_path / "run"
+    run_directory.mkdir()
+    (run_directory / parent.name).write_text("[cache]\nram_bytes = 1000\n")
+    monkeypatch.chdir(run_directory)
+    caches = []
+    monkeypatch.setattr(cli, "run_configuration", lambda *args, cache, **kwargs: caches.append(cache))
+
+    arguments = ["simulation.ini", "--output", "result.h5"]
+    assert cli.main(arguments) == 0
+    assert cli.main([*arguments, "--ram-cache-bytes", "0"]) == 0
+    assert all(type(cache) is RamCache for cache in caches)
+    assert [cache.max_bytes for cache in caches] == [1000, 0]
+    assert not (tmp_path / "cache").exists()
+
+
+def test_cli_disk_cache_flags_override_defaults(tmp_path, monkeypatch):
+    from hybrid_ao_psf import cli
+
+    (tmp_path / ".hybrid-ao-psf.toml").write_text(
+        '[cache]\nram_bytes = 1000\ndisk_path = "cache"\ndisk_bytes = 2000\n'
+    )
+    run_directory = tmp_path / "run"
+    run_directory.mkdir()
+    monkeypatch.chdir(run_directory)
+    caches = []
+    monkeypatch.setattr(cli, "run_configuration", lambda *args, cache, **kwargs: caches.append(cache))
+
+    assert cli.main([
+        "simulation.ini", "--output", "result.h5",
+        "--disk-cache-path", "override", "--disk-cache-bytes", "3000",
+    ]) == 0
+    (cache,) = caches
+    assert cache.directory == run_directory / "override"
+    assert cache.max_disk_bytes == 3000
+    assert cache.max_bytes == 1000
+
+
+@pytest.mark.parametrize("precision_setting", ["", 'precision = "float32"\n'])
+def test_cli_execution_defaults_and_flag_overrides(
+    configured, tmp_path, monkeypatch, capsys, precision_setting,
+):
+    from hybrid_ao_psf.cli import main
+
+    (tmp_path / ".hybrid-ao-psf.toml").write_text(
+        '[execution]\nbackend = "mps"\ndiagnostics = "validation"\n' + precision_setting
+    )
+    run_directory = tmp_path / "run"
+    run_directory.mkdir()
+    monkeypatch.chdir(run_directory)
+    # This fixture provides science images and fitted LO inputs, so it can
+    # exercise the MPS selector without an installed MPS runtime.
+    monkeypatch.setattr("ao_core.models.ho._model.require_mps", lambda: None)
+    calls = []
+    predict = FullPsfModel.predict
+
+    def record_prediction(model, *args, **kwargs):
+        calls.append((model.backend, model.precision))
+        return predict(model, *args, **kwargs)
+
+    monkeypatch.setattr(FullPsfModel, "predict", record_prediction)
+    arguments = [str(configured), "--lo-model", "precomputed"]
+    assert main([*arguments, "--output", "defaults.h5"]) == 0
+    assert main([
+        *arguments, "--output", "overrides.h5",
+        "--backend", "cpu", "--precision", "float64", "--diagnostics", "none",
+    ]) == 0
+    assert calls == [("mps", "float32"), ("cpu", "float64")]
+    with h5py.File("defaults.h5") as output:
+        assert output["simulation/precision"].asstr()[()] == "float32"
+        assert output["simulation/diagnostics_level"].asstr()[()] == "validation"
+    with h5py.File("overrides.h5") as output:
+        assert output["simulation/precision"].asstr()[()] == "float64"
+        assert output["simulation/diagnostics_level"].asstr()[()] == "none"
+
+    with pytest.raises(SystemExit) as raised:
+        main([*arguments, "--output", "invalid.h5", "--precision", "float64"])
+    assert raised.value.code == 1
+    assert "requires precision='float32'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "contents",
+    ["[cache", "cache = true", "[cache]\ndisk_byte = 1000\n", '[execution]\nbackend = "gpu"\n'],
+)
+def test_cli_reports_invalid_defaults_file(tmp_path, monkeypatch, capsys, contents):
+    from hybrid_ao_psf.cli import main
+
+    defaults_path = tmp_path / ".hybrid-ao-psf.toml"
+    defaults_path.write_text(contents)
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as raised:
+        main(["simulation.ini", "--output", "result.h5"])
+    assert raised.value.code == 1
+    assert str(defaults_path) in capsys.readouterr().err
 
 
 def test_distribution_owns_values_and_units():

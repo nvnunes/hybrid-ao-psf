@@ -283,7 +283,9 @@ def _simulate_closed_loop(
     )
     source = _bind_science_ho(request, science_psfs, model, full_request.config, fitted)
     full_outputs = _closed_loop_outputs(debug, requested_outputs)
-    full_psf = FullPsfModel(model="full", backend=model.backend, precision=model.precision)
+    full_psf = FullPsfModel(
+        model="full", backend=model.backend, precision=model.precision, cache=model.cache,
+    )
     prediction = full_psf.predict(
         full_request,
         inputs=FullPsfInputs(science_ho=source, ngs_ho=ngs_ho, lo=fitted),
@@ -683,7 +685,9 @@ def simulate_batch(
         for item, _, _ in bound
     )
     full_request = FullPsfRequest(config=first.config, lo_settings=first.lo_settings, cases=cases)
-    full_psf = FullPsfModel(model="full", backend=lo_model.backend, precision=lo_model.precision)
+    full_psf = FullPsfModel(
+        model="full", backend=lo_model.backend, precision=lo_model.precision, cache=lo_model.cache,
+    )
     predictions = full_psf.predict(
         full_request,
         inputs=FullPsfInputs(science_ho=source, science_ho_shape=shape, ngs_ho=ngs_ho, lo=fitted),

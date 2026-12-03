@@ -162,6 +162,18 @@ match the physical atmosphere and LO frame rate to the fitted products,
 and the science PSF diameter to the physical configuration.
 An active modal science mirror loop requires unit gain and one frame of delay. [Ctot and diagnostic policies](engine.md)
 
+For Analytical or Precomputed LO, pass a caller-owned
+`ao_core.models.RamCache` or `ao_core.models.DiskCache` to
+`load_model(configuration, cache=cache)`. Both `simulate()` and
+`simulate_batch()` reuse compatible preparation through that cache.
+Give concurrent workers separate `DiskCache` instances with the same
+directory and budget. Use an owner-controlled directory with trusted files
+on a POSIX filesystem. [AO Core disk cache guide](https://github.com/nvnunes/ao-core/blob/main/docs/scientific-models.md#sharing-preparations-across-workers)
+
+Calculated
+guide-star solutions can be reused when workers load the same NGS PSF
+file revision. Batch preflight applies its own execution buffer budget.
+
 Use `simulate_batch()` for observations at the same zenith angle with
 one loaded closed-loop model. Each request supplies its own asterism,
 science positions and wavelength. The science source options are the same
@@ -331,6 +343,58 @@ Use `--diagnostics debug` to include intermediate data. For Python calls, pass
 `run_configuration()`. The default is `none`.
 The command calls `run_configuration()`, which captures the extra file
 fields during the same calculation that produces the in-memory result.
+
+Analytical and Precomputed LO runs can share preparation across invocations
+with a disk-backed cache.
+
+```bash
+hybrid-ao-psf path/to/simulation.ini \
+  --output results/hybrid.h5 \
+  --ram-cache-bytes 0 \
+  --disk-cache-path /path/to/cache \
+  --disk-cache-bytes 20000000000
+```
+
+Use a different `--output` on repeat runs. Eligible preparations reach
+disk when evicted from RAM or when larger than the RAM budget. The example
+sets the RAM budget to zero for disk-only retention. The default RAM budget
+is 4 GB for disk-backed runs. On its own, `--ram-cache-bytes` enables a cache
+for the current process. Relative cache paths passed by flag resolve against
+the working directory. [AO Core disk cache guide](https://github.com/nvnunes/ao-core/blob/main/docs/scientific-models.md#sharing-preparations-across-workers)
+
+To set defaults for a project, put a `.hybrid-ao-psf.toml` file in the project
+directory.
+
+```toml
+[cache]
+ram_bytes = 4_000_000_000
+disk_bytes = 20_000_000_000
+disk_path = "/path/to/cache"
+```
+
+The CLI checks the working directory and then its parents and reads the
+nearest file. An explicit flag overrides its corresponding default. Relative
+`disk_path` values resolve from the directory containing the defaults file.
+The disk path and limit can come from either source as long as both are set
+after applying overrides. Use cache defaults in folders for Analytical or
+Precomputed LO runs. A MASTSEL invocation with cache settings raises an
+error. With neither cache flags nor cache defaults, the CLI runs without
+a cache.
+
+A defaults file can also set execution options. For example, a benchmark
+folder can select MPS and save validation diagnostics.
+
+```toml
+[execution]
+backend = "mps"
+precision = "float32"
+diagnostics = "validation"
+```
+
+Override these settings with `--backend`, `--precision` and `--diagnostics`.
+The backend defaults to CPU. Precision defaults to float64 on CPU and
+float32 on MPS. MASTSEL requires CPU, and MPS requires float32. Diagnostics
+default to `none`.
 
 Package version inspection is available:
 

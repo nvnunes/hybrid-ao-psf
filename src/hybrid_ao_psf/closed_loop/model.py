@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Literal
 
-from ao_core.models import FullPsfModel, FullPsfRequest
+from ao_core.models import FullPsfModel, FullPsfRequest, RamCache
 from ao_core.models.config import Configuration, NaturalGuideStar, SourceConfig
 from ao_core.models.ho import HoPsfConfiguration
 from ao_core.models.lo import (
@@ -49,6 +49,7 @@ class ClosedLoopModel(BaseModel):
         dtype: Prediction output precision. Defaults to float64 on CPU
             and float32 on MPS.
         backend: AO Core execution backend.
+        cache: Optional caller-owned AO Core preparation cache.
         ho_configuration: Optional resolved AO configuration. Supplies the
             physical inputs and lets `HoPsfModel` calculate missing images.
     """
@@ -57,11 +58,14 @@ class ClosedLoopModel(BaseModel):
     ho_configuration: HoPsfConfiguration | None = None
     backend: Literal["cpu", "mps"] = "cpu"
     dtype: DTypeLike = None
+    cache: RamCache | None = field(default=None, repr=False)
     _configuration: HybridConfiguration | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         precision = None if self.dtype is None else validate_psf_dtype(self.dtype).name
-        full_psf = FullPsfModel(model="full", backend=self.backend, precision=precision)
+        full_psf = FullPsfModel(
+            model="full", backend=self.backend, precision=precision, cache=self.cache,
+        )
         object.__setattr__(self, "dtype", full_psf.precision)
         super().__post_init__()
         if self.ho_configuration is not None:
@@ -142,7 +146,7 @@ class ClosedLoopModel(BaseModel):
         )
         if fitted is None:
             blur = LoBlurModel(
-                backend=self.backend, precision=self.precision
+                backend=self.backend, precision=self.precision, cache=self.cache
             ).predict(
                 LoBlurRequest(
                     config=full_request.config,

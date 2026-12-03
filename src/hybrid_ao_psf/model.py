@@ -3,6 +3,7 @@
 from dataclasses import replace
 from typing import Literal
 
+from ao_core.models import RamCache
 from ao_core.models.ho import HoPsfConfiguration
 
 from ._base_model import BaseModel
@@ -22,6 +23,7 @@ def load_model(
     precision: Literal["float64", "float32"] | None = None,
     ho_configuration: HoPsfConfiguration | None = None,
     loading: Literal["eager", "ondemand"] = "ondemand",
+    cache: RamCache | None = None,
 ) -> MastselModel | ClosedLoopModel:
     """Build the selected model for full PSF prediction across successive observations.
 
@@ -38,6 +40,8 @@ def load_model(
         loading: Read fitted Fourier coefficients during model loading ("eager")
             or during prediction ("ondemand"). Other inputs use the same
             loading behavior in both modes.
+        cache: Optional caller-owned AO Core cache for Analytical and
+            Precomputed predictions.
 
     Returns:
         The prepared MASTSEL or closed-loop model.
@@ -51,6 +55,8 @@ def load_model(
     if loading not in ("eager", "ondemand"):
         raise ValueError("loading must be 'eager' or 'ondemand'.")
     kind = configuration.lo_model
+    if kind is LowOrderModel.MASTSEL and cache is not None:
+        raise ValueError("The AO Core cache requires Analytical or Precomputed LO.")
     if kind is LowOrderModel.MASTSEL and backend != "cpu":
         raise ValueError("MASTSEL requires backend='cpu'.")
     if precision is None:
@@ -76,6 +82,7 @@ def load_model(
         inputs=inputs,
         dtype=dtype,
         backend=backend,
+        cache=cache,
         ho_configuration=ho_configuration,
         science_psfs=BaseModel._configured_science_psfs(configuration, dtype),
         _configuration=configuration if kind is LowOrderModel.PRECOMPUTED else None,
