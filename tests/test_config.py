@@ -85,6 +85,35 @@ def test_infers_ho_and_lo_independently(tmp_path, science_path, bank_path, expec
         assert overridden.lo_model == expected_lo
 
 
+@pytest.mark.parametrize("lo_model", ["analytical", "precomputed", "mastsel"])
+def test_p3_science_selects_native_optics_independently_of_lo(tmp_path, lo_model):
+    path = tmp_path / "hybrid.ini"
+    (tmp_path / "ngs.pkl").touch()
+    path.write_text(
+        "[sensor_science]\nPixelScale = 7\nFieldOfView = 192\n"
+        "[sources_LO]\nMagnitudeZeropoint = 1e10\n"
+        "[hybrid]\nScienceHOPSFPath = unused.pkl\n"
+        "NGSHOPSFPath = ngs.pkl\nNGSMetricsPath = ngs.pkl\n"
+        "PrecomputedModelPath = fits\n"
+    )
+
+    configuration = load_model_configuration(path, ho_model="p3", lo_model=lo_model)
+
+    assert configuration.ho_model == "p3"
+    assert configuration.lo_model == lo_model
+    assert configuration.science_psf_file is None
+    assert configuration.ho_configuration is None
+    assert parse_ini(configuration.p3_ini).getint("sensor_science", "FieldOfView") == 192
+
+
+@pytest.mark.parametrize("section", ["DM_science", "RTC_science"])
+def test_p3_science_rejects_a_second_correction_stage(tmp_path, section):
+    path = tmp_path / "hybrid.ini"
+    path.write_text(f"[sensor_science]\nFieldOfView = 192\n[{section}]\n")
+    with pytest.raises(ValueError, match="single-stage"):
+        load_model_configuration(path, ho_model="p3", lo_model="mastsel")
+
+
 @pytest.mark.parametrize("retain_text", [False, True])
 def test_model_configuration_uses_resolved_native_settings(retain_text):
     text = "[telescope]\nTelescopeDiameter=8\n"

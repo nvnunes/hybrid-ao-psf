@@ -26,6 +26,7 @@ from numpy.typing import DTypeLike
 
 from .._base_model import BaseModel
 from .._coordinates import _cartesian_to_polar
+from .._p3 import P3SciencePsfs
 from .._units import _PhysicalRecord
 from .._validation import validate_psf_dtype
 from ..config import HybridConfiguration
@@ -102,6 +103,9 @@ class MastselModel(_PhysicalRecord, BaseModel):
         object.__setattr__(self, "_parsed_ini", parse_ini(ini))
 
     def _evaluate_science_psfs(self, request, provider=None):
+        source = self.science_psfs if provider is None else provider
+        if request.atmosphere is not None and isinstance(source, P3SciencePsfs):
+            raise ValueError("P3 science HO uses the INI atmosphere.")
         if provider is not None or self.science_psfs is not None or self.ho_configuration is None:
             return super()._evaluate_science_psfs(request, provider)
         config = self.ho_configuration.with_updates(zenith_angle=request.zenith_angle)

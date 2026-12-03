@@ -43,7 +43,7 @@ class LowOrderModel(StrEnum):
     ANALYTICAL = "analytical"
 
 
-HoModel = Literal["analytical", "interpolated"]
+HoModel = Literal["analytical", "interpolated", "p3"]
 LoModel = Literal["analytical", "precomputed", "mastsel"]
 
 DEFAULT_LO_MODEL = LowOrderModel.MASTSEL.value

@@ -5,15 +5,24 @@ followed by optional `--ho-model` and `--lo-model` flags. The corresponding
 Python arguments are `ho_model=` and `lo_model=`.
 
 - For science HO, use `analytical` to predict the PSF with AO Core Full or
-  `interpolated` to read `ScienceHOPSFPath`. Omit the choice to use
+  `interpolated` to read `ScienceHOPSFPath`, or `p3` for single-stage
+  Fourier prediction. Omit the choice to use
   `interpolated` when a science library is configured and `analytical` otherwise.
 - For LO, use `analytical`, `precomputed`, or `mastsel`. Omit the choice to
   use `precomputed` when a fitted model bank is configured and `analytical`
   otherwise.
 
-Analytical science HO uses `[sensor_science] PixelScale` in mas per pixel
-and `FieldOfView` in pixels. AO Core reads the rest of the optical
-configuration from the same INI.
+On-demand science HO uses `[sensor_science] PixelScale` in mas per pixel
+and `FieldOfView` in pixels. AO Core reads the optical configuration for
+`analytical` from the same INI.
+
+Select `ho_model="p3"` or `--ho-model p3` to use stock P3 and MASTSEL
+for single-stage science HO prediction. P3 uses the INI atmosphere, its
+native backend, and its spectral tilt filter. Hybrid expresses the
+detector image as a fraction of the full-plane flux and applies the
+selected LO blur separately. With analytical or precomputed LO, P3
+keeps its spectral tilt convention while AO Core uses pupil-plane tilt
+in the LO calculation.
 
 Run `hybrid-ao-psf <ini> --output <hdf5>` for one observation.
 Hybrid library paths resolve relative to the INI.

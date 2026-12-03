@@ -33,6 +33,7 @@ from numpy.typing import DTypeLike
 
 from ._base_model import BaseModel
 from ._diagnostic_io import diagnostic_fields
+from ._p3 import p3_science_paths, validate_p3_science_ini
 from ._sensing_offsets import (
     MULTI_NGS_DISPLACEMENTS,
     ONE_NGS_DISPLACEMENTS,
@@ -77,7 +78,8 @@ class HybridConfiguration(Configuration):
     Attributes:
         request: Validated standalone observation, or None for model-only loading.
         ho_model: Selected science high-order model.
-        ho_configuration: Physical settings for science HO prediction on demand.
+        ho_configuration: Physical settings for AO Core HO prediction on demand.
+        p3_ini: Resolved INI text when P3 supplies science HO.
         lo_model: Selected low-order model.
         mastsel_ini: MASTSEL configuration text for MASTSEL runs.
         non_psd_policy: Covariance conditioning policy for MASTSEL.
@@ -112,6 +114,7 @@ class HybridConfiguration(Configuration):
     base_config: str
     ho_model: HoModel | None = None
     ho_configuration: HoPsfConfiguration | None = None
+    p3_ini: str | None = None
     ngs_magnitude_zeropoint: u.Quantity | None = None
     calibrated_inputs: FittedModelPaths | None = None
     mastsel_ini: str | None = None
@@ -154,7 +157,7 @@ class HybridConfiguration(Configuration):
 
     def _check_prediction_paths(self) -> None:
         """Require both science and NGS inputs for predicting a science PSF."""
-        if self.science_psf_file is None and (
+        if self.science_psf_file is None and self.p3_ini is None and (
             self.ho_model == "interpolated" or self.ho_configuration is None
         ):
             raise ValueError("PSF prediction requires a science PSF library (ScienceHOPSFPath or SciencePSFPath).")
@@ -165,10 +168,9 @@ class HybridConfiguration(Configuration):
             raise ValueError("PSF prediction requires an NGS metric library (NGSMetricsPath).")
 
     def validate_prediction_inputs(self) -> None:
-        """Open the libraries required for PSF prediction and validate their formats."""
+        """Validate the configured science and NGS prediction providers."""
         self._check_prediction_paths()
-        if self.science_psf_file is not None:
-            BaseModel.load_science_psfs(self.science_psf_file, self.dtype)
+        BaseModel._configured_science_psfs(self, self.dtype)
         match self.lo_model:
             case LowOrderModel.MASTSEL | LowOrderModel.PRECOMPUTED:
                 load_psf_metric_interpolator(self.ngs_metric_file)
@@ -185,14 +187,19 @@ class HybridConfiguration(Configuration):
         includes its optional native wind PSD file. Analytical
         also includes the resolved pupil amplitude and pitch. E2E-Calibrated
         includes its fitted manifests after verifying their array files.
-        A selected Fourier bank is hashed as a prediction input.
+        A selected Fourier bank is hashed as a prediction input. P3 includes
+        its resolved configuration and optical files.
         Reload the configuration to include changes to the sampled pupil on disk.
         """
         self._check_prediction_paths()
         checksum = hashlib.sha256(self.lo_model.value.encode("ascii"))
         ngs_library = self.ngs_psf_file if self.lo_model is LowOrderModel.ANALYTICAL else self.ngs_metric_file
         libraries = [path for path in (self.science_psf_file, ngs_library) if path is not None]
-        if self.ho_configuration is not None:
+        if self.p3_ini is not None:
+            checksum.update(b"p3 science HO")
+            checksum.update(self.p3_ini.encode())
+            libraries.extend(p3_science_paths(self.p3_ini, self.source))
+        elif self.ho_configuration is not None:
             role = b"analytical science HO" if self.science_psf_file is None else b"analytical NGS HO"
             checksum.update(role)
             checksum.update(self.base_config.encode())
@@ -237,7 +244,7 @@ class HybridConfiguration(Configuration):
         if level is DiagnosticsLevel.DEBUG:
             self._check_prediction_paths()
             if self.science_psf_file is None:
-                side = int(self.ho_configuration.science_detector.field_of_view.to_value(u.pix))
+                side = int(self.science_detector.field_of_view.to_value(u.pix))
                 science_shape = side, side
             else:
                 science_shape = BaseModel.load_science_psfs(self.science_psf_file, self.dtype).psf_shape
@@ -327,28 +334,34 @@ def load_model_configuration(
     source = _configuration_ini(ini)
     ho_model, kind = _select_models(source, ho_model, lo_model)
     analytical_ho = ho_model == "analytical"
+    interpolate_ho = ho_model == "interpolated"
     dtype = np.float64 if dtype is None else dtype
-    if source.text is None:
+    p3_ini = None
+    if ho_model == "p3" or source.text is None:
         stream = StringIO()
         source.parser.write(stream)
-        source = replace(source, text=stream.getvalue())
+        if ho_model == "p3":
+            validate_p3_science_ini(source.parser)
+            p3_ini = stream.getvalue()
+        if source.text is None:
+            source = replace(source, text=stream.getvalue())
     parser = source.parser
     physical = Configuration.from_ini(
         parser, ini_path=source.path, load_pupil=analytical_ho or kind is LowOrderModel.ANALYTICAL
     )
     if kind is LowOrderModel.ANALYTICAL:
         model = _decode_ho_model_configuration(source, physical, dtype=dtype)
-        if not analytical_ho:
+        if interpolate_ho:
             model = replace(model, science_psf_file=_resolved_path(parser["hybrid"], "ScienceHOPSFPath", source=source.path))
     elif kind is LowOrderModel.PRECOMPUTED:
-        model = _calibrated_model_configuration(source, physical, dtype, include_science=not analytical_ho)
+        model = _calibrated_model_configuration(source, physical, dtype, include_science=interpolate_ho)
     else:
-        model = _mastsel_model_configuration(source, physical, dtype, include_science=not analytical_ho)
+        model = _mastsel_model_configuration(source, physical, dtype, include_science=interpolate_ho)
     analytical_ngs = kind is LowOrderModel.ANALYTICAL and model.ngs_psf_file is None
     ho_configuration = decode_ho_psf(source, physical) if analytical_ho or analytical_ngs else None
     if ho_model == "interpolated" and model.science_psf_file is None:
         raise ValueError("PSF prediction requires a science PSF library (ScienceHOPSFPath or SciencePSFPath).")
-    return replace(model, ho_model=ho_model, ho_configuration=ho_configuration)
+    return replace(model, ho_model=ho_model, ho_configuration=ho_configuration, p3_ini=p3_ini)
 
 
 def _select_models(source, ho_model, lo_model):

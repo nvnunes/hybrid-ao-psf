@@ -67,7 +67,11 @@ class BaseModel:
     def _configured_science_psfs(
         cls, configuration: HybridConfiguration, dtype: DTypeLike
     ) -> PsfProvider | None:
-        """Bind a science library when the configuration supplies one."""
+        """Bind the science provider selected by the configuration."""
+        if configuration.p3_ini is not None:
+            from ._p3 import P3SciencePsfs
+
+            return P3SciencePsfs(configuration.p3_ini, configuration.source, dtype)
         if configuration.science_psf_file is None:
             return None
         return cls.load_science_psfs(configuration.science_psf_file, dtype)
