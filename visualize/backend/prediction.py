@@ -156,7 +156,7 @@ class Profile:
     def load(cls, ini: Path) -> Profile:
         """Load one profile whose science PSFs can interpolate across its physical axes."""
         cfg = load_model_configuration(ini, lo_model="precomputed")
-        model = load_model(cfg, dtype=np.float64, loading="eager")
+        model = load_model(cfg, precision="float64", loading="eager")
         science = model.science_psfs
         inputs = model.inputs
         if not isinstance(science, PsfInterpolator):
@@ -264,7 +264,7 @@ class Profile:
         result = simulate(
             self.request(observation),
             lo_model=self.model,
-            outputs=("psfs_ho", "displacement_distribution", "error_breakdown"),
+            requested_outputs=("psfs_ho", "displacement_distribution", "error_breakdown"),
         )
         psfs = np.stack((result.psfs_ho[0], result.psfs[0]))
         peak = float(psfs.max())
