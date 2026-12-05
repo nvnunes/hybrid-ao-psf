@@ -36,8 +36,8 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
-class ClosedLoopModel(BaseModel):
-    """Predict residual low-order displacement from a prepared input provider.
+class AOCorePsfModel(BaseModel):
+    """Configure Hybrid PSF predictions with AO Core low-order inputs.
 
     Use the public model loader to construct a configured instance. The
     provider supplies the physical configuration or looks up fitted values.
@@ -102,7 +102,7 @@ class ClosedLoopModel(BaseModel):
             return self.ho_configuration.pupil.collecting_area.copy()
         return self.inputs.ngs_collecting_area
 
-    def prepare(self, *, dtype: DTypeLike) -> ClosedLoopModel:
+    def prepare(self, *, dtype: DTypeLike) -> AOCorePsfModel:
         """Return the model at the requested output precision."""
         dtype = validate_psf_dtype(dtype)
         if self.dtype == dtype:

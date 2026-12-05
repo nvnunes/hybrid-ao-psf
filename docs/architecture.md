@@ -9,7 +9,7 @@ Hybrid AO PSF owns:
 
 - PSF image and metric interpolation products;
 - translation of Hybrid inputs into MASTSEL configuration;
-- MASTSEL execution and selection of closed-loop low-order inputs and blur;
+- MASTSEL execution and selection of low-order inputs and blur for AO Core;
 - a downstream field-wide Ctot hook with transient runtime/statistics context;
 - jitter, engine-level diagnostics, and final result assembly;
 - standalone combined-INI and versioned HDF5 result contracts; and
@@ -22,7 +22,7 @@ final PSF statistics. On the MASTSEL path, callers may supply WFS-effective
 photon rates directly or provide magnitudes with an explicit caller-owned
 zeropoint. Hybrid converts magnitudes using MASTSEL geometry and AO Core.
 
-`MastselModel` and `ClosedLoopModel` inherit from `BaseModel`. The closed-loop
+`MastselPsfModel` and `AOCorePsfModel` inherit from `BaseModel`. The AO Core
 model uses `AnalyticalInputs` to resolve the observation and guide image source or
 `PrecomputedInputs` to evaluate fitted products. The Analytical builder
 samples AO Core and fits from the retained arrays. E2E calibration owns the
@@ -95,12 +95,12 @@ models and calibration selection stay with the caller. The engine invokes the
 callback before conditioning and its single Gaussian blur. See the [API guide](api.md#covariance-corrections).
 
 `simulate()` borrows its immutable providers, dispatches to the supplied
-`MastselModel` or `ClosedLoopModel` and returns a new result.
+`MastselPsfModel` or `AOCorePsfModel` and returns a new result.
 Standalone and batch callers use `load_model()` to construct the selected
 model from a resolved `HybridConfiguration`. Each model opens its own inputs.
 `simulate_configuration()` runs the standalone observation in memory. The CLI uses `run_configuration()`, which saves the result and
 records the observation inputs and file paths.
-For each observation, `MastselModel` copies its parsed base INI, applies the
+For each observation, `MastselPsfModel` copies its parsed base INI, applies the
 supplied atmospheric fields and writes the requested source geometry. A row
 can change the atmospheric profile without changing the model used by later rows.
 The MASTSEL path reads the scalar LO frame rate from `RTC.SensorFrameRate_LO` in the
@@ -115,7 +115,7 @@ that accept it. Earlier supported releases read the same configuration
 through their file interface. Both paths expose the effective INI in debug diagnostics.
 Both models share science-provider evaluation, physical axes, finite-field
 convolution and the result contract. The engine uses MASTSEL's total covariance
-for Gaussian blur. [Closed-loop prediction](#shared-low-order-prediction)
+for Gaussian blur. [AO Core prediction](#shared-low-order-prediction)
 supplies a displacement distribution from either input provider.
 `blur_psfs_with_ctot()` is a focused operation for externally supplied PSFs
 and already-conditioned Ctot; it uses the same finite-field blur without
@@ -127,7 +127,7 @@ provide pixel-space covariance or precomputed OTFs directly.
 ## Shared Low-Order Prediction
 
 `simulate()` binds the observation and its input lookups and calls AO
-Core's `FullPsfModel.predict()` for closed-loop prediction. AO Core
+Core's `FullPsfModel.predict()` for `AOCorePsfModel`. AO Core
 chooses the source for each optical component and owns sensing for
 calculated CLTC, the control solve, the residual covariance and the
 PSF convolution. Hybrid adapts the result and requested diagnostics.

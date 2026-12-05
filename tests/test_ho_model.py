@@ -23,7 +23,7 @@ from ao_core.models.lo._optics import prepare_pupil_modes
 from astropy import units as u
 
 from hybrid_ao_psf import (
-    ClosedLoopModel,
+    AOCorePsfModel,
     HybridConfiguration,
     HybridRequest,
     LowOrderModel,
@@ -31,17 +31,18 @@ from hybrid_ao_psf import (
     build_psf_interpolator,
     diagnostic_values,
     load_model_configuration,
+    load_psf_interpolator,
     load_result,
     save_psf_interpolator,
     save_result,
     simulate,
 )
-from hybrid_ao_psf.closed_loop.analytical import AnalyticalInputs
+from hybrid_ao_psf.ao_core.analytical import AnalyticalInputs
 
 
 def analytical_model(configuration, *, dtype=None, science_psfs=None):
     dtype = configuration.dtype if dtype is None else dtype
-    return ClosedLoopModel(
+    return AOCorePsfModel(
         inputs=AnalyticalInputs(configuration, dtype=dtype),
         science_psfs=science_psfs,
         dtype=dtype,
@@ -317,7 +318,31 @@ def test_precision_conversion_reuses_loaded_inputs_without_reopening(physical_mo
     assert prepared.dtype == np.dtype("float32")
     assert prepared.inputs._ngs_psfs is model.inputs._ngs_psfs
     assert model.dtype == np.dtype("float64")
-    assert ClosedLoopModel(inputs=prepared.inputs).dtype == np.dtype("float64")
+    assert AOCorePsfModel(inputs=prepared.inputs).dtype == np.dtype("float64")
+
+
+def test_guide_lookup_identity_tracks_psf_file_contents(physical_model):
+    configuration, _ = physical_model
+    zenith = configuration.request.zenith_angle
+    diameter = configuration.telescope.diameter
+
+    inputs = AnalyticalInputs(configuration, dtype=np.float64)
+    first = inputs.bind_ngs_ho(zenith, diameter=diameter)
+    other_lookup = inputs.prepare(dtype=np.dtype("float32")).bind_ngs_ho(
+        zenith + 1 * u.deg, diameter=diameter,
+    )
+    assert other_lookup.cache_identity == first.cache_identity
+
+    source = configuration.ngs_psf_file
+    copy_path = source.with_name("copy.pkl")
+    copy_path.write_bytes(source.read_bytes())
+    copied = AnalyticalInputs(replace(configuration, ngs_psf_file=copy_path), dtype=np.float64)
+    assert copied.bind_ngs_ho(zenith, diameter=diameter).cache_identity == first.cache_identity
+
+    interpolator = load_psf_interpolator(source)
+    save_psf_interpolator(replace(interpolator, full_flux=0.9), source, overwrite=True)
+    changed = AnalyticalInputs(configuration, dtype=np.float64).bind_ngs_ho(zenith, diameter=diameter)
+    assert changed.cache_identity != first.cache_identity
 
 
 @pytest.mark.parametrize("noise_mode", ["gaussian", "sampled"])
@@ -541,6 +566,40 @@ def test_prediction_inputs_checksum_tracks_the_pupil_at_the_same_path(
     assert checksum() != original
 
 
+def test_cli_reuses_warmed_disk_preparation(physical_ini, tmp_path, monkeypatch):
+    from ao_core.models.lo import _analytical
+
+    from hybrid_ao_psf.cli import main
+
+    physical_ini.write_text(physical_ini.read_text() + "NoiseModel = gaussian\n")
+    cache_path = tmp_path / "cache"
+    arguments = [
+        str(physical_ini), "--lo-model", "analytical",
+        "--ram-cache-bytes", "0",
+        "--disk-cache", str(cache_path), "warmup", "1000000000",
+    ]
+    monkeypatch.chdir(tmp_path)
+    cold_output = tmp_path / "cold.h5"
+    assert main([*arguments, "--output", str(cold_output)]) == 0
+
+    def reject_guide_solve(*args, **kwargs):
+        pytest.fail("The calculated guide-star solution should reload from disk")
+
+    monkeypatch.setattr(_analytical, "_solve_guides", reject_guide_solve)
+    defaults_path = tmp_path / ".hybrid-ao-psf.toml"
+    defaults_path.write_text('[[cache.paths]]\npath = "cache"\nretention = "readonly"\n')
+    run_directory = tmp_path / "run"
+    run_directory.mkdir()
+    monkeypatch.chdir(run_directory)
+    warm_output = run_directory / "warm.h5"
+    assert main([
+        str(physical_ini), "--lo-model", "analytical",
+        "--ram-cache-bytes", "0",
+        "--output", str(warm_output),
+    ]) == 0
+    np.testing.assert_array_equal(load_result(cold_output).psfs, load_result(warm_output).psfs)
+
+
 @pytest.mark.parametrize("noise_mode", ["gaussian", "sampled"])
 def test_ini_runs_with_standard_physical_sections_and_no_calibration_files(
     physical_ini, tmp_path, monkeypatch, noise_mode
@@ -700,6 +759,14 @@ def test_standalone_uses_psf_libraries_for_both_image_sources(physical_ini, tmp_
         assert saved["simulation/ngs_ho_psf_library_path"].asstr()[()] == str(
             tmp_path / "ngs.h5"
         )
+
+    inputs = AnalyticalInputs(libraries, dtype=np.float64)
+    source = tmp_path / "ngs.h5"
+    replacement = tmp_path / "replacement.h5"
+    replacement.write_bytes(source.read_bytes())
+    replacement.replace(source)
+    with pytest.raises(ValueError, match="PSF library changed"):
+        inputs.bind_ngs_ho(request.zenith_angle, diameter=libraries.telescope.diameter)
 
 
 def test_asymmetric_lgs_directions_and_offsets_reach_physical_geometry_unchanged(

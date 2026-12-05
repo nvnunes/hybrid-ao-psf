@@ -8,12 +8,12 @@ from ao_core.models.ho import HoPsfConfiguration
 
 from ._base_model import BaseModel
 from ._validation import validate_psf_dtype
-from .closed_loop.analytical import AnalyticalInputs
-from .closed_loop.model import ClosedLoopModel
-from .closed_loop.precomputed import PrecomputedInputs
+from .ao_core.analytical import AnalyticalInputs
+from .ao_core.model import AOCorePsfModel
+from .ao_core.precomputed import PrecomputedInputs
 from .config import HybridConfiguration
 from .contracts import LowOrderModel
-from .mastsel.model import MastselModel
+from .mastsel.model import MastselPsfModel
 
 
 def load_model(
@@ -24,19 +24,18 @@ def load_model(
     ho_configuration: HoPsfConfiguration | None = None,
     loading: Literal["eager", "ondemand"] = "ondemand",
     cache: RamCache | None = None,
-) -> MastselModel | ClosedLoopModel:
+) -> MastselPsfModel | AOCorePsfModel:
     """Build the selected model for full PSF prediction across successive observations.
 
     Args:
         configuration: Resolved Hybrid configuration and its artifact paths.
             With `ho_configuration`, `HoPsfModel` can supply missing science
             images and missing guide-star images for analytical LO prediction.
-        backend: AO Core execution backend for closed-loop prediction.
+        backend: Execution backend for `AOCorePsfModel`.
             MASTSEL uses CPU.
         precision: Optional numerical precision override. Defaults to the
             configuration precision on CPU and to float32 on MPS.
-        ho_configuration: Resolved physical AO configuration for closed-loop
-            prediction. `HoPsfModel` uses it to calculate missing images.
+        ho_configuration: Resolved physical configuration for AO Core prediction. `HoPsfModel` uses it to calculate missing images.
         loading: Read fitted Fourier coefficients during model loading ("eager")
             or during prediction ("ondemand"). Other inputs use the same
             loading behavior in both modes.
@@ -44,7 +43,7 @@ def load_model(
             Precomputed predictions.
 
     Returns:
-        The prepared MASTSEL or closed-loop model.
+        The prepared `MastselPsfModel` or `AOCorePsfModel`.
 
     Raises:
         ValueError: If the model, precision, loading mode or required inputs are invalid.
@@ -68,7 +67,7 @@ def load_model(
         configuration._check_prediction_paths()
     match kind:
         case LowOrderModel.MASTSEL:
-            model = MastselModel.from_configuration(configuration, dtype=dtype)
+            model = MastselPsfModel.from_configuration(configuration, dtype=dtype)
             return replace(model, ho_configuration=ho_configuration) if ho_configuration is not None else model
         case LowOrderModel.ANALYTICAL:
             inputs = AnalyticalInputs(configuration, dtype=dtype)
@@ -78,7 +77,7 @@ def load_model(
             )
         case _:
             raise ValueError(f"Unknown Hybrid model: {kind!r}")
-    return ClosedLoopModel(
+    return AOCorePsfModel(
         inputs=inputs,
         dtype=dtype,
         backend=backend,

@@ -16,6 +16,7 @@ from astropy import units as u
 
 from .._io import atomic_output_path
 from .._validation import snap_coordinate_range
+from ..interpolation._core import make_read_only
 from .sensing_grid import rectangular_neighbors
 
 FOURIER_TABLE_FILE = "fourier.h5"
@@ -195,7 +196,7 @@ class FittedFourierTables:
                 coefficients = np.concatenate((packed[:0:-1, ::-1].conj(), packed))
                 result.append(
                     NormalizedCentroidErrorFourierTable(
-                        coefficients=coefficients,
+                        coefficients=make_read_only(coefficients),
                         frequency_spacing=self.spacing,
                         frequency_band=self.band,
                     )

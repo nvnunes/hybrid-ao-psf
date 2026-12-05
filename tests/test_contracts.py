@@ -194,6 +194,17 @@ def test_provider_prediction_owns_inputs() -> None:
     assert not prediction.psfs.flags.writeable
 
 
+def test_psf_wrappers_share_immutable_pixels():
+    pixels = np.frombuffer(np.ones((2, 4, 4), dtype=np.float32).tobytes(), dtype=np.float32)
+    pixels = pixels.reshape(2, 4, 4)
+    prediction = PsfPrediction(psfs=pixels, pixel_scale=8.8 * u.mas, metadata=_metadata())
+    result = replace(make_result(diagnostics=False), psfs=prediction.psfs)
+    assert np.shares_memory(prediction.psfs, pixels)
+    assert np.shares_memory(result.psfs, pixels)
+    with pytest.raises(ValueError):
+        result.psfs.setflags(write=True)
+
+
 def test_result_contains_the_science_outputs_and_physical_metadata():
     result = make_result(diagnostics=False)
     assert [item.name for item in fields(HybridResult) if item.init] == [

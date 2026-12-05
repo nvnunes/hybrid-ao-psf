@@ -91,10 +91,11 @@ model or changing their physical conventions.
 
 `predict()` receives angular Cartesian `ngs_positions` and `science_positions`,
 one of `ngs_magnitude` or `ngs_photons_per_frame`, and a scalar `zenith_angle`.
-Hybrid resolves the observing settings and binds the NGS HO source.
+Hybrid resolves the observing settings and binds the NGS HO source. The file’s
+content fingerprint identifies that source for the guide-solution cache.
 AO Core measures the sensing response, solves the reconstructor and
 feedback, evaluates tilt and coma covariance at the solved feedback
-strengths, and forms the selected displacement distribution. [Closed-loop model](architecture.md#shared-low-order-prediction)
+strengths, and forms the selected displacement distribution. [AO Core PSF model](architecture.md#shared-low-order-prediction)
 
 The reconstructor design prior is separate from actual WFS noise. Its default
 uses a centred Gaussian spot prescription with the supplied spot FWHM, EE and

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import copy
 from dataclasses import dataclass
+from hashlib import file_digest
 
 import h5py
 import numpy as np
@@ -208,7 +209,7 @@ class AnalyticalInputs:
         object.__setattr__(self, "_photometry", photometry)
         ngs_path = configuration.ngs_psf_file
         ngs_psfs = None
-        identity = ()
+        fingerprint = None
         if ngs_path is not None:
             ngs_path = ngs_path.resolve()
             identity = _file_identity(ngs_path)
@@ -217,11 +218,12 @@ class AnalyticalInputs:
                 if h5py.is_hdf5(ngs_path)
                 else load_psf_interpolator(ngs_path, dtype=np.float64)
             )
+            with ngs_path.open("rb") as stream:
+                fingerprint = file_digest(stream, "sha256").hexdigest()
             if _file_identity(ngs_path) != identity:
                 raise ValueError(f"{ngs_path}: NGS PSF source changed while opening it.")
-            identity = ("hybrid-ngs-ho-v1", str(ngs_path), *identity)
         object.__setattr__(self, "_ngs_psfs", ngs_psfs)
-        object.__setattr__(self, "_ngs_psf_identity", identity)
+        object.__setattr__(self, "_ngs_psf_fingerprint", fingerprint)
 
     @property
     def _pupil(self):
@@ -405,10 +407,7 @@ class AnalyticalInputs:
                 full_flux=1.0,
             )
 
-        lookup.cache_identity = (
-            *self._ngs_psf_identity, self.dtype.name,
-            zenith.to_value(u.deg), diameter.to_value(u.m),
-        )
+        lookup.cache_identity = self._ngs_psf_fingerprint
         return lookup
 
     def validate_science_psfs(self, science: PsfPrediction, *, diameter) -> None:

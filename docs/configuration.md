@@ -184,7 +184,7 @@ telescope zenith angle are also required.
 and does not accept `clip` on this path. MASTSEL settings, external flux and
 zeropoint inputs are not used. Unsupported `[hybrid]` fields raise.
 
-A shared INI uses one `ScienceHOPSFPath` for both closed-loop paths.
+A shared INI uses one `ScienceHOPSFPath` for both Analytical and Precomputed inputs.
 `PrecomputedModelPath` points to an Analytical or Calibrated directory
 containing `reconstructor.json`, `covariance.json`, `coma.json` and
 `sensing.json`. Pair it with the matching `NGSMetricsPath` library. The

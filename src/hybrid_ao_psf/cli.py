@@ -20,7 +20,7 @@ _EXECUTION_CHOICES = {
     "precision": ("float32", "float64"),
 }
 _DEFAULTS_KEYS = {
-    "cache": {"ram_bytes", "disk_bytes", "disk_path"},
+    "cache": {"ram_bytes", "disk_bytes", "disk_path", "paths"},
     "execution": _EXECUTION_CHOICES.keys(),
 }
 
@@ -63,6 +63,77 @@ def _execution_options(arguments, defaults, path):
                 raise ValueError(f"{path}: execution.{name} must be one of {', '.join(choices)}")
             options[name] = value
     return options
+
+
+def _cli_disk_paths(arguments, parser):
+    paths = []
+    for values in arguments.disk_cache:
+        if len(values) not in (2, 3):
+            parser.error("--disk-cache expects PATH RETENTION [MAX_BYTES]")
+        path, retention, *budget = values
+        settings = {"path": path, "retention": retention}
+        if budget:
+            try:
+                settings["max_disk_bytes"] = int(budget[0])
+            except ValueError:
+                parser.error("--disk-cache MAX_BYTES must be an integer")
+        paths.append(settings)
+    return paths
+
+
+def _ordered_disk_cache(settings, base_directory, source, ram_options):
+    try:
+        from ao_core.models import DiskCachePath
+    except ImportError as exc:
+        raise RuntimeError("Ordered disk cache paths require AO Core's DiskCachePath") from exc
+
+    if not isinstance(settings, list) or not settings:
+        raise ValueError(f"{source}: cache.paths must be a nonempty array of tables")
+    paths = []
+    for index, item in enumerate(settings, start=1):
+        path = item.get("path") if isinstance(item, dict) else None
+        if not isinstance(path, str) or not path.strip():
+            raise ValueError(f"{source}: disk cache path {index} requires a nonempty path string")
+        options = dict(item, path=base_directory / Path(path).expanduser())
+        try:
+            paths.append(DiskCachePath(**options))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{source}: disk cache path {index}: {exc}") from exc
+    return DiskCache(paths=paths, **ram_options)
+
+
+def _cache_options(arguments, defaults, defaults_directory, parser):
+    ram_limit = arguments.ram_cache_bytes
+    if ram_limit is None:
+        ram_limit = defaults.get("ram_bytes")
+    ram_options = {} if ram_limit is None else {"max_bytes": ram_limit}
+    single_path_override = arguments.disk_cache_path is not None or arguments.disk_cache_bytes is not None
+    if arguments.disk_cache:
+        if single_path_override:
+            parser.error("--disk-cache cannot be combined with --disk-cache-path or --disk-cache-bytes")
+        paths = _cli_disk_paths(arguments, parser)
+        return _ordered_disk_cache(paths, Path.cwd(), "--disk-cache", ram_options)
+
+    defaults_path = defaults_directory / _DEFAULTS_FILE
+    if "paths" in defaults and not single_path_override:
+        if "disk_path" in defaults or "disk_bytes" in defaults:
+            raise ValueError(f"{defaults_path}: choose either cache.paths or cache.disk_path and cache.disk_bytes")
+        return _ordered_disk_cache(defaults["paths"], defaults_directory, defaults_path, ram_options)
+
+    disk_limit = arguments.disk_cache_bytes
+    if disk_limit is None:
+        disk_limit = defaults.get("disk_bytes")
+    disk_path = arguments.disk_cache_path
+    if disk_path is None and "disk_path" in defaults:
+        path_value = defaults["disk_path"]
+        if not isinstance(path_value, str) or not path_value:
+            raise ValueError(f"{defaults_path}: disk_path must be a nonempty string")
+        disk_path = defaults_directory / Path(path_value).expanduser()
+    if (disk_path is None) != (disk_limit is None):
+        parser.error("--disk-cache-path and --disk-cache-bytes must be supplied together")
+    if disk_path is not None:
+        return DiskCache(path=disk_path, max_disk_bytes=disk_limit, **ram_options)
+    return None if ram_limit is None else RamCache(**ram_options)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -121,33 +192,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     cache_arguments.add_argument(
         "--disk-cache-path", type=Path, help="directory for shared disk cache entries"
     )
+    cache_arguments.add_argument(
+        "--disk-cache", action="append", nargs="+", metavar="SETTING",
+        help="PATH RETENTION [MAX_BYTES]. Repeat to set disk lookup order.",
+    )
     arguments = parser.parse_args(argv)
     try:
         defaults_directory, defaults = _read_defaults()
         defaults_path = defaults_directory / _DEFAULTS_FILE
         execution = _execution_options(arguments, defaults.get("execution", {}), defaults_path)
-        cache_defaults = defaults.get("cache", {})
-        ram_limit = arguments.ram_cache_bytes
-        if ram_limit is None:
-            ram_limit = cache_defaults.get("ram_bytes")
-        disk_limit = arguments.disk_cache_bytes
-        if disk_limit is None:
-            disk_limit = cache_defaults.get("disk_bytes")
-        disk_path = arguments.disk_cache_path
-        if disk_path is None and "disk_path" in cache_defaults:
-            path_value = cache_defaults["disk_path"]
-            if not isinstance(path_value, str) or not path_value:
-                raise ValueError(f"{defaults_path}: disk_path must be a nonempty string")
-            disk_path = defaults_directory / Path(path_value).expanduser()
-        if (disk_path is None) != (disk_limit is None):
-            parser.error("--disk-cache-path and --disk-cache-bytes must be supplied together")
-
-        cache = None
-        if disk_path is not None and disk_limit is not None:
-            ram_options = {} if ram_limit is None else {"max_bytes": ram_limit}
-            cache = DiskCache(path=disk_path, max_disk_bytes=disk_limit, **ram_options)
-        elif ram_limit is not None:
-            cache = RamCache(max_bytes=ram_limit)
+        cache = _cache_options(arguments, defaults.get("cache", {}), defaults_directory, parser)
         run_configuration(
             arguments.configuration,
             ho_model=arguments.ho_model,

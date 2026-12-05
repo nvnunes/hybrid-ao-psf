@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 
 import numpy as np
 from ao_core.models.config import AtmosphereConfig
@@ -39,7 +40,7 @@ from ..fitted.covariance import (
     CovarianceFunctions,
     load_covariance_calibration,
 )
-from ..fitted.files import CalibrationFile
+from ..fitted.files import CalibrationFile, _digest
 from ..fitted.fourier import FittedFourierTables
 from ..fitted.reconstructor import (
     ReconstructorNoiseModel,
@@ -161,6 +162,16 @@ class PrecomputedInputs:
         """Use the fitted providers' evaluation precision for the loop solve."""
         return self.dtype
 
+    @cached_property
+    def _fourier_centroid_error_fingerprint(self):
+        if self.noise_model != "fourier" or self.fourier_tables is None:
+            return None
+        try:
+            return _digest(self.fourier_tables.path)
+        except FileNotFoundError:
+            # An eagerly loaded model can still evaluate after its file is removed.
+            return None
+
     def bind(self, zenith_angle, *, debug=False):
         """Bind one observation to the fitted lookups used by AO Core."""
         return _FittedLoLookup(self, _angle(zenith_angle, dtype=self.dtype), debug)
@@ -174,6 +185,14 @@ class _FittedLoLookup:
         self.zenith = zenith
         self.debug = debug
         self.noise_model = products.noise_model
+
+    @property
+    def cache_identity(self):
+        return self.products._fourier_centroid_error_fingerprint
+
+    @property
+    def calculation_dtype(self):
+        return self.products.calculation_dtype
 
     def lookup_lo_inputs(self, *, family, ngs_positions, ngs_magnitudes):
         products = self.products

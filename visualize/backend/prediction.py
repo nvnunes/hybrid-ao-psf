@@ -15,7 +15,7 @@ from ao_core.stats import compute_psf_stats
 from astropy import units as u
 
 from hybrid_ao_psf import (
-    ClosedLoopModel,
+    AOCorePsfModel,
     ComaResponseModel,
     HybridRequest,
     PsfInterpolator,
@@ -149,7 +149,7 @@ def _density(distribution):
 class Profile:
     """A loaded precomputed model and the coverage exposed to the browser."""
 
-    model: ClosedLoopModel
+    model: AOCorePsfModel
     coverage: dict
 
     @classmethod

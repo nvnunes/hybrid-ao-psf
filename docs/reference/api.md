@@ -12,7 +12,7 @@
   [fit their retained arrays](#hybrid_ao_psf.fit_analytical_inputs).
 - Build Fourier tables from [Analytical detector draws](#hybrid_ao_psf.sample_analytical_fourier)
   or [Calibrated sensing telemetry](#hybrid_ao_psf.fit_calibrated_fourier).
-- Evaluate [closed-loop low-order motion](#hybrid_ao_psf.ClosedLoopModel)
+- Evaluate [low-order motion with AO Core](#hybrid_ao_psf.AOCorePsfModel)
   or [simulate the final science PSFs](#hybrid_ao_psf.simulate).
 - Run [one configured simulation](#hybrid_ao_psf.run_configuration) and
   [load its HDF5 result](#hybrid_ao_psf.load_result).

@@ -1,8 +1,8 @@
 # Hybrid AO PSF
 
 Hybrid AO PSF produces adaptive-optics science PSFs from interpolated
-high-order PSFs and low-order image motion. Choose MASTSEL or closed-loop
-prediction with analytical or precomputed inputs. Run standalone through
+high-order PSFs and low-order image motion. Choose MASTSEL or AO Core
+with analytical or precomputed inputs. Run standalone through
 the CLI or use the Python API from an orchestration system.
 
 The package provides immutable request and result contracts, two reusable

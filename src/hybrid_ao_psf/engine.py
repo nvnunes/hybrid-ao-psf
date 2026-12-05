@@ -29,7 +29,7 @@ from numpy.typing import DTypeLike
 
 from ._units import quantity_value
 from ._validation import validate_psf_dtype
-from .closed_loop.model import ClosedLoopModel
+from .ao_core.model import AOCorePsfModel
 from .contracts import (
     CTOT_PSD_TOLERANCE_NM2,
     CovarianceDiagnostics,
@@ -50,7 +50,7 @@ from .contracts import (
     _psd_valid_mask,
 )
 from .mastsel.model import (
-    MastselModel,
+    MastselPsfModel,
     _capture_mastsel,
     _collect_mastsel_statistics,
     _compute_mastsel_ctot,
@@ -65,22 +65,22 @@ from .mastsel.model import (
 
 def _validate_simulation_inputs(
     request: HybridRequest,
-    lo_model: MastselModel | ClosedLoopModel,
+    lo_model: MastselPsfModel | AOCorePsfModel,
 ) -> None:
     """Check the observation against the selected model before evaluation."""
     if not isinstance(request, HybridRequest):
         raise TypeError("request must be a HybridRequest.")
-    if not isinstance(lo_model, (MastselModel, ClosedLoopModel)):
+    if not isinstance(lo_model, (MastselPsfModel, AOCorePsfModel)):
         raise TypeError(
-            "lo_model must be a MastselModel or ClosedLoopModel."
+            "lo_model must be a MastselPsfModel or AOCorePsfModel."
         )
     if request.atmosphere is not None and not lo_model.accepts_observation_atmosphere:
         raise ValueError(f"{type(lo_model).__name__} does not accept a per-observation atmosphere.")
     if request.ngs_photons_per_frame is not None:
-        if not isinstance(lo_model, ClosedLoopModel) or not lo_model.inputs.accepts_photon_counts:
+        if not isinstance(lo_model, AOCorePsfModel) or not lo_model.inputs.accepts_photon_counts:
             raise ValueError("Only the analytical model accepts ngs_photons_per_frame.")
         return
-    if isinstance(lo_model, MastselModel):
+    if isinstance(lo_model, MastselPsfModel):
         if request.ngs_magnitude is not None and lo_model.ngs_magnitude_zeropoint is None:
             raise ValueError("MASTSEL magnitudes require ngs_magnitude_zeropoint in the model configuration.")
     elif request.ngs_magnitude is None:
@@ -94,7 +94,7 @@ def _prepare_observation(request, model):
     Use the provider's precision for physical coordinates. Analytical
     calculations use float64 independently of image/output precision.
     """
-    if isinstance(model, ClosedLoopModel):
+    if isinstance(model, AOCorePsfModel):
         dtype = model.inputs.calculation_dtype
     else:
         dtype = model.dtype
@@ -119,7 +119,7 @@ def _prepare_observation(request, model):
 def _simulate_mastsel(
     request: HybridRequest,
     science: PsfPrediction,
-    model: MastselModel,
+    model: MastselPsfModel,
     diagnostics_level: DiagnosticsLevel,
     requested_outputs: frozenset[HybridOutput],
 ) -> HybridResult:
@@ -170,7 +170,7 @@ def _simulate_mastsel(
     )
 
 
-def _predict_mastsel(request: HybridRequest, model: MastselModel) -> _MastselPrediction:
+def _predict_mastsel(request: HybridRequest, model: MastselPsfModel) -> _MastselPrediction:
     """Evaluate and condition MASTSEL covariance at the requested precision."""
     metrics = model._evaluate_ngs_metrics(request)
     parser = model._observation_ini(request)
@@ -263,10 +263,10 @@ def _predict_mastsel_ctot(
     return ctot_raw, angle_to_wavefront_scale
 
 
-# Closed-loop simulation
+# AO Core simulation
 
 
-def _simulate_closed_loop(
+def _simulate_ao_core(
     request, science_psfs, model, diagnostics_level, requested_outputs, exposures
 ):
     """Bind the Hybrid providers and adapt the shared AO Core result."""
@@ -282,7 +282,7 @@ def _simulate_closed_loop(
         debug=debug,
     )
     source = _bind_science_ho(request, science_psfs, model, full_request.config, fitted)
-    full_outputs = _closed_loop_outputs(debug, requested_outputs)
+    full_outputs = _ao_core_outputs(debug, requested_outputs)
     full_psf = FullPsfModel(
         model="full", backend=model.backend, precision=model.precision, cache=model.cache,
     )
@@ -292,7 +292,7 @@ def _simulate_closed_loop(
         requested_outputs=tuple(full_outputs),
         include_uncertainty=exposures is not None,
     )
-    return _closed_loop_result(request, model, fitted, prediction, diagnostics_level, requested_outputs)
+    return _ao_core_result(request, model, fitted, prediction, diagnostics_level, requested_outputs)
 
 
 def _bind_science_ho(request, science_psfs, model, config, fitted):
@@ -318,7 +318,7 @@ def _bind_science_ho(request, science_psfs, model, config, fitted):
     return source
 
 
-def _closed_loop_outputs(debug, requested_outputs):
+def _ao_core_outputs(debug, requested_outputs):
     full_outputs = [FullPsfOutput.LO_COVARIANCE]
     if debug or "psfs_ho" in requested_outputs:
         full_outputs.append(FullPsfOutput.SCIENCE_HO)
@@ -331,7 +331,7 @@ def _closed_loop_outputs(debug, requested_outputs):
     return tuple(full_outputs)
 
 
-def _closed_loop_result(request, model, fitted, prediction, diagnostics_level, requested_outputs):
+def _ao_core_result(request, model, fitted, prediction, diagnostics_level, requested_outputs):
     debug = diagnostics_level is DiagnosticsLevel.DEBUG
     covariance = prediction.lo_covariance
     ho = prediction.science_ho
@@ -553,7 +553,7 @@ def simulate(
     request: HybridRequest,
     science_psfs: PsfProvider | None = None,
     *,
-    lo_model: MastselModel | ClosedLoopModel,
+    lo_model: MastselPsfModel | AOCorePsfModel,
     diagnostics: DiagnosticsLevel | str = DiagnosticsLevel.NONE,
     requested_outputs: Iterable[HybridOutput] = (),
     exposures: u.Quantity | None = None,
@@ -571,12 +571,12 @@ def simulate(
             inputs accept magnitudes or incident photon counts per frame.
         science_psfs: Supply a provider here for a single observation when the
             model has no bound science source.
-        lo_model: Configured MASTSEL or closed-loop model, including its NGS
+        lo_model: Configured `MastselPsfModel` or `AOCorePsfModel`, including its NGS
             provider and photometry settings.
         diagnostics: Optional data to retain. Use "none", "validation" or "debug".
         requested_outputs: Additional in-memory result fields to return. Select any of
             "psfs_ho", "displacement_distribution" and "error_breakdown".
-            The four-term error breakdown requires a closed-loop model.
+            The four-term error breakdown requires an `AOCorePsfModel`.
         exposures: Optional whole-frame durations for in-memory sampling
             uncertainty with analytical or precomputed LO inputs. Use a resolved
             physical AO configuration that matches any fitted products.
@@ -593,17 +593,17 @@ def simulate(
     diagnostics_level = DiagnosticsLevel(diagnostics)
     requested_outputs = _checked_outputs(requested_outputs)
     _validate_simulation_inputs(request, lo_model)
-    if isinstance(lo_model, MastselModel) and "error_breakdown" in requested_outputs:
-        raise ValueError("error_breakdown requires a closed-loop model.")
+    if isinstance(lo_model, MastselPsfModel) and "error_breakdown" in requested_outputs:
+        raise ValueError("error_breakdown requires an AOCorePsfModel.")
     request = _prepare_observation(request, lo_model)
-    if isinstance(lo_model, MastselModel):
+    if isinstance(lo_model, MastselPsfModel):
         if exposures is not None:
             raise ValueError("MASTSEL does not support sampling uncertainty.")
         science = lo_model._evaluate_science_psfs(request, science_psfs)
         return _simulate_mastsel(
             request, science, lo_model, diagnostics_level, requested_outputs
         )
-    return _simulate_closed_loop(
+    return _simulate_ao_core(
         request, science_psfs, lo_model, diagnostics_level, requested_outputs, exposures,
     )
 
@@ -620,13 +620,13 @@ def simulate_batch(
     requests: Sequence[HybridRequest],
     science_psfs: PsfProvider | None = None,
     *,
-    lo_model: ClosedLoopModel,
+    lo_model: AOCorePsfModel,
     diagnostics: DiagnosticsLevel | str = DiagnosticsLevel.NONE,
     requested_outputs: Iterable[HybridOutput] = (),
     exposures: Sequence[u.Quantity] | None = None,
     max_buffer_bytes: int | None = None,
 ) -> tuple[HybridResult, ...]:
-    """Predict ordered, compatible closed-loop observations in one AO Core call.
+    """Predict compatible observations in one AO Core call, in request order.
 
     Use one loaded model and the same zenith angle for all observations.
     Each Hybrid request supplies one wavelength, its science field and its
@@ -640,8 +640,8 @@ def simulate_batch(
     `max_buffer_bytes`. An oversized batch raises `MemoryError` before
     execution with the estimated bytes and limit.
     """
-    if not isinstance(lo_model, ClosedLoopModel):
-        raise TypeError("simulate_batch requires a closed-loop model")
+    if not isinstance(lo_model, AOCorePsfModel):
+        raise TypeError("simulate_batch requires an AOCorePsfModel")
     requests = tuple(requests)
     if not requests:
         raise ValueError("Supply one or more Hybrid requests")
@@ -691,7 +691,7 @@ def simulate_batch(
     predictions = full_psf.predict(
         full_request,
         inputs=FullPsfInputs(science_ho=source, science_ho_shape=shape, ngs_ho=ngs_ho, lo=fitted),
-        requested_outputs=_closed_loop_outputs(debug, requested_outputs),
+        requested_outputs=_ao_core_outputs(debug, requested_outputs),
         include_uncertainty=exposures is not None,
         max_buffer_bytes=max_buffer_bytes,
     )
@@ -711,7 +711,7 @@ def simulate_batch(
                 debug_lookups[key] = lookup
             lookup = debug_lookups[key]
         results.append(
-            _closed_loop_result(request, lo_model, lookup, prediction, diagnostics_level, requested_outputs)
+            _ao_core_result(request, lo_model, lookup, prediction, diagnostics_level, requested_outputs)
         )
     return tuple(results)
 

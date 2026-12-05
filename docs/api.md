@@ -17,9 +17,9 @@ The analytical path uses float64 for physical inputs and calculation.
 `DEFAULT_LO_MODEL` is the model name for callers that make model selection optional.
 Its value is `"mastsel"`.
 
-Pass a `MastselModel` or `ClosedLoopModel` as `lo_model`
+Pass a `MastselPsfModel` or `AOCorePsfModel` as `lo_model`
 to `simulate()`.
-`MastselModel` holds the INI text, NGS metric provider, non-PSD policy and
+`MastselPsfModel` holds the INI text, NGS metric provider, non-PSD policy and
 optional covariance correction. For magnitude inputs, configure the model
 with a positive `ngs_magnitude_zeropoint` in `photon / (m2 s)`. The engine uses
 `telescope.TelescopeDiameter`, the first `sensor_LO.NumberLenslets` value,
@@ -38,9 +38,9 @@ Coordinates, Ctot axes, and PSF image orientation follow the
 To reuse a science HO library, supply `science_psfs` implementing `PsfProvider`
 when constructing the model and call `simulate(request, lo_model=model)` for
 each observation. For a single observation, `simulate()` can take the provider
-directly when the model has no bound science source. A `MastselModel`
+directly when the model has no bound science source. A `MastselPsfModel`
 accepts `ngs_metrics` implementing `PsfMetricProvider`. Use
-`MastselModel.from_metric_file()` to have the model load a saved interpolator
+`MastselPsfModel.from_metric_file()` to have the model load a saved interpolator
 and evaluate it at each observation’s active NGS positions. These contracts
 define the requested coordinates and the returned images or metrics.
 The source of the data belongs to the implementation. Both contracts expose
@@ -65,10 +65,10 @@ save explicitly.
 See [Calibration](calibration.md#calibration-from-hdf5) for the file-backed
 workflow, physical conventions and model contracts.
 
-## Closed-Loop Model
+## AO Core PSF Model
 
 Use `load_model_configuration()` and `load_model()` to construct a
-`ClosedLoopModel`. The `analytical` selector calculates the inputs from NGS HO
+`AOCorePsfModel`. The `analytical` selector calculates the inputs from NGS HO
 images and the physical system. The `precomputed` selector evaluates fitted
 products and NGS HO metrics.
 
@@ -142,12 +142,12 @@ Use `save_result()` to save the science output and diagnostics of a
 
 Call `simulate(request, lo_model=model)` with a bound science provider. A
 model constructed without one can take `science_psfs=provider` in
-`simulate()`. For closed-loop prediction, pass a resolved AO Core
+`simulate()`. With `AOCorePsfModel`, pass a resolved AO Core
 `ho_configuration` to `load_model()` to calculate HO images whose provider
 is omitted. Hybrid binds the sources and calls AO Core for prediction,
 then adapts the covariance, jitter and diagnostics to `HybridResult`.
 
-For calculated and precomputed closed-loop predictions, pass whole-frame
+With Analytical or Precomputed inputs, pass whole-frame
 durations up to 20 s to `simulate(exposures=...)` and read
 `result.uncertainty` in memory. AO Core uses the same mean PSFs and solved
 LO control for every requested duration. Supply the physical inputs in
@@ -175,7 +175,7 @@ guide-star solutions can be reused when workers load the same NGS PSF
 file revision. Batch preflight applies its own execution buffer budget.
 
 Use `simulate_batch()` for observations at the same zenith angle with
-one loaded closed-loop model. Each request supplies its own asterism,
+one loaded `AOCorePsfModel`. Each request supplies its own asterism,
 science positions and wavelength. The science source options are the same
 as for `simulate()`. When supplied, a shared science provider receives one
 query per wavelength for all distinct science positions in the batch.
@@ -217,7 +217,7 @@ headroom for loaded products, provider-sized inputs and numeric library overhead
 
 ### Covariance Corrections
 
-Set `MastselModel.ctot_correction` to a `HybridCtotCorrection` to replace the
+Set `MastselPsfModel.ctot_correction` to a `HybridCtotCorrection` to replace the
 field-wide baseline covariance before conditioning and Gaussian blur. The callable receives
 `(Nscience, 2, 2)` unconditioned Ctot in `nm2` and a `HybridCtotContext`.
 Return a new Quantity convertible to `nm2` with the same shape/order, or `None`
@@ -239,7 +239,7 @@ First generate the PSFs and build the interpolators for the
 ```python
 from hybrid_ao_psf import (
     HybridCtotCorrection,
-    MastselModel,
+    MastselPsfModel,
     load_configuration,
     load_psf_interpolator,
     simulate,
@@ -247,7 +247,7 @@ from hybrid_ao_psf import (
 
 configuration = load_configuration("examples/mastsel/hybrid.ini", lo_model="mastsel")
 correction = HybridCtotCorrection(apply=lambda ctot, context: 2 * ctot)
-model = MastselModel.from_metric_file(
+model = MastselPsfModel.from_metric_file(
     mastsel_ini=configuration.mastsel_ini,
     ngs_metric_file=configuration.ngs_metric_file,
     science_psfs=load_psf_interpolator(configuration.science_psf_file),
@@ -285,10 +285,10 @@ and converts the polar source positions to a Cartesian observation request. See
 
 `load_model(configuration, precision=...)` uses the configured input libraries
 and the selected model. A resolved `ho_configuration` allows AO Core to
-generate omitted HO images on the closed-loop path. Reuse the loaded model
+generate missing science or guide-star HO images. Reuse the loaded model
 for successive calls to `simulate(request, lo_model=model)`. Each call
 solves LO for its observation. The CPU default is `configuration.dtype`.
-For closed-loop prediction, `load_model(configuration, backend="mps")`
+For `AOCorePsfModel`, `load_model(configuration, backend="mps")`
 passes MPS to AO Core and uses float32. An explicit `precision` on MPS must
 be float32. MASTSEL uses CPU.
 
@@ -300,7 +300,7 @@ the same way.
 Load the model configuration once with
 `load_model_configuration(ini, lo_model=…)`, then call
 `model = load_model(configuration)`. Use `simulate_batch(requests, lo_model=model)`
-for compatible closed-loop observations and `simulate(request, lo_model=model)`
+for compatible observations using `AOCorePsfModel` and `simulate(request, lo_model=model)`
 for one observation. For MASTSEL and the analytical path, set
 `MagnitudeZeropoint` in `[sources_LO]`.
 The analytical path exposes this value on the bound model
@@ -345,41 +345,50 @@ The command calls `run_configuration()`, which captures the extra file
 fields during the same calculation that produces the in-memory result.
 
 Analytical and Precomputed LO runs can share preparation across invocations
-with a disk-backed cache.
-
-```bash
-hybrid-ao-psf path/to/simulation.ini \
-  --output results/hybrid.h5 \
-  --ram-cache-bytes 0 \
-  --disk-cache-path /path/to/cache \
-  --disk-cache-bytes 20000000000
-```
-
-Use a different `--output` on repeat runs. Eligible preparations reach
-disk when evicted from RAM or when larger than the RAM budget. The example
-sets the RAM budget to zero for disk-only retention. The default RAM budget
-is 4 GB for disk-backed runs. On its own, `--ram-cache-bytes` enables a cache
-for the current process. Relative cache paths passed by flag resolve against
-the working directory. [AO Core disk cache guide](https://github.com/nvnunes/ao-core/blob/main/docs/scientific-models.md#sharing-preparations-across-workers)
-
-To set defaults for a project, put a `.hybrid-ao-psf.toml` file in the project
-directory.
+with an AO Core disk cache. Set cache defaults in the nearest
+`.hybrid-ao-psf.toml` in the working directory or its parents.
 
 ```toml
 [cache]
 ram_bytes = 4_000_000_000
-disk_bytes = 20_000_000_000
-disk_path = "/path/to/cache"
+
+[[cache.paths]]
+path = "/local/ao-cache/shared"
+retention = "readonly"
+
+[[cache.paths]]
+path = "/local/ao-cache/run"
+retention = "lru"
+max_disk_bytes = 8_000_000_000
 ```
 
-The CLI checks the working directory and then its parents and reads the
-nearest file. An explicit flag overrides its corresponding default. Relative
-`disk_path` values resolve from the directory containing the defaults file.
-The disk path and limit can come from either source as long as both are set
-after applying overrides. Use cache defaults in folders for Analytical or
-Precomputed LO runs. A MASTSEL invocation with cache settings raises an
-error. With neither cache flags nor cache defaults, the CLI runs without
-a cache.
+AO Core searches disk paths in list order after checking RAM. A
+`readonly` path reads an existing directory. At most one path can be writable.
+Writable paths use `warmup` or `lru` and require `max_disk_bytes`.
+Eligible entries spill to that path when evicted from RAM or when larger
+than the RAM budget. [AO Core disk cache guide](https://github.com/nvnunes/ao-core/blob/main/docs/scientific-models.md#sharing-preparations-across-workers)
+
+Override the disk path list by repeating `--disk-cache PATH RETENTION
+[MAX_BYTES]` in lookup order. Supply the byte limit for each writable path.
+
+```bash
+hybrid-ao-psf path/to/simulation.ini \
+  --output results/hybrid.h5 \
+  --disk-cache /local/ao-cache/shared readonly \
+  --disk-cache /local/ao-cache/trial lru 8000000000
+```
+
+Relative TOML paths resolve from the defaults file. Relative CLI paths
+resolve from the working directory. `--ram-cache-bytes` overrides the RAM
+budget independently. The default for disk-backed runs is 4 GB, and zero
+sends eligible entries directly to the writable disk path.
+
+For one LRU path, `disk_path` and `disk_bytes` are shorthand in TOML, with
+matching `--disk-cache-path` and `--disk-cache-bytes` flags. Supply both
+values after overrides and use one disk configuration form per source.
+On its own, `--ram-cache-bytes` enables a cache for the current process.
+With no cache settings, the CLI runs without a cache. A MASTSEL invocation
+with cache settings raises an error.
 
 A defaults file can also set execution options. For example, a benchmark
 folder can select MPS and save validation diagnostics.

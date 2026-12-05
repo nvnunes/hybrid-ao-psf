@@ -4,11 +4,12 @@ import json
 import subprocess
 import sys
 from dataclasses import replace
+from hashlib import sha256
 
 import h5py
 import numpy as np
 import pytest
-from ao_core.models import FullPsfModel, RamCache
+from ao_core.models import DiskCache, DiskCachePath, FullPsfModel, RamCache
 from ao_core.models.config import AtmosphereConfig
 from ao_core.models.lo import (
     CentroidErrorFourierTable,
@@ -21,7 +22,7 @@ from hybrid_ao_psf import (
     HybridRequest,
     LowOrderDistribution,
     LowOrderModel,
-    MastselModel,
+    MastselPsfModel,
     PsfPrediction,
     PsfSamples,
     build_psf_interpolator,
@@ -277,7 +278,7 @@ def test_calibrated_gaussian_selects_sensing_by_ngs_count(synthetic, indices):
 def test_precomputed_batch_preserves_single_star_family_and_field_order(
     synthetic, monkeypatch,
 ):
-    from hybrid_ao_psf.closed_loop.precomputed import _FittedLoLookup
+    from hybrid_ao_psf.ao_core.precomputed import _FittedLoLookup
 
     baseline, record = synthetic
     response = baseline.inputs.sensing.response
@@ -364,7 +365,7 @@ def test_model_selection_is_explicit(synthetic):
     model, record = synthetic
     source = Science(np.float64)
     req = request(record, [0])
-    mastsel = MastselModel(mastsel_ini="[telescope]", ngs_metrics=model.inputs.ngs_metrics)
+    mastsel = MastselPsfModel(mastsel_ini="[telescope]", ngs_metrics=model.inputs.ngs_metrics)
 
     with pytest.raises(TypeError, match="lo_model"):
         simulate(req, source)
@@ -554,7 +555,7 @@ def configured(synthetic, tmp_path):
     return ini
 
 
-def test_closed_loop_uses_science_full_flux_from_artifact(configured):
+def test_ao_core_uses_science_full_flux_from_artifact(configured):
     config = load_configuration(configured, lo_model="precomputed")
     baseline = simulate_configuration(config, requested_outputs=("psfs_ho",))
     science_path = config.science_psf_file
@@ -619,7 +620,7 @@ def test_precomputed_single_gaussian_debug_roundtrip(configured, tmp_path):
     np.testing.assert_array_equal(restored.psfs, result.psfs)
 
 
-def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path):
+def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path, monkeypatch):
     science_path = tmp_path / "science.pkl"
     science = load_psf_interpolator(science_path)
     save_psf_interpolator(
@@ -685,9 +686,43 @@ def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path):
     np.testing.assert_array_equal(load_result(output).psfs, saved.psfs)
     np.testing.assert_array_equal(saved.psfs, result.psfs)
 
+    working = DiskCachePath(path=tmp_path / "working", retention="lru", max_disk_bytes=1_000_000)
+    cache = DiskCache(paths=(working,))
+    ordinary = simulate(default.request, lo_model=load_model(default, cache=cache))
+    np.testing.assert_array_equal(ordinary.psfs, result.psfs)
+    assert cache.size_bytes == cache.disk_size_bytes == 0
+
+    warmup = DiskCachePath(path=tmp_path / "warmup", retention="warmup", max_disk_bytes=1_000_000)
+    seed = DiskCache(paths=(warmup,), max_bytes=0)
+    simulate(default.request, lo_model=load_model(default, cache=seed))
+    assert len(list(warmup.path.glob("*.prepared"))) == 1
+
+    _, first, *_ = default.request.science_positions
+    subset = replace(default.request, science_positions=first[None])
+    readonly = replace(warmup, retention="readonly", max_disk_bytes=None)
+    reader = DiskCache(paths=(readonly, working))
+    model = load_model(default, cache=reader)
+    provider = model.inputs.bind(default.request.zenith_angle)
+    assert provider.cache_identity == sha256(path.read_bytes()).hexdigest()
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("a warmed prediction rebuilt the Fourier noise OTF")
+
+    with monkeypatch.context() as patches:
+        patches.setattr(FourierCentroidErrorDistribution, "noise_otf", unexpected)
+        loaded = simulate(subset, lo_model=model)
+        assert reader.size_bytes > 0
+        patches.setattr(reader, "_load", unexpected)
+        repeated = simulate(subset, lo_model=model)
+    np.testing.assert_array_equal(loaded.psfs, result.psfs[1:2])
+    np.testing.assert_array_equal(repeated.psfs, loaded.psfs)
+    assert reader.disk_size_bytes == 0
+
     checksum = config.prediction_inputs_checksum()
     with h5py.File(path, "r+") as bank:
         bank.attrs["tag"] = "changed"
+    changed_provider = load_model(default).inputs.bind(default.request.zenith_angle)
+    assert changed_provider.cache_identity != provider.cache_identity
     assert config.prediction_inputs_checksum() != checksum
     assert gaussian.prediction_inputs_checksum() == gaussian_checksum
     with pytest.raises(TypeError, match="Saved Fourier results"):
@@ -708,7 +743,7 @@ def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path):
 
 
 
-def test_closed_loop_passes_backend_and_precision_to_ao_core(configured, monkeypatch):
+def test_simulate_passes_backend_and_precision_to_ao_core(configured, monkeypatch):
     config = load_configuration(configured, lo_model="precomputed", dtype=np.float64)
     # This fixture supplies both science HO images and precomputed LO inputs.
     monkeypatch.setattr("ao_core.models.ho._model.require_mps", lambda: None)
@@ -1097,6 +1132,87 @@ def test_cli_disk_cache_flags_override_defaults(tmp_path, monkeypatch):
     assert cache.directory == run_directory / "override"
     assert cache.max_disk_bytes == 3000
     assert cache.max_bytes == 1000
+
+
+def test_cli_disk_cache_list_replaces_toml_and_preserves_lookup_order(tmp_path, monkeypatch):
+    from hybrid_ao_psf import cli
+
+    (tmp_path / ".hybrid-ao-psf.toml").write_text(
+        """
+[cache]
+ram_bytes = 5000
+
+[[cache.paths]]
+path = "toml-first"
+retention = "readonly"
+
+[[cache.paths]]
+path = "toml-second"
+retention = "readonly"
+"""
+    )
+    run_directory = tmp_path / "run"
+    run_directory.mkdir()
+    entries = {
+        tmp_path / "toml-first": "toml-first",
+        tmp_path / "toml-second": "toml-second",
+        run_directory / "cli-first": "cli-first",
+        run_directory / "cli-second": "cli-second",
+    }
+
+    def lookup(cache, entry_name, value):
+        return cache.get_or_compute((entry_name,), lambda: value, policy="ram_and_disk")
+
+    for path, value in entries.items():
+        seed = DiskCache(path=path, max_disk_bytes=2000, max_bytes=0)
+        lookup(seed, "priority", value)
+        if value == "toml-first":
+            lookup(seed, "only-in-toml", "toml")
+
+    monkeypatch.chdir(run_directory)
+    caches = []
+    monkeypatch.setattr(cli, "run_configuration", lambda *args, cache, **kwargs: caches.append(cache))
+    arguments = ["simulation.ini", "--output", "result.h5"]
+
+    assert cli.main(arguments) == 0
+    assert cli.main([
+        *arguments,
+        "--disk-cache", "cli-second", "readonly",
+        "--disk-cache", "output-cache", "lru", "2000",
+        "--disk-cache", "cli-first", "readonly",
+        "--ram-cache-bytes", "8000",
+    ]) == 0
+
+    toml, overridden = caches
+    assert toml.max_bytes == 5000
+    assert lookup(toml, "priority", "miss") == "toml-first"
+    assert lookup(toml, "only-in-toml", "miss") == "toml"
+    assert overridden.max_bytes == 8000
+    assert overridden.directory == run_directory / "output-cache"
+    assert lookup(overridden, "priority", "miss") == "cli-second"
+    assert lookup(overridden, "only-in-toml", "miss") == "miss"
+
+
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        (["--disk-cache", "cache"], "expects PATH RETENTION [MAX_BYTES]"),
+        (["--disk-cache", "cache", "warmup", "large"], "MAX_BYTES must be an integer"),
+        (["--disk-cache", "cache", "lru"], "max_disk_bytes must be a positive integer"),
+        (["--disk-cache", "cache", "unknown"], "retention must be"),
+        (
+            ["--disk-cache", "cache", "lru", "1000", "--disk-cache-path", "legacy"],
+            "cannot be combined",
+        ),
+    ],
+)
+def test_cli_rejects_invalid_ordered_disk_cache_flags(tmp_path, monkeypatch, capsys, flags, message):
+    from hybrid_ao_psf.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit):
+        main(["simulation.ini", "--output", "result.h5", *flags])
+    assert message in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("precision_setting", ["", 'precision = "float32"\n'])

@@ -15,7 +15,7 @@ from astropy import units as u
 from hybrid_ao_psf import (
     HybridCtotCorrection,
     HybridRequest,
-    MastselModel,
+    MastselPsfModel,
     PsfMetricPrediction,
     PsfMetricSamples,
     PsfSamples,
@@ -151,7 +151,7 @@ def test_real_mastsel_engine_matches_retained_hybrid_golden(tmp_path: Path) -> N
     # Compare the compatibility conversion against a direct effective rate.
     configuration = load_configuration(configuration_path, lo_model="mastsel", dtype=np.float64)
     science = load_psf_interpolator(science_path)
-    model = MastselModel(
+    model = MastselPsfModel(
         mastsel_ini=configuration.mastsel_ini,
         ngs_metrics=load_psf_metric_interpolator(ngs_path),
         ngs_magnitude_zeropoint=configuration.ngs_magnitude_zeropoint,

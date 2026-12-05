@@ -13,8 +13,8 @@ from ao_core.models.lo import LoBlurModel
 from astropy import units as u
 
 from hybrid_ao_psf import (
+    AOCorePsfModel,
     CalibrationPhotometry,
-    ClosedLoopModel,
     ComaResponseModel,
     CovarianceCalibrationSettings,
     CovarianceFunctions,
@@ -40,7 +40,7 @@ from hybrid_ao_psf import (
     save_reconstructor_calibration,
     save_sensing_calibration,
 )
-from hybrid_ao_psf.closed_loop.precomputed import PrecomputedInputs
+from hybrid_ao_psf.ao_core.precomputed import PrecomputedInputs
 
 
 def scalar_feedback(feedback):
@@ -201,13 +201,13 @@ def synthetic():
         ngs_metrics=metrics,
         dtype=np.float64,
     )
-    return ClosedLoopModel(inputs=inputs, dtype=np.float64), record
+    return AOCorePsfModel(inputs=inputs, dtype=np.float64), record
 
 
 def _load_lo_only(path, *, dtype=None):
     configuration = load_model_configuration(path, lo_model="precomputed", dtype=dtype)
     inputs = PrecomputedInputs.from_configuration(configuration, dtype=configuration.dtype)
-    return ClosedLoopModel(inputs=inputs, dtype=configuration.dtype)
+    return AOCorePsfModel(inputs=inputs, dtype=configuration.dtype)
 
 
 @pytest.mark.parametrize("indices,expected_tilt_queries", [([0], 1), ([0, 8], 3)])
@@ -543,7 +543,7 @@ def test_precision_immutability_and_input_rejection(synthetic, dtype, indices):
 
 
 
-def test_float32_closed_loop_rejects_guide_positions_that_round_to_one(synthetic):
+def test_float32_ao_core_rejects_guide_positions_that_round_to_one(synthetic):
     model, record = synthetic
     model = model.prepare(dtype=np.float32)
     with pytest.raises(ValueError, match="distinct"):
@@ -768,7 +768,7 @@ def test_prediction_only_builds_debug_diagnostics_when_requested(
         pytest.fail("Prediction built a debug record without a debug request.")
 
     monkeypatch.setattr(
-        "hybrid_ao_psf.closed_loop.precomputed.E2ELowOrderDiagnostics", unexpected_diagnostics
+        "hybrid_ao_psf.ao_core.precomputed.E2ELowOrderDiagnostics", unexpected_diagnostics
     )
     for prediction in (
         model.predict(**query),

@@ -18,7 +18,7 @@ from astropy import units as u
 from hybrid_ao_psf import (
     HybridCtotCorrection,
     HybridRequest,
-    MastselModel,
+    MastselPsfModel,
     NonPsdPolicy,
     PsfMetricPrediction,
     PsfPrediction,
@@ -65,8 +65,8 @@ def _request() -> HybridRequest:
 
 def _model(
     ngs_metrics, *, frame_rate="500.0", loop_gain="0.3", **model_options
-) -> MastselModel:
-    return MastselModel(
+) -> MastselPsfModel:
+    return MastselPsfModel(
         ngs_metrics=ngs_metrics,
         **model_options,
         mastsel_ini=f"""[telescope]
@@ -438,7 +438,7 @@ def test_atmosphere_validation_follows_model_capability(monkeypatch):
     request = replace(_request(), atmosphere=AtmosphereConfig(fried_parameter=0.2 * u.m))
     engine._validate_simulation_inputs(request, model)
 
-    monkeypatch.setattr(MastselModel, "accepts_observation_atmosphere", False)
+    monkeypatch.setattr(MastselPsfModel, "accepts_observation_atmosphere", False)
     with pytest.raises(ValueError, match="does not accept a per-observation atmosphere"):
         engine.simulate(request, lo_model=model, diagnostics="debug")
 
@@ -758,7 +758,7 @@ def test_none_diagnostics_omits_diagnostics(
     np.testing.assert_allclose(
         result.displacement_distribution.covariance.trace(axis1=-2, axis2=-1), result.jitter**2,
     )
-    with pytest.raises(ValueError, match="error_breakdown requires a closed-loop model"):
+    with pytest.raises(ValueError, match="error_breakdown requires an AOCorePsfModel"):
         engine.simulate(
             _request(), science, lo_model=_model(ngs),
             requested_outputs=("error_breakdown",),

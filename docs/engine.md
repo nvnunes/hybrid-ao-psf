@@ -1,8 +1,8 @@
 # Engine
 
 `simulate(request, lo_model=model)` uses the bound science provider or
-a provider passed as `science_psfs=`. A closed-loop model can use AO Core
-HOPC to generate science images with a resolved `ho_configuration`.
+a provider passed as `science_psfs=`. With a resolved `ho_configuration`,
+either model can use AO Core HOPC to generate science images.
 Each observation returns an immutable `HybridResult`. Reuse the model
 to evaluate successive observations with the same providers.
 
@@ -23,7 +23,7 @@ For MASTSEL, one call:
 7. constructs the science result and any requested diagnostics from the
    calculated covariance.
 
-`ClosedLoopModel.predict()` uses AO Core for the low-order displacement
+`AOCorePsfModel.predict()` uses AO Core for the low-order displacement
 distribution at the requested science positions. For full science
 prediction, Hybrid binds the supplied sources to `FullPsfModel.predict()`. Either
 path can use Single Gaussian or Fourier. Analytical also supports
@@ -36,7 +36,7 @@ All paths use the science image's pixel scale, physical x/y axes and the same
 finite-field FFT/crop on a private selected-precision PSF copy. The crop is not renormalized. Energy blurred beyond the retained
 PSF support remains absent from the result.
 
-The optional `MastselModel.ctot_correction` receives baseline Ctot and the
+The optional `MastselPsfModel.ctot_correction` receives baseline Ctot and the
 resolved numerical inputs for the correction. Hybrid owns the MASTSEL instance
 and its temporary configuration through calculation and correction. The
 adapter captures covariance and reconstructor returns during the baseline

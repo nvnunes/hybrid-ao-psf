@@ -107,14 +107,14 @@ and image orientation. The example FITS reader is
 ```python
 from pathlib import Path
 
-from hybrid_ao_psf import MastselModel, PsfFileProvider, simulate
+from hybrid_ao_psf import MastselPsfModel, PsfFileProvider, simulate
 from psf_fits import read_psf_samples
 
 science_psfs = PsfFileProvider(
     files=sorted(Path("samples/science-psfs").glob("*.fits")),
     reader=read_psf_samples,
 )
-model = MastselModel(mastsel_ini=ini_text, ngs_metrics=ngs_interpolator)
+model = MastselPsfModel(mastsel_ini=ini_text, ngs_metrics=ngs_interpolator)
 result = simulate(request, science_psfs, lo_model=model)
 ```
 

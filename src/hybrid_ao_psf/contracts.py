@@ -643,7 +643,7 @@ class HybridResult(_PhysicalRecord):
             order, precision and sampling as `psfs`.
         displacement_distribution: Requested angular distribution applied to
             the science images.
-        error_breakdown: Requested closed-loop error budget, with four radial
+        error_breakdown: Requested AO Core error budget, with four radial
             variance contributions in mas² in science field order.
         uncertainty: Optional in-memory sampling uncertainty from AO Core.
         full_flux: Shared full-plane flux paired with `psfs` and `psfs_ho`.
@@ -736,12 +736,19 @@ def _readonly_array(
     label: str,
     ndim: int,
 ) -> np.ndarray:
-    array = np.array(value, dtype=dtype, copy=True)
+    array = np.asarray(value, dtype=dtype)
     if array.ndim != ndim or any(size == 0 for size in array.shape):
         raise ValueError(f"{label} must be a non-empty {ndim}D array.")
+    owner = array
+    while isinstance(owner, np.ndarray):
+        owner = owner.base
+    if isinstance(owner, bytes):
+        array = array.view()
+    else:
+        array = np.frombuffer(array.tobytes(), dtype=array.dtype).reshape(array.shape)
     if not np.all(np.isfinite(array)):
         raise ValueError(f"{label} must contain only finite values.")
-    return np.frombuffer(array.tobytes(), dtype=array.dtype).reshape(array.shape)
+    return array
 
 
 def _observation_quantity(value, unit, label, *, ndim):

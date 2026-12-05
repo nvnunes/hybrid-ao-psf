@@ -10,7 +10,7 @@ import numpy as np
 from psf_fits import read_psf_samples
 
 from hybrid_ao_psf import (
-    MastselModel,
+    MastselPsfModel,
     PsfFileProvider,
     load_configuration,
     load_psf_interpolator,
@@ -39,7 +39,7 @@ def main(
     )
     saved_psfs = PsfFileProvider(files=files, reader=read_psf_samples)
     interpolated_psfs = load_psf_interpolator(science_interpolator)
-    model = MastselModel.from_metric_file(
+    model = MastselPsfModel.from_metric_file(
         mastsel_ini=configuration.mastsel_ini,
         ngs_metric_file=ngs_metrics,
         dtype=configuration.dtype,

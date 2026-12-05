@@ -1,1 +1,1 @@
-"""Shared closed-loop fitted products and their persistence."""
+"""Fitted inputs for AO Core prediction and their persistence."""

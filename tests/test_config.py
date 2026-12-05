@@ -10,7 +10,7 @@ from ao_core.models.config import AtmosphereConfig
 from astropy import units as u
 
 from hybrid_ao_psf import (
-    MastselModel,
+    MastselPsfModel,
     NonPsdPolicy,
     load_configuration,
     load_model_configuration,
@@ -272,7 +272,7 @@ def test_mastsel_model_parses_once_and_isolates_each_run(tmp_path, monkeypatch):
         return parse(text)
 
     monkeypatch.setattr(mastsel_model, "parse_ini", record_parse)
-    model = MastselModel(
+    model = MastselPsfModel(
         mastsel_ini=configuration.mastsel_ini + "\n[atmosphere]\nSeeing = 0.6\n",
         ngs_magnitude_zeropoint=configuration.ngs_magnitude_zeropoint,
         ngs_metrics=SimpleNamespace(evaluate=lambda **kwargs: None),

@@ -13,7 +13,7 @@ from numpy.typing import DTypeLike
 
 from ._coordinates import _cartesian_to_polar
 from ._version import __version__
-from .closed_loop.model import ClosedLoopModel
+from .ao_core.model import AOCorePsfModel
 from .config import HybridConfiguration, load_configuration
 from .contracts import (
     DiagnosticsLevel,
@@ -24,7 +24,7 @@ from .contracts import (
     LowOrderModel,
 )
 from .engine import _prepare_observation, simulate
-from .mastsel.model import MastselModel
+from .mastsel.model import MastselPsfModel
 from .model import load_model
 from .psf_library import PsfLibrary
 from .result_io import _save_result
@@ -67,7 +67,7 @@ def simulate_configuration(
 
 def _simulation_settings(
     configuration: HybridConfiguration,
-    model: MastselModel | ClosedLoopModel,
+    model: MastselPsfModel | AOCorePsfModel,
     diagnostics: DiagnosticsLevel,
 ) -> dict[str, str]:
     """Record the selected model, original INI and resolved provider paths."""
@@ -88,7 +88,7 @@ def _simulation_settings(
             settings[f"ngs_ho_psf_{ngs_kind}_path"] = str(configuration.ngs_psf_file)
         settings["noise_model"] = configuration.noise_model
         return settings
-    if isinstance(model, MastselModel):
+    if isinstance(model, MastselPsfModel):
         settings["ngs_ho_metric_interpolator_path"] = model._input_files["ngs_metrics"]
         settings["non_psd_policy"] = configuration.non_psd_policy.value
     else:

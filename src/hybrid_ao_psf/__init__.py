@@ -2,8 +2,7 @@
 
 Use run_configuration for a single INI or simulate with reusable providers.
 Build PSF image and metric providers from samples before prediction.
-ClosedLoopModel predicts low-order motion with analytical inputs or
-precomputed fits.
+AOCorePsfModel uses analytical or precomputed low-order inputs.
 """
 
 from ._base_model import BaseModel
@@ -13,12 +12,12 @@ from .analytical.prediction import (
     AnalyticalDiagnostics,
     AnalyticalPrediction,
 )
-from .closed_loop.analytical_fitting import (
+from .ao_core.analytical_fitting import (
     fit_analytical_inputs,
     sample_analytical_inputs,
 )
-from .closed_loop.analytical_fourier import sample_analytical_fourier
-from .closed_loop.model import ClosedLoopModel
+from .ao_core.analytical_fourier import sample_analytical_fourier
+from .ao_core.model import AOCorePsfModel
 from .config import HybridConfiguration, load_configuration, load_model_configuration
 from .contracts import (
     DEFAULT_LO_MODEL,
@@ -161,7 +160,7 @@ from .interpolation import (
     save_psf_metric_interpolator,
     zenith_angle_to_airmass,
 )
-from .mastsel.model import MastselModel
+from .mastsel.model import MastselPsfModel
 from .model import load_model
 from .psf_files import PsfFileProvider
 from .psf_library import PsfLibrary, save_psf_library
@@ -176,7 +175,7 @@ __all__ = [  # noqa: RUF022
     "LowOrderModel",
     "DEFAULT_LO_MODEL",
     "BaseModel",
-    "MastselModel",
+    "MastselPsfModel",
     "NonPsdPolicy",
     "DiagnosticsLevel",
     "HoModel",
@@ -227,7 +226,7 @@ __all__ = [  # noqa: RUF022
     "save_psf_metric_interpolator",
     "load_psf_metric_interpolator",
     # Calibrated low-order prediction
-    "ClosedLoopModel",
+    "AOCorePsfModel",
     "fit_analytical_inputs",
     "sample_analytical_inputs",
     "sample_analytical_fourier",

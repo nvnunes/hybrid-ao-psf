@@ -37,7 +37,7 @@ _UNITS = {
 
 @dataclass(frozen=True, kw_only=True)
 class SensingModel:
-    """Store an immutable gain and variance response for the closed-loop model."""
+    """Store an immutable gain and variance response for AO Core prediction."""
 
     response: SensingResponseModel
 

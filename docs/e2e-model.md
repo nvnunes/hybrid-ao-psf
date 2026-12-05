@@ -1,7 +1,7 @@
 # Precomputed Low-Order Prediction
 
 The precomputed provider evaluates fitted products and supplies inputs to
-the closed-loop model. `model.predict()` returns the chosen displacement
+`AOCorePsfModel`. `model.predict()` returns the chosen displacement
 distribution and optional covariance diagnostics. `simulate()` applies that
 distribution to science HO PSFs. [Shared low-order prediction](architecture.md#shared-low-order-prediction)
 
@@ -68,7 +68,7 @@ the reconstructor is the identity.
 
 The gain-weighted reconstructor determines the actual feedback matrix.
 The provider evaluates the fitted covariance functions at the scalar feedback
-strengths supplied by the closed-loop model. When needed, interpolation uses the
+strengths supplied by `AOCorePsfModel`. When needed, interpolation uses the
 symmetric approximation to feedback. The shared discrete Lyapunov calculation
 uses the actual feedback matrix to propagate WFS noise.
 

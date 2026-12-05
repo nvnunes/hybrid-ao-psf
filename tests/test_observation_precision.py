@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from astropy import units as u
 
-from hybrid_ao_psf import HybridRequest, MastselModel
+from hybrid_ao_psf import HybridRequest, MastselPsfModel
 from hybrid_ao_psf.engine import _prepare_observation
 
 
@@ -66,7 +66,7 @@ def test_existing_model_preparation_preserves_captured_cast_before_conversion(
         def evaluate(self, **kwargs):
             raise AssertionError("Observation preparation must not evaluate providers")
 
-    model = MastselModel(
+    model = MastselPsfModel(
         mastsel_ini="[telescope]\nTelescopeDiameter = 8", ngs_metrics=Metrics(), dtype=dtype
     )
     result = _prepare_observation(_request(), model)

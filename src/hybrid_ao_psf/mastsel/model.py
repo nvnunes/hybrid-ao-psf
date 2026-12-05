@@ -47,8 +47,8 @@ from ..interpolation import PsfMetricInterpolator, load_psf_metric_interpolator
 
 
 @dataclass(frozen=True, kw_only=True)
-class MastselModel(_PhysicalRecord, BaseModel):
-    """MASTSEL inputs for reusable low-order prediction through ``simulate()``.
+class MastselPsfModel(_PhysicalRecord, BaseModel):
+    """Configure Hybrid PSF predictions with MASTSEL for low order.
 
     Attributes:
         mastsel_ini: Complete MASTSEL INI text. Each simulation applies its
@@ -128,7 +128,7 @@ class MastselModel(_PhysicalRecord, BaseModel):
         )
 
     @classmethod
-    def from_configuration(cls, configuration: HybridConfiguration, *, dtype: DTypeLike) -> MastselModel:
+    def from_configuration(cls, configuration: HybridConfiguration, *, dtype: DTypeLike) -> MastselPsfModel:
         """Open the configured science and NGS libraries and retain the native base INI."""
         if configuration.ngs_metric_file is None or configuration.mastsel_ini is None:
             raise ValueError("MASTSEL configuration requires its INI and NGS metrics.")
@@ -152,7 +152,7 @@ class MastselModel(_PhysicalRecord, BaseModel):
         ngs_magnitude_zeropoint: u.Quantity | None = None,
         non_psd_policy: NonPsdPolicy | str = NonPsdPolicy.ERROR,
         ctot_correction: HybridCtotCorrection | None = None,
-    ) -> MastselModel:
+    ) -> MastselPsfModel:
         """Construct a model using a saved NGS metric interpolator.
 
         Args:
