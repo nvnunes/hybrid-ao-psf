@@ -1,6 +1,7 @@
 """Peer-model execution, independent Gaussian convolution and offline results."""
 
 import json
+import pickle
 import subprocess
 import sys
 from dataclasses import replace
@@ -25,6 +26,7 @@ from hybrid_ao_psf import (
     MastselPsfModel,
     PsfPrediction,
     PsfSamples,
+    _revisions,
     build_psf_interpolator,
     diagnostic_values,
     load_configuration,
@@ -695,7 +697,7 @@ def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path, 
     warmup = DiskCachePath(path=tmp_path / "warmup", retention="warmup", max_disk_bytes=1_000_000)
     seed = DiskCache(paths=(warmup,), max_bytes=0)
     simulate(default.request, lo_model=load_model(default, cache=seed))
-    assert len(list(warmup.path.glob("*.prepared"))) == 1
+    assert len(list(warmup.path.rglob("*.prepared"))) == 1
 
     _, first, *_ = default.request.science_positions
     subset = replace(default.request, science_positions=first[None])
@@ -703,7 +705,8 @@ def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path, 
     reader = DiskCache(paths=(readonly, working))
     model = load_model(default, cache=reader)
     provider = model.inputs.bind(default.request.zenith_angle)
-    assert provider.cache_identity == sha256(path.read_bytes()).hexdigest()
+    digest = sha256(path.read_bytes()).hexdigest()
+    assert provider.cache_identity == f"{_revisions.PRECOMPUTED_LO_LOOKUP_REVISION}:{digest}"
 
     def unexpected(*args, **kwargs):
         pytest.fail("a warmed prediction rebuilt the Fourier noise OTF")
@@ -718,10 +721,56 @@ def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path, 
     np.testing.assert_array_equal(repeated.psfs, loaded.psfs)
     assert reader.disk_size_bytes == 0
 
+    original_noise_otf = FourierCentroidErrorDistribution.noise_otf
+    rebuilds = []
+
+    def record_rebuild(distribution, **kwargs):
+        rebuilds.append(distribution)
+        return original_noise_otf(distribution, **kwargs)
+
+    with monkeypatch.context() as patches:
+        patches.setattr(FourierCentroidErrorDistribution, "noise_otf", record_rebuild)
+        patches.setattr(
+            _revisions, "PRECOMPUTED_LO_LOOKUP_REVISION",
+            _revisions.PRECOMPUTED_LO_LOOKUP_REVISION + 1,
+        )
+        revised_model = load_model(default, cache=reader)
+        revised = simulate(subset, lo_model=revised_model)
+    assert len(rebuilds) == 1
+    np.testing.assert_array_equal(revised.psfs, loaded.psfs)
+    rebuilds.clear()
+
+    artifacts = config.calibrated_inputs
     checksum = config.prediction_inputs_checksum()
-    with h5py.File(path, "r+") as bank:
-        bank.attrs["tag"] = "changed"
-    changed_provider = load_model(default).inputs.bind(default.request.zenith_angle)
+    with monkeypatch.context() as patches:
+        patches.setattr(FourierCentroidErrorDistribution, "noise_otf", record_rebuild)
+        for expected, artifact in enumerate((
+            artifacts.sensing_model,
+            artifacts.covariance_model,
+            artifacts.coma_model,
+            artifacts.reconstructor_model,
+            artifacts.ngs_metrics,
+            artifacts.fourier_tables,
+        ), start=1):
+            original = artifact.read_bytes()
+            try:
+                if artifact.suffix == ".h5":
+                    with h5py.File(artifact, "r+") as bank:
+                        bank.attrs["tag"] = "changed"
+                elif artifact.suffix == ".pkl":
+                    artifact.write_bytes(pickle.dumps(pickle.loads(original), protocol=4))
+                else:
+                    artifact.write_bytes(original + b"\n")
+                assert artifact.read_bytes() != original
+                changed_model = load_model(default, cache=reader)
+                changed = simulate(subset, lo_model=changed_model)
+                assert len(rebuilds) == expected, artifact.name
+                np.testing.assert_array_equal(changed.psfs, loaded.psfs)
+            finally:
+                if artifact != artifacts.fourier_tables:
+                    artifact.write_bytes(original)
+
+    changed_provider = changed_model.inputs.bind(default.request.zenith_angle)
     assert changed_provider.cache_identity != provider.cache_identity
     assert config.prediction_inputs_checksum() != checksum
     assert gaussian.prediction_inputs_checksum() == gaussian_checksum

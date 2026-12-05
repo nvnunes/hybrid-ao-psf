@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from functools import cached_property
+from types import MappingProxyType
 
 import numpy as np
 from ao_core.models.config import AtmosphereConfig
@@ -18,6 +18,7 @@ from ao_core.models.lo import (
 from astropy import units as u
 from numpy.typing import DTypeLike, NDArray
 
+from .. import _revisions
 from .._lo_model import (
     _ControlSolution,
     _LowOrderCovariances,
@@ -69,6 +70,7 @@ class PrecomputedInputs:
     noise_model: str | None = None
     fourier_tables: FittedFourierTables | None = None
     _input_files: Mapping[str, str] = field(default_factory=dict, repr=False)
+    _product_fingerprints: Mapping[str, str] = field(default_factory=dict, repr=False)
 
     @classmethod
     def from_configuration(
@@ -136,6 +138,9 @@ class PrecomputedInputs:
         ):
             raise ValueError("coma and sensing photometry zeropoints differ")
         object.__setattr__(self, "_input_files", _freeze_input_files(self._input_files))
+        object.__setattr__(
+            self, "_product_fingerprints", MappingProxyType(dict(self._product_fingerprints)),
+        )
 
     @property
     def nominal_atmosphere(self) -> AtmosphereConfig | None:
@@ -164,13 +169,14 @@ class PrecomputedInputs:
 
     @cached_property
     def _fourier_centroid_error_fingerprint(self):
-        if self.noise_model != "fourier" or self.fourier_tables is None:
+        if self.noise_model != "fourier" or not self._product_fingerprints:
             return None
         try:
-            return _digest(self.fourier_tables.path)
+            digest = _digest(self.fourier_tables.path)
         except FileNotFoundError:
             # An eagerly loaded model can still evaluate after its file is removed.
             return None
+        return f"{_revisions.PRECOMPUTED_LO_LOOKUP_REVISION}:{digest}"
 
     def bind(self, zenith_angle, *, debug=False):
         """Bind one observation to the fitted lookups used by AO Core."""
@@ -185,6 +191,12 @@ class _FittedLoLookup:
         self.zenith = zenith
         self.debug = debug
         self.noise_model = products.noise_model
+        fingerprints = products._product_fingerprints
+        self.ngs_ho_metrics_fingerprint = fingerprints.get("ngs_metrics")
+        self.covariance_fingerprint = fingerprints.get("covariance")
+        self.coma_response_fingerprint = fingerprints.get("coma")
+        self.sensing_fingerprint = fingerprints.get("sensing")
+        self.reconstructor_noise_fingerprint = fingerprints.get("reconstructor")
 
     @property
     def cache_identity(self):
@@ -397,9 +409,14 @@ def _load_fitted_products(
         name: getattr(config, name + "_model")
         for name in ("covariance", "coma", "sensing", "reconstructor")
     }
-    ngs_metrics_file = CalibrationFile(
-        ngs_metrics_path, hashlib.sha256(ngs_metrics_path.read_bytes()).hexdigest()
-    )
+    ngs_metrics_file = CalibrationFile(ngs_metrics_path, _digest(ngs_metrics_path))
+    fingerprinted_files = {}
+    if noise_model == "fourier":
+        fingerprinted_files = {
+            name: CalibrationFile(path, _digest(path)) for name, path in paths.items()
+        }
+        fingerprinted_files["ngs_metrics"] = ngs_metrics_file
+
     fourier_tables = (
         FittedFourierTables.load(config.fourier_tables, eager=eager)
         if noise_model == "fourier"
@@ -418,6 +435,9 @@ def _load_fitted_products(
         dtype=dtype,
         noise_model=noise_model,
         fourier_tables=fourier_tables,
+        _product_fingerprints={
+            name: artifact.sha256 for name, artifact in fingerprinted_files.items()
+        },
         _input_files={
             **{f"{name}_model": str(path) for name, path in paths.items()},
             "ngs_metrics": str(ngs_metrics_path),
@@ -428,5 +448,6 @@ def _load_fitted_products(
             ),
         },
     )
-    ngs_metrics_file.verify()
+    for artifact in fingerprinted_files.values() if fingerprinted_files else (ngs_metrics_file,):
+        artifact.verify()
     return inputs

@@ -6,6 +6,7 @@ from functools import partial
 import h5py
 import numpy as np
 import pytest
+from ao_core.models import DiskCache, DiskCachePath
 from ao_core.models.config import (
     AtmosphereConfig,
     Configuration,
@@ -28,6 +29,7 @@ from hybrid_ao_psf import (
     HybridRequest,
     LowOrderModel,
     PsfSamples,
+    _revisions,
     build_psf_interpolator,
     diagnostic_values,
     load_model_configuration,
@@ -343,6 +345,31 @@ def test_guide_lookup_identity_tracks_psf_file_contents(physical_model):
     save_psf_interpolator(replace(interpolator, full_flux=0.9), source, overwrite=True)
     changed = AnalyticalInputs(configuration, dtype=np.float64).bind_ngs_ho(zenith, diameter=diameter)
     assert changed.cache_identity != first.cache_identity
+
+
+def test_ngs_lookup_revision_invalidates_warmed_analytical_lo(physical_model, tmp_path, monkeypatch):
+    configuration, science_psfs = physical_model
+    warmup = DiskCachePath(path=tmp_path / "warmup", retention="warmup", max_disk_bytes=100_000_000)
+    cache = DiskCache(paths=(warmup,), max_bytes=0)
+    model = replace(analytical_model(configuration, science_psfs=science_psfs), cache=cache)
+    baseline = simulate(configuration.request, lo_model=model)
+    prepared = set(warmup.path.rglob("*.prepared"))
+
+    assert len(prepared) == 3  # Geometry, guide solution and field covariance.
+    simulate(configuration.request, lo_model=model)
+    assert set(warmup.path.rglob("*.prepared")) == prepared
+
+    monkeypatch.setattr(
+        _revisions, "NGS_HO_LOOKUP_REVISION", _revisions.NGS_HO_LOOKUP_REVISION + 1,
+    )
+    revised_model = replace(analytical_model(configuration, science_psfs=science_psfs), cache=cache)
+    revised = simulate(configuration.request, lo_model=revised_model)
+
+    # Only the guide solution and field covariance depend on the NGS images.
+    updated = set(warmup.path.rglob("*.prepared"))
+    assert prepared < updated
+    assert len(updated - prepared) == 2
+    np.testing.assert_array_equal(revised.psfs, baseline.psfs)
 
 
 @pytest.mark.parametrize("noise_mode", ["gaussian", "sampled"])

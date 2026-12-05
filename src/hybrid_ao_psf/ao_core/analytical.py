@@ -21,6 +21,7 @@ from ao_core.photometry import WFSPhotometryConfig, magnitudes_to_photons_per_fr
 from astropy import units as u
 from numpy.typing import DTypeLike
 
+from .. import _revisions
 from .._lo_model import _LowOrderCovariances
 from .._units import _angle, _quantity
 from .._validation import validate_psf_dtype
@@ -219,7 +220,8 @@ class AnalyticalInputs:
                 else load_psf_interpolator(ngs_path, dtype=np.float64)
             )
             with ngs_path.open("rb") as stream:
-                fingerprint = file_digest(stream, "sha256").hexdigest()
+                digest = file_digest(stream, "sha256").hexdigest()
+            fingerprint = f"{_revisions.NGS_HO_LOOKUP_REVISION}:{digest}"
             if _file_identity(ngs_path) != identity:
                 raise ValueError(f"{ngs_path}: NGS PSF source changed while opening it.")
         object.__setattr__(self, "_ngs_psfs", ngs_psfs)
