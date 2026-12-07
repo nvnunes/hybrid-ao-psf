@@ -55,8 +55,9 @@ For [Precomputed prediction](e2e-model.md), pair the fitted products with an
 NGS metric interpolator from the same NGS HO reference PSFs.
 
 Use `sample_analytical_fourier()` to generate the companion `fourier.h5`
-product from paired detector draws. Precomputed prediction uses Fourier by
-default when the bank is present. Set `NoiseModel = gaussian` under
+product from paired detector draws. Supply the normalized coverage per
+frequency axis with `frequency_band`. The bank records this value for
+Precomputed prediction, which uses Fourier by default when the bank is present. Set `NoiseModel = gaussian` under
 `[hybrid]` to select Single Gaussian.
 [Precomputed configuration](configuration.md#precomputed-configuration)
 

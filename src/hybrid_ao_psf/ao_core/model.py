@@ -279,6 +279,7 @@ class AOCorePsfModel(BaseModel):
             reconstructor_noise_variance_multiplier=settings.reconstructor_noise_variance_multiplier,
             reconstructor_noise_covariance=None if prior is None else prior * u.mas**2,
             noise_model=settings.noise_model,
+            fourier_frequency_band=settings.fourier_frequency_band,
         )
         return (
             FullPsfRequest(

@@ -59,6 +59,7 @@ _ANALYTICAL_SETTINGS = frozenset({
     "NGSHOPSFPath",
     "NGSMagZeropoint",
     "NoiseModel",
+    "FourierFrequencyBand",
     "OneNGSDisplacements",
     "MultiNGSDisplacements",
     "LOActuationGain",
@@ -99,6 +100,8 @@ class HybridConfiguration(Configuration):
         noise_model: Analytical blur uses Sampled Centroid Error by default and also accepts
             gaussian or fourier. Precomputed blur defaults to Fourier when
             a fitted bank is present and to Single Gaussian otherwise.
+        fourier_frequency_band: Normalized frequency coverage per axis for
+            Direct Fourier and the offline bank builders.
         one_ngs_displacements: Signed-axis displacement magnitudes in mas for
             measuring sensing responses with one NGS; a configured zero appears once.
         multi_ngs_displacements: Displacement magnitudes in mas for multiple NGSs.
@@ -122,6 +125,7 @@ class HybridConfiguration(Configuration):
     ngs_psf_file: Path | None = None
     dtype: DTypeLike = np.float64
     noise_model: str | None = None
+    fourier_frequency_band: float | None = None
     one_ngs_displacements: tuple[float, ...] = ONE_NGS_DISPLACEMENTS
     multi_ngs_displacements: tuple[float, ...] = MULTI_NGS_DISPLACEMENTS
     inversion_floor: float = 1e-12
@@ -134,8 +138,14 @@ class HybridConfiguration(Configuration):
     def __post_init__(self):
         super().__post_init__()
         object.__setattr__(self, "dtype", validate_psf_dtype(self.dtype))
-        if self.lo_model is LowOrderModel.ANALYTICAL and self.noise_model is None:
-            object.__setattr__(self, "noise_model", "sampled")
+        if self.lo_model is LowOrderModel.ANALYTICAL:
+            band = self.fourier_frequency_band
+            if self.noise_model is None:
+                object.__setattr__(self, "noise_model", "sampled")
+            if self.noise_model == "fourier" and band is None:
+                raise ValueError("Direct Fourier requires [hybrid] FourierFrequencyBand.")
+            if band is not None and (not np.isfinite(band) or band <= 0):
+                raise ValueError("hybrid.FourierFrequencyBand must be positive and finite.")
         if self.lo_model is LowOrderModel.PRECOMPUTED:
             if self.noise_model not in (None, "gaussian", "fourier"):
                 raise ValueError("Precomputed NoiseModel must be gaussian or fourier.")
@@ -699,6 +709,10 @@ def _decode_ho_model_configuration(ini_source, physical, *, dtype):
         lo_model=LowOrderModel.ANALYTICAL,
         dtype=dtype,
         noise_model=noise_model,
+        fourier_frequency_band=(
+            read_ini_scalar(section, "FourierFrequencyBand", label="hybrid.FourierFrequencyBand")
+            if "FourierFrequencyBand" in section else None
+        ),
         inversion_floor=inversion_floor,
         estimator_regularization=regularization,
         lo_actuation_gain=float(actuation),

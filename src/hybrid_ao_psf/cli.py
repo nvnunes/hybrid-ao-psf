@@ -25,31 +25,53 @@ _DEFAULTS_KEYS = {
 }
 
 
+def _read_defaults_file(path: Path) -> dict[str, dict[str, object]]:
+    try:
+        with path.open("rb") as stream:
+            settings = tomllib.load(stream)
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"{path}: {exc}") from exc
+
+    unknown = settings.keys() - _DEFAULTS_KEYS.keys()
+    if unknown:
+        raise ValueError(f"{path}: unknown settings: {", ".join(sorted(unknown))}")
+    for section, defaults in settings.items():
+        if not isinstance(defaults, dict):
+            raise TypeError(f"{path}: {section} must be a TOML table")
+        unknown = defaults.keys() - _DEFAULTS_KEYS[section]
+        if unknown:
+            raise ValueError(
+                f"{path}: unknown {section} settings: {", ".join(sorted(unknown))}"
+            )
+    return settings
+
+
 def _read_defaults() -> tuple[Path, dict[str, dict[str, object]]]:
     working_directory = Path.cwd()
     for directory in (working_directory, *working_directory.parents):
-        path = directory / _DEFAULTS_FILE
         try:
-            with path.open("rb") as stream:
-                settings = tomllib.load(stream)
+            return directory, _read_defaults_file(directory / _DEFAULTS_FILE)
         except FileNotFoundError:
             continue
-        except tomllib.TOMLDecodeError as exc:
-            raise ValueError(f"{path}: {exc}") from exc
-
-        unknown = settings.keys() - _DEFAULTS_KEYS.keys()
-        if unknown:
-            raise ValueError(f"{path}: unknown settings: {", ".join(sorted(unknown))}")
-        for section, defaults in settings.items():
-            if not isinstance(defaults, dict):
-                raise TypeError(f"{path}: {section} must be a TOML table")
-            unknown = defaults.keys() - _DEFAULTS_KEYS[section]
-            if unknown:
-                raise ValueError(
-                    f"{path}: unknown {section} settings: {", ".join(sorted(unknown))}"
-                )
-        return directory, settings
     return working_directory, {}
+
+
+def read_cache_settings(path: str | Path) -> dict[str, object]:
+    """Read the cache section of an explicit Hybrid defaults TOML file.
+
+    Resolve disk paths relative to the file and preserve their lookup order.
+    Return settings without opening a cache. A file without a cache section
+    returns an empty mapping.
+    """
+    source = Path(path).expanduser().resolve()
+    settings = _read_defaults_file(source).get("cache", {})
+    if "paths" in settings:
+        if "disk_path" in settings or "disk_bytes" in settings:
+            raise ValueError(f"{source}: choose either cache.paths or cache.disk_path and cache.disk_bytes")
+        settings["paths"] = _resolve_disk_paths(settings["paths"], source.parent, source)
+    elif "disk_path" in settings:
+        settings["disk_path"] = _resolve_disk_path(settings["disk_path"], source.parent, source)
+    return settings
 
 
 def _execution_options(arguments, defaults, path):
@@ -81,12 +103,13 @@ def _cli_disk_paths(arguments, parser):
     return paths
 
 
-def _ordered_disk_cache(settings, base_directory, source, ram_options):
-    try:
-        from ao_core.models import DiskCachePath
-    except ImportError as exc:
-        raise RuntimeError("Ordered disk cache paths require AO Core's DiskCachePath") from exc
+def _resolve_disk_path(path, base_directory, source):
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError(f"{source}: disk_path must be a nonempty string")
+    return base_directory / Path(path).expanduser()
 
+
+def _resolve_disk_paths(settings, base_directory, source):
     if not isinstance(settings, list) or not settings:
         raise ValueError(f"{source}: cache.paths must be a nonempty array of tables")
     paths = []
@@ -94,7 +117,18 @@ def _ordered_disk_cache(settings, base_directory, source, ram_options):
         path = item.get("path") if isinstance(item, dict) else None
         if not isinstance(path, str) or not path.strip():
             raise ValueError(f"{source}: disk cache path {index} requires a nonempty path string")
-        options = dict(item, path=base_directory / Path(path).expanduser())
+        paths.append(dict(item, path=base_directory / Path(path).expanduser()))
+    return paths
+
+
+def _ordered_disk_cache(settings, base_directory, source, ram_options):
+    try:
+        from ao_core.models import DiskCachePath
+    except ImportError as exc:
+        raise RuntimeError("Ordered disk cache paths require AO Core's DiskCachePath") from exc
+
+    paths = []
+    for index, options in enumerate(_resolve_disk_paths(settings, base_directory, source), start=1):
         try:
             paths.append(DiskCachePath(**options))
         except (TypeError, ValueError) as exc:
@@ -125,10 +159,7 @@ def _cache_options(arguments, defaults, defaults_directory, parser):
         disk_limit = defaults.get("disk_bytes")
     disk_path = arguments.disk_cache_path
     if disk_path is None and "disk_path" in defaults:
-        path_value = defaults["disk_path"]
-        if not isinstance(path_value, str) or not path_value:
-            raise ValueError(f"{defaults_path}: disk_path must be a nonempty string")
-        disk_path = defaults_directory / Path(path_value).expanduser()
+        disk_path = _resolve_disk_path(defaults["disk_path"], defaults_directory, defaults_path)
     if (disk_path is None) != (disk_limit is None):
         parser.error("--disk-cache-path and --disk-cache-bytes must be supplied together")
     if disk_path is not None:
@@ -201,7 +232,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         defaults_directory, defaults = _read_defaults()
         defaults_path = defaults_directory / _DEFAULTS_FILE
         execution = _execution_options(arguments, defaults.get("execution", {}), defaults_path)
-        cache = _cache_options(arguments, defaults.get("cache", {}), defaults_directory, parser)
+        cache_defaults = {} if arguments.lo_model == "mastsel" else defaults.get("cache", {})
+        cache = _cache_options(arguments, cache_defaults, defaults_directory, parser)
         run_configuration(
             arguments.configuration,
             ho_model=arguments.ho_model,
@@ -218,4 +250,4 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-__all__ = ["main"]
+__all__ = ["main", "read_cache_settings"]

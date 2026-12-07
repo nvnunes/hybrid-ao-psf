@@ -278,8 +278,11 @@ LO frame rate when converting magnitudes. Explicit `NumberPhotons` values
 enter the detector calculation directly. Paths resolve relative to the INI.
 Shared source sections provide observation coordinates and wavelengths.
 Sampled Centroid Error is the default. Set `NoiseModel = gaussian` to use
-Single Gaussian blur. Set `NoiseModel = fourier` to build and apply a
-fresh Fourier table per guide star in memory during prediction.
+Single Gaussian blur. Set `NoiseModel = fourier` and a positive
+`FourierFrequencyBand` to build and apply a fresh Fourier table per guide
+star in memory. The band is normalized by the centroid-error SD and
+applies to each frequency axis. Precomputed prediction reads its band
+from `fourier.h5`.
 
 `OneNGSDisplacements` defaults to `[0, 10, 30, 50, 70]` and
 `MultiNGSDisplacements` to `[20, 40]`, in mas. Each nonzero magnitude generates

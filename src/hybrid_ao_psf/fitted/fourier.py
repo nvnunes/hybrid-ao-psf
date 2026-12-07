@@ -21,17 +21,16 @@ from .sensing_grid import rectangular_neighbors
 
 FOURIER_TABLE_FILE = "fourier.h5"
 FOURIER_FREQUENCY_SPACING = 0.05
-FOURIER_FREQUENCY_BAND = 4.5
 _AXIS_NAMES = ("zenith_deg", "x_arcsec", "y_arcsec", "magnitude")
 _SCHEMA = "hybrid-ao-psf-fitted-fourier"
 
 
-def _packed_centroid_table(samples):
+def _packed_centroid_table(samples, frequency_band):
     """Tabulate dimensionless centroid pairs on the shared fitted frequency grid."""
     table = CentroidErrorFourierTable.from_samples(
         samples * u.mas,
         fft_side=1024,
-        frequency_band=FOURIER_FREQUENCY_BAND / u.mas,
+        frequency_band=frequency_band / u.mas,
         frequency_spacing=FOURIER_FREQUENCY_SPACING / u.mas,
     )
     return table.coefficients[len(table.coefficients) // 2 :].astype(np.complex64)

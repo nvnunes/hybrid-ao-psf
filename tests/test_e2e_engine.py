@@ -875,13 +875,13 @@ def test_precomputed_uncertainty_reuses_the_fitted_solve(configured, monkeypatch
         responses.append(response)
         return response
 
-    def measure(request, psfs, *, lo_response, **options):
+    def measure(_config, durations, psfs, *, lo_response, **options):
         assert lo_response is responses[0]
         lo = lo_response.state
         row = len(measured)
         np.testing.assert_array_equal(psfs, mean.psfs[row : row + 1])
         measured.append(row)
-        np.testing.assert_array_equal(request.exposures, [0.002, 0.004] * u.s)
+        np.testing.assert_array_equal(durations, [0.002, 0.004] * u.s)
         assert lo.control is solved[0]
         assert lo.coma is temporal_coma
         assert lo.coma_responses.shape == (len(config.request.ngs_positions), 1)
@@ -1210,7 +1210,7 @@ retention = "readonly"
     }
 
     def lookup(cache, entry_name, value):
-        return cache.get_or_compute((entry_name,), lambda: value, policy="ram_and_disk")
+        return cache.get_or_compute(entry_name, (), lambda: value, policy="ram_and_disk")
 
     for path, value in entries.items():
         seed = DiskCache(path=path, max_disk_bytes=2000, max_bytes=0)
@@ -1232,6 +1232,15 @@ retention = "readonly"
         "--ram-cache-bytes", "8000",
     ]) == 0
 
+    settings = cli.read_cache_settings(tmp_path / ".hybrid-ao-psf.toml")
+    assert settings == {
+        "ram_bytes": 5000,
+        "paths": [
+            {"path": tmp_path / "toml-first", "retention": "readonly"},
+            {"path": tmp_path / "toml-second", "retention": "readonly"},
+        ],
+    }
+
     toml, overridden = caches
     assert toml.max_bytes == 5000
     assert lookup(toml, "priority", "miss") == "toml-first"
@@ -1240,6 +1249,20 @@ retention = "readonly"
     assert overridden.directory == run_directory / "output-cache"
     assert lookup(overridden, "priority", "miss") == "cli-second"
     assert lookup(overridden, "only-in-toml", "miss") == "miss"
+
+
+def test_cli_mastsel_skips_cache_defaults(tmp_path, monkeypatch):
+    from hybrid_ao_psf import cli
+
+    (tmp_path / ".hybrid-ao-psf.toml").write_text('[cache]\ndisk_path = "cache"\ndisk_bytes = 2000\n')
+    monkeypatch.chdir(tmp_path)
+    caches = []
+    monkeypatch.setattr(cli, "run_configuration", lambda *args, cache, **kwargs: caches.append(cache))
+
+    arguments = ["simulation.ini", "--lo-model", "mastsel", "--output", "result.h5"]
+    assert cli.main(arguments) == 0
+    assert caches == [None]
+    assert not (tmp_path / "cache").exists()
 
 
 @pytest.mark.parametrize(

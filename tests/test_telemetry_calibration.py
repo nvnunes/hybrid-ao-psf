@@ -176,12 +176,14 @@ def test_calibrated_fourier_blends_normalized_tables_on_the_output_grid(tmp_path
         sensing_path=path,
     )
     calibration = _calibration(tmp_path, [plane])
-    native = fit_calibrated_fourier(calibration, tmp_path / "native", field=[-12, 12])
-    coarse = fit_calibrated_fourier(calibration, tmp_path / "coarse", field=[0])
+    band = 3.5
+    native = fit_calibrated_fourier(calibration, tmp_path / "native", field=[-12, 12], frequency_band=band)
+    coarse = fit_calibrated_fourier(calibration, tmp_path / "coarse", field=[0], frequency_band=band)
     with h5py.File(native, "r") as reference, h5py.File(coarse, "r") as fitted:
         expected = reference["coefficients"][:, 0, :, :, 0].astype(np.complex128).mean(axis=(1, 2))
         actual = fitted["coefficients"][:, 0, 0, 0, 0]
-        assert actual.shape == (2, 94, 187)
+        assert reference.attrs["frequency_band"] == fitted.attrs["frequency_band"] == band
+        assert actual.shape == (2, 74, 147)
         assert not np.array_equal(expected[0], expected[1])
         np.testing.assert_array_equal(actual, expected.astype(np.complex64))
 

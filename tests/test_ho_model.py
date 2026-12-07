@@ -62,10 +62,6 @@ def physical_model(tmp_path, monkeypatch):
     # modes, telemetry, model coefficients or software enter this fixture.
     from ao_core.models.lo import _covariance as covariance
 
-    monkeypatch.setattr(covariance, "_COMA_GRID_SIDE", 128)
-    monkeypatch.setattr(covariance, "_COMA_GRID_WIDTH", 32.0)
-    monkeypatch.setattr(covariance, "_COMA_FREQUENCY_CUTOFF", 1.2)
-    monkeypatch.setattr(covariance, "_TILT_FOURIER_SIDE", 256)
     monkeypatch.setattr(covariance, "_TILT_FREQUENCY_ORDER", 12)
     monkeypatch.setattr(covariance, "_TILT_TRANSVERSE_ORDER", 8)
     monkeypatch.setattr(covariance, "_TILT_TRANSVERSE_LIMIT", 0.6)
@@ -94,6 +90,10 @@ def physical_model(tmp_path, monkeypatch):
     path = tmp_path / "ngs.pkl"
     save_psf_interpolator(provider, path)
     physical = Configuration(
+        coma_grid_width=32,
+        coma_grid_pitch=0.25,
+        coma_frequency_cutoff=1.2,
+        tilt_fft_size=256,
         telescope=TelescopeConfig(diameter=8 * u.m, zenith_angle=20 * u.deg),
         atmosphere=AtmosphereConfig(
             reference_wavelength=500 * u.nm,
@@ -556,6 +556,12 @@ LoopDelaySteps_LO = 2
 LoopGain_HO = .4
 SensorFrameRate_HO = 1000
 LoopDelaySteps_HO = 1
+[ao_core]
+ComaGridWidth = 32
+ComaGridPitch = 0.25
+ComaFrequencyCutoff = 1.2
+TiltFFTSize = 256
+
 [hybrid]
 ScienceHOPSFPath = ngs.pkl
 NGSHOPSFPath = ngs.pkl
@@ -706,8 +712,13 @@ def test_fourier_noise_from_ini_predicts_in_memory(physical_ini, monkeypatch):
 
     monkeypatch.setattr(noise, "_MULTI_NGS_NOISE_FRAMES", 4096)
     physical_ini.write_text(physical_ini.read_text() + "NoiseModel = fourier\n")
+    with pytest.raises(ValueError, match="FourierFrequencyBand"):
+        load_configuration(physical_ini, lo_model="analytical")
+    with physical_ini.open("a") as stream:
+        stream.write("FourierFrequencyBand = 4.5\n")
     configuration = load_configuration(physical_ini, lo_model="analytical")
     assert configuration.noise_model == "fourier"
+    assert configuration.fourier_frequency_band == 4.5
     result = simulate_configuration(configuration, diagnostics="debug")
     distribution = result.diagnostics.analytical.displacement_distribution
     assert isinstance(distribution, FourierCentroidErrorDistribution)

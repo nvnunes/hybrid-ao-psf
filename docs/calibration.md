@@ -378,7 +378,8 @@ response with retained noise draws.
 ## Fourier Centroid Error Tables
 
 Use `fit_calibrated_fourier()` with the reader returned by
-`load_telemetry_calibration()` and one Cartesian field axis in arcseconds.
+`load_telemetry_calibration()`, one Cartesian field axis in arcseconds,
+and the normalized coverage per frequency axis as `frequency_band`.
 The builder uses the retained paired sensing draws, the configured spot
 offsets and the shared Precomputed Fourier grid. It writes `fourier.h5`
 alongside the sensing manifest. The field axis may be coarser than the

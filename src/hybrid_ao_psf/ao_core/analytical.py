@@ -275,7 +275,7 @@ class AnalyticalInputs:
             tilt=AtmosphericTiltCovarianceModel(
                 atmosphere,
                 self._controller,
-                AtmosphericTiltCovarianceModel.prepare_response(pupil),
+                AtmosphericTiltCovarianceModel.prepare_response(pupil, fft_size=config.tilt_fft_size),
             ),
             coma=ResidualComaCovarianceModel(
                 pupil,

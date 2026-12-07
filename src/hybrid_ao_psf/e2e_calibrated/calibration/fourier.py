@@ -9,7 +9,6 @@ from astropy import units as u
 from numpy.typing import ArrayLike
 
 from ...fitted.fourier import (
-    FOURIER_FREQUENCY_BAND,
     FOURIER_FREQUENCY_SPACING,
     FOURIER_TABLE_FILE,
     _packed_centroid_table,
@@ -38,7 +37,7 @@ def _normalized_draws(item, selection):
     return np.concatenate((np.repeat(white[:zero], repeats, axis=0), white[zero:]))
 
 
-def _plane_tables(calibration, plane, sensing_axes, field):
+def _plane_tables(calibration, plane, sensing_axes, field, frequency_band):
     x, y, magnitudes = sensing_axes
     corners = {
         (i, j): rectangular_neighbors((xx, yy), (x, y))
@@ -59,7 +58,9 @@ def _plane_tables(calibration, plane, sensing_axes, field):
             )
         im = magnitude_indices[item.magnitude.to_value(u.mag)]
         for family, selection in enumerate(selections):
-            tables[family, position, im] = _packed_centroid_table(_normalized_draws(item, selection))
+            tables[family, position, im] = _packed_centroid_table(
+                _normalized_draws(item, selection), frequency_band,
+            )
 
     for (i, j), neighbors in corners.items():
         for family, im in product(range(2), range(len(magnitudes))):
@@ -72,6 +73,7 @@ def _plane_tables(calibration, plane, sensing_axes, field):
 
 def fit_calibrated_fourier(
     calibration: TelemetryCalibration, output: str | Path, *, field: ArrayLike,
+    frequency_band: float,
 ) -> Path:
     """Write fitted Fourier tables from paired centroid draws in a telemetry capture.
 
@@ -81,6 +83,7 @@ def fit_calibrated_fourier(
         output: Directory for the atomically published `fourier.h5` file.
         field: Increasing Cartesian field knots in arcseconds, used on both
             axes. Knots between captured positions blend the normalized tables.
+        frequency_band: Positive normalized frequency coverage per axis.
 
     Returns:
         Path to the fitted bank. Sensing telemetry is processed one zenith
@@ -100,11 +103,11 @@ def fit_calibrated_fourier(
     tables = (
         ((family, iz, ix, iy, im), packed)
         for iz, (_, plane) in enumerate(planes)
-        for (family, ix, iy, im), packed in _plane_tables(calibration, plane, sensing_axes, field)
+        for (family, ix, iy, im), packed in _plane_tables(calibration, plane, sensing_axes, field, frequency_band)
     )
     path = Path(output) / FOURIER_TABLE_FILE
     save_fourier_tables(
         path, (angles, field, field, sensing_axes[2]),
-        FOURIER_FREQUENCY_SPACING, FOURIER_FREQUENCY_BAND, tables,
+        FOURIER_FREQUENCY_SPACING, frequency_band, tables,
     )
     return path
