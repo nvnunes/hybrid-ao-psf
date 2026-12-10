@@ -39,6 +39,7 @@ Repository = "https://github.com/nvnunes/hybrid-ao-psf"
 Issues = "https://github.com/nvnunes/hybrid-ao-psf/issues"
 
 [project.optional-dependencies]
+cubesim = ["cubesim>=0.0.1"]
 dev = [
     "build>=1.2",
     "PyYAML>=6.0",

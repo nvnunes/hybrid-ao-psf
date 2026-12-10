@@ -25,7 +25,7 @@
   #hybrid-visualize-sketch .mast span, #hybrid-visualize-sketch .conditions label, #hybrid-visualize-sketch .image-axis,
   #hybrid-visualize-sketch .legend { color: var(--hv-sub); font-size: 12px; }
   #hybrid-visualize-sketch :is(.conditions, .workspace) {
-    display: grid; grid-template-columns: minmax(235px, .85fr) minmax(0, 2.15fr);
+    display: grid; grid-template-columns: minmax(var(--hv-sidebar-min, 235px), .85fr) minmax(0, 2.15fr);
   }
   #hybrid-visualize-sketch .conditions {
     background: var(--hv-sheet); padding-block: 11px 12px;
@@ -44,17 +44,29 @@
     color: var(--hv-text); background: var(--hv-sheet); font: inherit; font-size: 14px;
     font-variant-numeric: tabular-nums;
   }
-  #hybrid-visualize-sketch input[type="number"]:not(.magnitude) { appearance: textfield; }
-  #hybrid-visualize-sketch input:not(.magnitude)::-webkit-inner-spin-button,
-  #hybrid-visualize-sketch input:not(.magnitude)::-webkit-outer-spin-button { appearance: none; margin: 0; }
-  #hybrid-visualize-sketch .magnitude::-webkit-inner-spin-button { opacity: 1; }
+  #hybrid-visualize-sketch input[type="number"]:not(.magnitude, .number-stepper) { appearance: textfield; }
+  #hybrid-visualize-sketch input:not(.magnitude, .number-stepper)::-webkit-inner-spin-button,
+  #hybrid-visualize-sketch input:not(.magnitude, .number-stepper)::-webkit-outer-spin-button { appearance: none; margin: 0; }
+  #hybrid-visualize-sketch :is(.magnitude, .number-stepper)::-webkit-inner-spin-button { opacity: 1; }
   #hybrid-visualize-sketch .inputs {
     --hv-guide-number-width: 29px; --hv-guide-magnitude-width: 66px; --hv-guide-action-width: 28px;
     min-width: 0; background: var(--hv-sheet); border-right: 1px solid var(--hv-rule); padding: 18px 17px 20px;
   }
-  #hybrid-visualize-sketch .target-controls { display: grid; gap: 11px; margin-top: 9px; }
+  #hybrid-visualize-sketch .target-controls { display: grid; gap: 11px; }
+  #hybrid-visualize-sketch .target-sliders {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    padding-block-start: 11px;
+    border-block-start: 1px solid var(--hv-rule);
+    container: target-sliders / inline-size;
+  }
+  @container target-sliders (max-width: 300px) {
+    #hybrid-visualize-sketch .target-sliders .control-heading { display: grid; gap: 0; }
+  }
   #hybrid-visualize-sketch .control-heading, #hybrid-visualize-sketch .range-limits { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
   #hybrid-visualize-sketch .control-heading { font-weight: 600; }
+  #hybrid-visualize-sketch h3.control-heading { font-size: inherit; letter-spacing: inherit; }
   #hybrid-visualize-sketch .control-heading output { white-space: nowrap; font-variant-numeric: tabular-nums; }
   #hybrid-visualize-sketch .range-limits { font-size: 11px; color: var(--hv-sub); }
   #hybrid-visualize-sketch input[type="range"] { display: block; width: 100%; margin: 3px 0 0; accent-color: var(--hv-target); }
@@ -65,7 +77,7 @@
     #hybrid-visualize-sketch input[type="range"] { min-height: 44px; }
   }
   #hybrid-visualize-sketch .field-wrap { max-width: 306px; margin-inline: auto; }
-  #hybrid-visualize-sketch .geometry-heading { display: flex; align-items: center; justify-content: space-between; }
+  #hybrid-visualize-sketch .settings-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   #hybrid-visualize-sketch .field {
     width: 100%; display: block; touch-action: none; -webkit-user-select: none; user-select: none;
   }
@@ -150,21 +162,22 @@
   #hybrid-visualize-sketch .lo-view {
     grid-column: 3; grid-row: 3; justify-self: center;
   }
-  #hybrid-visualize-sketch :is(.lo-view, .theme-view) { display: flex; width: max-content; }
-  #hybrid-visualize-sketch :is(.lo-view button, .theme-view button, .psf-toggle) {
+  #hybrid-visualize-sketch :is(.lo-view, .theme-view, .plot-view) { display: flex; width: max-content; }
+  #hybrid-visualize-sketch :is(.lo-view button, .theme-view button, .plot-view button, .psf-toggle) {
     padding: 3px 6px; color: var(--hv-sub); background: var(--hv-sheet);
     border: 1px solid var(--hv-rule); font: inherit; font-size: 12px;
   }
   #hybrid-visualize-sketch .psf-toggle { border-radius: 5px; white-space: nowrap; }
   #hybrid-visualize-sketch .psf-toggle:disabled { opacity: .45; }
-  #hybrid-visualize-sketch :is(.lo-view, .theme-view) button:first-child { border-radius: 5px 0 0 5px; }
-  #hybrid-visualize-sketch :is(.lo-view, .theme-view) button:last-child { margin-left: -1px; border-radius: 0 5px 5px 0; }
-  #hybrid-visualize-sketch :is(.lo-view button, .theme-view button, .psf-toggle)[aria-pressed="true"] {
+  #hybrid-visualize-sketch :is(.lo-view, .theme-view, .plot-view) button:first-child { border-radius: 5px 0 0 5px; }
+  #hybrid-visualize-sketch :is(.lo-view, .theme-view, .plot-view) button + button { margin-inline-start: -1px; }
+  #hybrid-visualize-sketch :is(.lo-view, .theme-view, .plot-view) button:last-child { border-radius: 0 5px 5px 0; }
+  #hybrid-visualize-sketch :is(.lo-view button, .theme-view button, .plot-view button, .psf-toggle)[aria-pressed="true"] {
     color: var(--hv-text); background: var(--hv-tint);
   }
-  #hybrid-visualize-sketch :is(.lo-view, .theme-view) button:focus-visible { z-index: 1; }
+  #hybrid-visualize-sketch :is(.lo-view, .theme-view, .plot-view) button:focus-visible { z-index: 1; }
   @media (pointer: coarse) {
-    #hybrid-visualize-sketch :is(.lo-view button, .theme-view button, .psf-toggle) { min-height: 44px; }
+    #hybrid-visualize-sketch :is(.lo-view button, .theme-view button, .plot-view button, .psf-toggle) { min-height: 44px; }
   }
   #hybrid-visualize-sketch :is(.outer, .inner, .principal, .density-contours path) {
     fill: none; stroke: var(--hv-lo-outline); stroke-width: 1.1; vector-effect: non-scaling-stroke;
@@ -188,6 +201,7 @@
   #hybrid-visualize-sketch .readouts {
     display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px;
     margin: 11px 0 17px; color: var(--hv-sub); font-size: 12px;
+    border-block-start: 1px solid var(--hv-rule); padding-block-start: 13px;
   }
   #hybrid-visualize-sketch .readouts dl { margin: 0; padding: 0 4px; }
   #hybrid-visualize-sketch .readouts dl div { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 4px; margin-block: 2px; }
@@ -280,3 +294,322 @@
       animation: none;
     }
   }
+
+  #hybrid-visualize-sketch :is(.prediction-tabs, .etc-settings, .etc-run, #hv-psf-settings, #hv-psf-view, #hv-etc-view, #hv-etc-results)[hidden] {
+    display: none;
+  }
+  #hybrid-visualize-sketch .prediction-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+    padding: 4px;
+    margin-bottom: 16px;
+    background: var(--hv-bg);
+    border: 1px solid var(--hv-rule);
+    border-radius: 8px;
+  }
+  #hybrid-visualize-sketch .prediction-tabs button {
+    background: transparent;
+    border: 0;
+    border-radius: 5px;
+    color: var(--hv-sub);
+    min-height: 38px;
+    padding: 7px 10px;
+    font-size: 14px;
+    font-weight: 650;
+  }
+  #hybrid-visualize-sketch .prediction-tabs button[aria-selected="false"]:hover {
+    background: var(--hv-field);
+    color: var(--hv-text);
+  }
+  #hybrid-visualize-sketch .prediction-tabs button[aria-selected="true"] {
+    background: var(--hv-target);
+    color: light-dark(#fffefa, #172138);
+  }
+  #hybrid-visualize-sketch .etc-settings > .input-section:first-child {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
+  }
+  #hybrid-visualize-sketch .etc-controls { display: grid; gap: 9px; margin-top: 9px; }
+  #hybrid-visualize-sketch .etc-controls label {
+    display: grid;
+    gap: 3px;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 500;
+  }
+  #hybrid-visualize-sketch .etc-field-unit { color: var(--hv-sub); font-size: 12px; font-weight: 400; }
+  #hybrid-visualize-sketch .etc-controls :is(input, select) { width: 100%; min-width: 0; font-weight: 400; }
+  #hybrid-visualize-sketch .etc-field-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: end;
+    gap: 8px;
+  }
+  #hybrid-visualize-sketch .etc-instrument-fields {
+    grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  }
+  #hybrid-visualize-sketch .etc-exposure-fields {
+    grid-template-columns: minmax(76px, 1fr) minmax(65px, 1fr) minmax(72px, 1fr);
+    align-items: stretch;
+    row-gap: 3px;
+  }
+  #hybrid-visualize-sketch .etc-exposure-fields > label {
+    grid-row: span 2;
+    grid-template-rows: subgrid;
+    white-space: nowrap;
+  }
+  #hybrid-visualize-sketch .etc-aperture-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #hybrid-visualize-sketch .etc-line-fields {
+    grid-template-columns: minmax(0, .9fr) minmax(0, 1.2fr) minmax(0, 1fr);
+    overflow-wrap: anywhere;
+  }
+  #hybrid-visualize-sketch .etc-line-fields .etc-field-unit { display: block; line-height: 1.2; }
+  #hybrid-visualize-sketch :is(.etc-sersic-settings, .etc-rotation-settings) { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+  #hybrid-visualize-sketch .etc-sersic-settings {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  #hybrid-visualize-sketch .etc-rotation-settings { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #hybrid-visualize-sketch :is(.etc-sersic-settings, .etc-rotation-settings) > label { white-space: nowrap; }
+  #hybrid-visualize-sketch :is(.etc-sersic-settings, .etc-rotation-settings)[hidden] { display: none; }
+  #hybrid-visualize-sketch .etc-detail { color: var(--hv-sub); font-size: 12px; font-variant-numeric: tabular-nums; }
+  #hybrid-visualize-sketch .etc-run {
+    flex: none;
+    width: 100%;
+    min-height: 44px;
+    margin-top: 14px;
+    padding: 9px 14px;
+    background: var(--hv-target);
+    color: light-dark(#fffefa, #172138);
+    border: 0;
+    border-radius: 6px;
+    font: inherit;
+    font-weight: 650;
+    cursor: pointer;
+  }
+  #hybrid-visualize-sketch .etc-run:hover:not(:disabled) { filter: brightness(.94); }
+  #hybrid-visualize-sketch .etc-run:disabled { opacity: .45; cursor: default; }
+  #hybrid-visualize-sketch :is(.etc-source-image, .etc-convolved-image) { aspect-ratio: 1; overflow: hidden; }
+  #hybrid-visualize-sketch .etc-source-image { border: 1px solid var(--hv-rule); }
+  #hybrid-visualize-sketch :is(.etc-source-image, .etc-convolved-image) canvas,
+  #hybrid-visualize-sketch .etc-point { position: absolute; inset: 0; }
+  #hybrid-visualize-sketch .etc-point:not([hidden]) { display: grid; place-items: center; }
+  #hybrid-visualize-sketch .etc-point span {
+    background: var(--hv-target);
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+  }
+  #hybrid-visualize-sketch .etc-source-hint {
+    position: absolute;
+    inset-inline: 6px;
+    bottom: 6px;
+    margin-inline: auto;
+    width: fit-content;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: var(--hv-sheet);
+    color: var(--hv-sub);
+    text-align: center;
+    font-size: 12px;
+  }
+  #hybrid-visualize-sketch .etc-output { position: relative; display: flow-root; }
+  #hybrid-visualize-sketch .etc-status { color: var(--hv-sub); margin: 14px 0 0; }
+  #hybrid-visualize-sketch .etc-status:empty { margin: 0; }
+  #hybrid-visualize-sketch .etc-output[data-overlay] > #hv-etc-results[hidden] { display: block; visibility: hidden; }
+  #hybrid-visualize-sketch .etc-output[data-overlay] > #hv-etc-results[hidden] .etc-map { aspect-ratio: var(--hv-ifu-aspect, 1); }
+  #hybrid-visualize-sketch .etc-output[data-overlay] > #hv-etc-results[hidden] .etc-map canvas { display: none; }
+  #hybrid-visualize-sketch .etc-output[data-overlay] > .etc-result-notice {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    padding: 16px;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--hv-bg) 58%, transparent);
+  }
+  #hybrid-visualize-sketch .etc-output[data-overlay] .etc-status {
+    max-width: 26rem;
+    margin: 0;
+    padding: 10px 14px;
+    border: 1px solid var(--hv-rule);
+    border-radius: 6px;
+    background: var(--hv-sheet);
+    font-weight: 600;
+    text-align: center;
+  }
+  #hybrid-visualize-sketch .etc-summary {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    column-gap: var(--hv-plot-spacing);
+    padding: 13px 0;
+    margin: 8px 0 16px;
+    border-block: 1px solid var(--hv-rule);
+  }
+  #hybrid-visualize-sketch .etc-summary dt { color: var(--hv-sub); font-size: 12px; }
+  #hybrid-visualize-sketch .etc-summary dd { min-block-size: 1lh; margin: 3px 0 0; font-size: 17px; font-weight: 650; }
+  #hybrid-visualize-sketch #hv-etc-view { container-type: inline-size; }
+  #hybrid-visualize-sketch .etc-plots {
+    --hv-ifu-width: calc((100cqi - 2 * var(--hv-plot-spacing)) / 3);
+    display: grid;
+    grid-template-columns: var(--hv-ifu-width) 5.5rem minmax(0, 1fr);
+    gap: 20px 8px;
+  }
+  #hybrid-visualize-sketch .etc-ifu-field {
+    display: grid;
+    grid-column: span 2;
+    grid-template-columns: subgrid;
+    grid-template-areas: "title ." "map key" "x ." "view ." "download .";
+    align-content: start;
+  }
+  #hybrid-visualize-sketch .etc-ifu-field figcaption { grid-area: title; }
+  #hybrid-visualize-sketch .ifu-view { grid-area: view; justify-self: safe center; margin-top: 8px; }
+  #hybrid-visualize-sketch .etc-download { grid-area: download; justify-self: safe center; margin-top: 20px; text-align: center; }
+  #hybrid-visualize-sketch .etc-download button { white-space: nowrap; }
+  #hybrid-visualize-sketch .etc-download .status { margin: 0; font-size: 12px; }
+  #hybrid-visualize-sketch .etc-download .status:not(:empty) { margin-top: 4px; }
+  #hybrid-visualize-sketch .etc-map {
+    grid-area: map;
+    position: relative;
+    align-self: start;
+    overflow: hidden;
+  }
+  #hybrid-visualize-sketch .etc-map canvas {
+    width: 100%;
+    height: auto;
+    aspect-ratio: auto;
+    border-radius: 0;
+    image-rendering: pixelated;
+  }
+  #hybrid-visualize-sketch .etc-map svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #hybrid-visualize-sketch :is(.etc-map svg, .etc-spectrum) { pointer-events: none; }
+  #hybrid-visualize-sketch :is(.etc-map, .etc-spectrum) [data-draggable] {
+    outline: none;
+    pointer-events: all;
+    touch-action: none;
+    user-select: none;
+    cursor: grab;
+  }
+  #hybrid-visualize-sketch :is(.etc-map, .etc-spectrum) [data-draggable]:focus-visible:not([data-dragging]) {
+    stroke: var(--hv-target);
+    stroke-width: 2;
+    vector-effect: non-scaling-stroke;
+  }
+  #hybrid-visualize-sketch :is(.etc-map, .etc-spectrum) [data-dragging] { cursor: grabbing; }
+  #hybrid-visualize-sketch .etc-map rect {
+    fill: none;
+    stroke: #fff;
+    stroke-width: 1.5;
+    vector-effect: non-scaling-stroke;
+    filter: drop-shadow(0 0 1px #172138);
+  }
+  #hybrid-visualize-sketch .etc-map-key {
+    grid-area: key;
+    display: grid;
+    contain: size;
+    grid-template-columns: 8px max-content;
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 4px 6px;
+    color: var(--hv-sub);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  #hybrid-visualize-sketch .etc-map-key-title { grid-column: 1 / -1; }
+  #hybrid-visualize-sketch .etc-colour-scale {
+    border-radius: 2px;
+    background: linear-gradient(to top, #10192e, #263760, #694f95, #be688a, #f8af7f, #ffefb7);
+  }
+  #hybrid-visualize-sketch .etc-map-ticks {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  #hybrid-visualize-sketch .settings-heading .etc-detail { margin: 0; text-align: right; }
+  #hybrid-visualize-sketch .etc-spectrum-panel {
+    display: grid;
+    grid-template-columns: 5ch minmax(0, 1fr);
+    grid-template-rows: auto calc(var(--hv-ifu-width) / var(--hv-ifu-aspect, 1)) auto;
+    grid-template-areas: "unit title" "y plot" ". x" ". controls";
+    align-content: start;
+    column-gap: 6px;
+  }
+  #hybrid-visualize-sketch .etc-spectrum-panel figcaption { grid-area: title; }
+  #hybrid-visualize-sketch :is(.etc-spectrum-unit, .etc-spectrum-y-ticks, .etc-spectrum-legend, .etc-x-ticks) {
+    color: var(--hv-sub);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  #hybrid-visualize-sketch .etc-spectrum-unit { grid-area: unit; align-self: start; justify-self: end; }
+  #hybrid-visualize-sketch .etc-spectrum-y-ticks {
+    grid-area: y;
+    position: relative;
+    container: spectrum-axis / size;
+    line-height: 1;
+  }
+  #hybrid-visualize-sketch .etc-spectrum-y-ticks span { position: absolute; right: 0; transform: translateY(-50%); }
+  @container spectrum-axis (max-height: 124px) {
+    #hybrid-visualize-sketch .etc-spectrum-y-ticks [data-intermediate] { display: none; }
+  }
+  #hybrid-visualize-sketch :is(.etc-map-x-axis, .etc-spectrum-x-axis) { grid-area: x; padding-top: 4px; }
+  #hybrid-visualize-sketch .etc-x-ticks { display: flex; justify-content: space-between; min-block-size: 1lh; margin-bottom: 2px; }
+  #hybrid-visualize-sketch .etc-map-x-axis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); justify-items: start; }
+  #hybrid-visualize-sketch .etc-map-x-axis span:nth-child(2) { justify-self: center; }
+  #hybrid-visualize-sketch .etc-map-x-axis span:last-child { justify-self: end; }
+  #hybrid-visualize-sketch .etc-spectrum { grid-area: plot; display: block; width: 100%; height: 100%; overflow: visible; }
+  #hybrid-visualize-sketch :is(.etc-spectrum-axes, .etc-spectrum-baseline, .etc-spectrum-line) {
+    fill: none;
+    vector-effect: non-scaling-stroke;
+  }
+  #hybrid-visualize-sketch .etc-spectrum-axes { stroke: var(--hv-rule); }
+  #hybrid-visualize-sketch .etc-spectrum-baseline { stroke: var(--hv-sub); stroke-dasharray: 3 3; opacity: .65; }
+  #hybrid-visualize-sketch .etc-spectrum-line { stroke: var(--hv-series, var(--hv-teal)); stroke-width: 2; }
+  #hybrid-visualize-sketch :is(.etc-spectrum-line, .etc-spectrum-baseline)[hidden] { display: none; }
+  #hybrid-visualize-sketch .etc-spectrum-window { fill: var(--hv-target); fill-opacity: .19; }
+  #hybrid-visualize-sketch .etc-spectrum-window-label {
+    grid-area: plot;
+    place-self: end start;
+    position: relative;
+    transform: translateX(-50%);
+    margin-bottom: 4px;
+    color: var(--hv-sub);
+    font-size: 11px;
+    pointer-events: none;
+  }
+  #hybrid-visualize-sketch .etc-spectrum-controls { grid-area: controls; display: grid; justify-items: center; gap: 8px; margin-top: 8px; }
+  #hybrid-visualize-sketch .etc-spectrum-panel [data-series="target"] { --hv-series: var(--hv-teal); }
+  #hybrid-visualize-sketch .etc-spectrum-panel [data-series="sky"] { --hv-series: var(--hv-target); }
+  #hybrid-visualize-sketch .etc-spectrum-panel [data-series="thermal"] { --hv-series: light-dark(#a6532c, #f3aa79); }
+  #hybrid-visualize-sketch .etc-spectrum-panel [data-series="dark"] { --hv-series: light-dark(#785392, #c6a8e2); }
+  #hybrid-visualize-sketch .etc-spectrum-panel [data-series="observation"] { --hv-series: var(--hv-text); }
+  #hybrid-visualize-sketch .etc-spectrum-panel[data-view="observation"] path[data-series="target"] { stroke-dasharray: 4 3; }
+  #hybrid-visualize-sketch .etc-spectrum-legend:not([hidden]) { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 12px; }
+  #hybrid-visualize-sketch .etc-spectrum-legend span:not([hidden]) { display: inline-flex; align-items: center; gap: 4px; }
+  #hybrid-visualize-sketch .etc-spectrum-legend span::before { content: ""; width: 12px; border-top: 2px solid var(--hv-series); }
+  #hybrid-visualize-sketch .etc-spectrum-panel[data-view="observation"] .etc-spectrum-legend [data-series="target"]::before { border-top-style: dashed; }
+
+  @media (min-width: 651px) {
+    #hybrid-visualize-sketch[data-view="etc"] .workspace { --hv-sidebar-min: 270px; }
+    #hybrid-visualize-sketch[data-view="etc"] .inputs {
+      display: flex;
+      flex-direction: column;
+      max-height: calc(100vh - 140px);
+      align-self: start;
+    }
+    #hybrid-visualize-sketch[data-view="etc"] .prediction-tabs { flex: none; }
+    #hybrid-visualize-sketch[data-view="etc"] .etc-settings {
+      min-height: 0;
+      overflow-y: auto;
+      scrollbar-gutter: stable;
+    }
+  }
+  @media (651px <= width <= 950px) {
+    #hybrid-visualize-sketch[data-view="etc"] .inputs { padding-inline: 10px; }
+  }
+  @media (max-width: 900px) {
+    #hybrid-visualize-sketch .etc-spectrum-panel { grid-column: 1 / -1; }
+  }
+
+  #hybrid-visualize-sketch[data-view="etc"] #hv-psf-contours { display: none; }

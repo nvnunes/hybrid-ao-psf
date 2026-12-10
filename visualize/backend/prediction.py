@@ -63,6 +63,11 @@ def _encode_image(image, pixel_scale, peak):
     # Apply one brightness scale to both PSF images. Metrics use the original pixels.
     intensity = np.maximum(image[::-1], 0) / peak
     pixels = np.rint(255 * np.clip(intensity, 0, 1) ** 0.32).astype(np.uint8)
+    return _encode_pixels(pixels, pixel_scale)
+
+
+def _encode_pixels(pixels, pixel_scale):
+    """Pack a display-ready byte image in row-major order."""
     height, width = pixels.shape
     return {
         "width": width,
@@ -259,11 +264,18 @@ class Profile:
             * u.deg,
         )
 
-    def predict(self, observation: dict) -> dict:
-        """Return images, measured metrics and low-order motion for one science point."""
-        result = simulate(
+    def simulate(self, observation: dict, *, requested_outputs=()):
+        """Evaluate the physical observation using this profile's loaded model."""
+        return simulate(
             self.request(observation),
             lo_model=self.model,
+            requested_outputs=requested_outputs,
+        )
+
+    def predict(self, observation: dict) -> dict:
+        """Return images, measured metrics and low-order motion for one science point."""
+        result = self.simulate(
+            observation,
             requested_outputs=("psfs_ho", "displacement_distribution", "error_breakdown"),
         )
         psfs = np.stack((result.psfs_ho[0], result.psfs[0]))

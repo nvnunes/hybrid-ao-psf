@@ -6,6 +6,8 @@
   <title>Hybrid AO PSF Visualize</title>
   <link rel="stylesheet" href="app.css">
   <script src="config.js" defer></script>
+  <script src="aperture.js" defer></script>
+  <script src="etc.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -24,7 +26,7 @@
         <select id="hv-air"><option value="" selected disabled>Select a profile</option></select>
       </label>
       <div class="zoom-control">
-        <label for="hv-zoom">PSF Zoom</label>
+        <label for="hv-zoom">Zoom</label>
         <div class="zoom-inputs">
           <input id="hv-zoom" type="range" min="10" max="10" step="1" value="10" dir="rtl" disabled>
           <button id="hv-lock-fov" class="psf-toggle" type="button" aria-pressed="false"
@@ -44,46 +46,83 @@
 
   <div class="workspace">
     <aside class="inputs" aria-label="Observation controls">
-      <section aria-labelledby="hv-geometry-heading">
-        <div class="geometry-heading">
-          <h3 id="hv-geometry-heading">Field Geometry</h3>
-          <button id="hv-reset" class="reset-button" type="button" disabled>Reset</button>
-        </div>
-        <div class="field-wrap">
-          <svg class="field" id="hv-field" viewBox="-5 0 290 254" aria-label="Field geometry with x and y axes from minus 60 to plus 60 arcseconds">
-            <circle class="field-disc" cx="140" cy="125" r="105"/>
-            <circle class="field-grid" cx="140" cy="125" r="52.5"/>
-            <path class="field-grid" d="M35 125H245 M140 20V230"/>
-            <text class="axis" x="31" y="125" text-anchor="end" dominant-baseline="central">−60″</text>
-            <text class="axis" x="249" y="125" dominant-baseline="central">+60″</text>
-            <text class="axis" x="140" y="9" text-anchor="middle" dominant-baseline="central">+60″</text>
-            <text class="axis" x="140" y="241" text-anchor="middle" dominant-baseline="central">−60″</text>
-            <g class="lgs-markers" aria-label="Fixed laser guide stars"></g>
-            <g class="star" data-point="ngs1" transform="translate(192.5 125)">
-              <circle class="hit" r="18"/><path d="M0 -6.5 6.5 0 0 6.5 -6.5 0Z"/><text x="11" y="-6">1</text>
-            </g>
-            <g class="star" data-point="ngs2" transform="translate(113.75 79.534)">
-              <circle class="hit" r="18"/><path d="M0 -6.5 6.5 0 0 6.5 -6.5 0Z"/><text x="11" y="-6">2</text>
-            </g>
-            <g class="star" data-point="ngs3" transform="translate(113.75 170.466)">
-              <circle class="hit" r="18"/><path d="M0 -6.5 6.5 0 0 6.5 -6.5 0Z"/><text x="11" y="-6">3</text>
-            </g>
-            <g class="target" data-point="science" transform="translate(140 125)">
-              <circle class="hit" r="18"/><path d="M-7 0H7 M0 -7V7"/>
-            </g>
-          </svg>
-        </div>
-        <div class="legend">
-          <span><b class="lgs-label" aria-hidden="true">★</b> LGS</span>
-          <span><b class="ngs-label" aria-hidden="true">◆</b> NGS</span>
-          <span><b class="target-label" aria-hidden="true">+</b> Science</span>
-        </div>
-      </section>
-      <section class="input-section" aria-labelledby="hv-target-heading">
-        <h3 id="hv-target-heading">Target</h3>
-        <div class="target-controls">
+      <div class="prediction-tabs" id="hv-view-tabs" role="tablist" aria-label="Prediction view" hidden>
+        <button class="psf-toggle" type="button" id="hv-psf-tab" role="tab" aria-selected="true" aria-controls="hv-psf-view hv-psf-settings">PSF</button>
+        <button class="psf-toggle" type="button" id="hv-etc-tab" role="tab" aria-selected="false" aria-controls="hv-etc-view hv-etc-settings" tabindex="-1">ETC</button>
+      </div>
+      <div id="hv-psf-settings">
+        <section aria-labelledby="hv-geometry-heading">
+          <div class="settings-heading">
+            <h3 id="hv-geometry-heading">Field Geometry</h3>
+            <button id="hv-reset" class="reset-button" type="button" aria-label="Reset PSF settings" disabled>Reset</button>
+          </div>
+          <div class="field-wrap">
+            <svg class="field" id="hv-field" viewBox="-5 0 290 254" aria-label="Field geometry with x and y axes from minus 60 to plus 60 arcseconds">
+              <circle class="field-disc" cx="140" cy="125" r="105"/>
+              <circle class="field-grid" cx="140" cy="125" r="52.5"/>
+              <path class="field-grid" d="M35 125H245 M140 20V230"/>
+              <text class="axis" x="31" y="125" text-anchor="end" dominant-baseline="central">−60″</text>
+              <text class="axis" x="249" y="125" dominant-baseline="central">+60″</text>
+              <text class="axis" x="140" y="9" text-anchor="middle" dominant-baseline="central">+60″</text>
+              <text class="axis" x="140" y="241" text-anchor="middle" dominant-baseline="central">−60″</text>
+              <g class="lgs-markers" aria-label="Fixed laser guide stars"></g>
+              <g class="star" data-point="ngs1" transform="translate(192.5 125)">
+                <circle class="hit" r="18"/><path d="M0 -6.5 6.5 0 0 6.5 -6.5 0Z"/><text x="11" y="-6">1</text>
+              </g>
+              <g class="star" data-point="ngs2" transform="translate(113.75 79.534)">
+                <circle class="hit" r="18"/><path d="M0 -6.5 6.5 0 0 6.5 -6.5 0Z"/><text x="11" y="-6">2</text>
+              </g>
+              <g class="star" data-point="ngs3" transform="translate(113.75 170.466)">
+                <circle class="hit" r="18"/><path d="M0 -6.5 6.5 0 0 6.5 -6.5 0Z"/><text x="11" y="-6">3</text>
+              </g>
+              <g class="target" data-point="science" transform="translate(140 125)">
+                <circle class="hit" r="18"/><path d="M-7 0H7 M0 -7V7"/>
+              </g>
+            </svg>
+          </div>
+          <div class="legend">
+            <span><b class="lgs-label" aria-hidden="true">★</b> LGS</span>
+            <span><b class="ngs-label" aria-hidden="true">◆</b> NGS</span>
+            <span><b class="target-label" aria-hidden="true">+</b> Science</span>
+          </div>
+        </section>
+        <section class="input-section target-controls" aria-label="Observing settings">
+          <section aria-labelledby="hv-guide-heading">
+            <div class="guide-heading">
+              <h3 class="control-heading" id="hv-guide-heading">NGS</h3>
+              <button class="guide-button add-guide" id="hv-add-guide" type="button" aria-label="Add guide star" disabled>+</button>
+            </div>
+            <table class="position-table star-table" aria-label="Guide-star positions and magnitudes">
+              <thead>
+                <tr><th scope="col" aria-label="NGS number"></th><th scope="col">x (″)</th><th scope="col">y (″)</th><th scope="col" class="mag-column">R mag</th><th scope="col" class="remove-column" aria-label="Remove guide star"></th></tr>
+              </thead>
+              <tbody>
+                <tr data-guide-star="ngs1">
+                  <th scope="row">1</th>
+                  <td><input id="hv-ngs1-x" aria-label="NGS 1 x in arcseconds" type="number" step="any" value="30"></td>
+                  <td><input id="hv-ngs1-y" aria-label="NGS 1 y in arcseconds" type="number" step="any" value="0"></td>
+                  <td><input class="magnitude" id="hv-ngs1-mag" aria-label="NGS 1 R magnitude" type="number" step="0.1" value="17.0"></td>
+                  <td><button class="guide-button remove-guide" type="button" aria-label="Remove guide star 1">×</button></td>
+                </tr>
+                <tr data-guide-star="ngs2">
+                  <th scope="row">2</th>
+                  <td><input id="hv-ngs2-x" aria-label="NGS 2 x in arcseconds" type="number" step="any" value="-15"></td>
+                  <td><input id="hv-ngs2-y" aria-label="NGS 2 y in arcseconds" type="number" step="any" value="25.98"></td>
+                  <td><input class="magnitude" id="hv-ngs2-mag" aria-label="NGS 2 R magnitude" type="number" step="0.1" value="17.0"></td>
+                  <td><button class="guide-button remove-guide" type="button" aria-label="Remove guide star 2">×</button></td>
+                </tr>
+                <tr data-guide-star="ngs3">
+                  <th scope="row">3</th>
+                  <td><input id="hv-ngs3-x" aria-label="NGS 3 x in arcseconds" type="number" step="any" value="-15"></td>
+                  <td><input id="hv-ngs3-y" aria-label="NGS 3 y in arcseconds" type="number" step="any" value="-25.98"></td>
+                  <td><input class="magnitude" id="hv-ngs3-mag" aria-label="NGS 3 R magnitude" type="number" step="0.1" value="17.0"></td>
+                  <td><button class="guide-button remove-guide" type="button" aria-label="Remove guide star 3">×</button></td>
+                </tr>
+              </tbody>
+            </table>
+          </section>
           <div>
-            <div class="control-heading" id="hv-science-label">Science point</div>
+            <h3 class="control-heading" id="hv-science-label">Target</h3>
             <table class="position-table science-table" aria-labelledby="hv-science-label">
               <thead><tr><th scope="col">x (″)</th><th scope="col">y (″)</th></tr></thead>
               <tbody>
@@ -94,55 +133,118 @@
               </tbody>
             </table>
           </div>
-          <div>
-            <div class="control-heading"><label for="hv-wave">Wavelength</label><output id="hv-wave-label" for="hv-wave">2.20 µm</output></div>
-            <input id="hv-wave" type="range" min="0.95" max="2.35" step="0.01" value="2.20" aria-valuetext="2.20 micrometres">
-            <div class="range-limits" aria-hidden="true"><span>0.95 µm</span><span>2.35 µm</span></div>
+          <div class="target-sliders">
+            <div>
+              <div class="control-heading"><label for="hv-za">Zenith angle</label><output id="hv-za-label" for="hv-za">20°</output></div>
+              <input id="hv-za" type="range" min="0" max="40" step="0.5" value="20" aria-valuetext="20 degrees">
+              <div class="range-limits" aria-hidden="true"><span>0°</span><span>40°</span></div>
+            </div>
+            <div>
+              <div class="control-heading"><label for="hv-wave">Wavelength</label><output id="hv-wave-label" for="hv-wave">2.20 µm</output></div>
+              <input id="hv-wave" type="range" min="0.95" max="2.35" step="0.01" value="2.20" aria-valuetext="2.20 micrometres">
+              <div class="range-limits" aria-hidden="true"><span>0.95 µm</span><span>2.35 µm</span></div>
+            </div>
           </div>
-          <div>
-            <div class="control-heading"><label for="hv-za">Zenith angle</label><output id="hv-za-label" for="hv-za">20°</output></div>
-            <input id="hv-za" type="range" min="0" max="40" step="0.5" value="20" aria-valuetext="20 degrees">
-            <div class="range-limits" aria-hidden="true"><span>0°</span><span>40°</span></div>
+        </section>
+      </div>
+      <form id="hv-etc-settings" class="etc-settings" hidden>
+        <section class="input-section" aria-labelledby="hv-etc-source-heading">
+          <div class="settings-heading">
+            <h3 id="hv-etc-source-heading">Source</h3>
+            <button id="hv-etc-reset" class="reset-button" type="button" aria-label="Reset ETC settings">Reset</button>
           </div>
-        </div>
-      </section>
-      <section class="input-section" aria-labelledby="hv-guide-heading">
-        <div class="guide-heading">
-          <h3 id="hv-guide-heading">NGS</h3>
-          <button class="guide-button add-guide" id="hv-add-guide" type="button" aria-label="Add guide star" disabled>+</button>
-        </div>
-        <table class="position-table star-table" aria-label="Guide-star positions and magnitudes">
-          <thead>
-            <tr><th scope="col" aria-label="NGS number"></th><th scope="col">x (″)</th><th scope="col">y (″)</th><th scope="col" class="mag-column">R mag</th><th scope="col" class="remove-column" aria-label="Remove guide star"></th></tr>
-          </thead>
-          <tbody>
-            <tr data-guide-star="ngs1">
-              <th scope="row">1</th>
-              <td><input id="hv-ngs1-x" aria-label="NGS 1 x in arcseconds" type="number" step="any" value="30"></td>
-              <td><input id="hv-ngs1-y" aria-label="NGS 1 y in arcseconds" type="number" step="any" value="0"></td>
-              <td><input class="magnitude" id="hv-ngs1-mag" aria-label="NGS 1 R magnitude" type="number" step="0.1" value="17.0"></td>
-              <td><button class="guide-button remove-guide" type="button" aria-label="Remove guide star 1">×</button></td>
-            </tr>
-            <tr data-guide-star="ngs2">
-              <th scope="row">2</th>
-              <td><input id="hv-ngs2-x" aria-label="NGS 2 x in arcseconds" type="number" step="any" value="-15"></td>
-              <td><input id="hv-ngs2-y" aria-label="NGS 2 y in arcseconds" type="number" step="any" value="25.98"></td>
-              <td><input class="magnitude" id="hv-ngs2-mag" aria-label="NGS 2 R magnitude" type="number" step="0.1" value="17.0"></td>
-              <td><button class="guide-button remove-guide" type="button" aria-label="Remove guide star 2">×</button></td>
-            </tr>
-            <tr data-guide-star="ngs3">
-              <th scope="row">3</th>
-              <td><input id="hv-ngs3-x" aria-label="NGS 3 x in arcseconds" type="number" step="any" value="-15"></td>
-              <td><input id="hv-ngs3-y" aria-label="NGS 3 y in arcseconds" type="number" step="any" value="-25.98"></td>
-              <td><input class="magnitude" id="hv-ngs3-mag" aria-label="NGS 3 R magnitude" type="number" step="0.1" value="17.0"></td>
-              <td><button class="guide-button remove-guide" type="button" aria-label="Remove guide star 3">×</button></td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
+          <div class="etc-controls">
+            <label>Model
+              <select id="hv-etc-source">
+                <option value="point">Point source</option>
+                <option value="sersic">Sérsic</option>
+                <option value="sersic_rotation">Sérsic with Rotation</option>
+              </select>
+            </label>
+            <fieldset class="etc-field-grid etc-sersic-settings" id="hv-etc-sersic-settings" aria-label="Sérsic profile" hidden disabled>
+              <label title="Half-light radius"><span>R<sub>e</sub> (mas)</span>
+                <input id="hv-etc-half-light-radius" type="number" min="0" step="any" value="100" aria-label="Half-light radius in milliarcseconds" required>
+              </label>
+              <label>Sérsic index
+                <input id="hv-etc-sersic-index" class="number-stepper" type="number" min="0.1" step="0.1" value="1.0" required>
+              </label>
+              <label title="Minor-to-major axis ratio">Axis ratio
+                <input id="hv-etc-axis-ratio" class="number-stepper" type="number" min="0.1" max="1" step="0.1" value="0.6" required>
+              </label>
+              <label title="Position angle east of north">PA (deg)
+                <input id="hv-etc-position-angle" class="number-stepper" type="number" step="1" value="45" aria-label="Position angle in degrees east of north" required>
+              </label>
+            </fieldset>
+            <div class="etc-field-grid etc-line-fields">
+              <label>
+                <span>Line center <span class="etc-field-unit">µm</span></span>
+                <input id="hv-etc-line-center" type="number" step="0.01" value="2.20" required disabled>
+              </label>
+              <label title="Total integrated line flux">
+                <span>Line flux <span class="etc-field-unit">10⁻¹⁷ erg s⁻¹ cm⁻²</span></span>
+                <input id="hv-etc-flux" type="number" min="0" step="any" value="10.00" required>
+              </label>
+              <label>
+                <span>Dispersion σ <span class="etc-field-unit">km/s</span></span>
+                <input id="hv-etc-dispersion" type="number" min="0" step="any" value="40.0" required>
+              </label>
+            </div>
+            <fieldset class="etc-field-grid etc-rotation-settings" id="hv-etc-rotation-settings" aria-label="Disk rotation" hidden disabled>
+              <label title="Maximum intrinsic rotation speed"><span>V<sub>max</sub> (km/s)</span>
+                <input id="hv-etc-rotation-speed" type="number" min="0" step="any" value="180" aria-label="Maximum rotation speed in kilometers per second" required>
+              </label>
+              <label title="Turnover radius"><span>R<sub>t</sub> (mas)</span>
+                <input id="hv-etc-turnover-radius" type="number" min="0" step="any" value="100" aria-label="Turnover radius in milliarcseconds" required>
+              </label>
+              <label title="Disk inclination, with 0° face-on">Incl. (deg)
+                <input id="hv-etc-inclination" type="number" min="0" max="90" step="any" value="53" aria-label="Disk inclination in degrees" required>
+              </label>
+            </fieldset>
+          </div>
+        </section>
+        <section class="input-section" aria-labelledby="hv-etc-instrument-heading">
+          <h3 id="hv-etc-instrument-heading">Instrument</h3>
+          <div class="etc-controls">
+            <div class="etc-field-grid etc-instrument-fields">
+              <label>Spaxel scale<select id="hv-etc-scale" required></select></label>
+              <label>Disperser<select id="hv-etc-disperser" required></select></label>
+            </div>
+          </div>
+        </section>
+        <section class="input-section" aria-labelledby="hv-etc-exposure-heading">
+          <h3 id="hv-etc-exposure-heading">Exposure</h3>
+          <div class="etc-controls">
+            <div class="etc-field-grid etc-exposure-fields">
+              <label><span>Exp. Time <span class="etc-field-unit">(s)</span></span><input id="hv-etc-frame" type="number" min="0" step="any" value="600" required></label>
+              <label>Target Exp.<input id="hv-etc-frames" class="number-stepper" aria-label="Number of target exposures" title="Number of target exposures" type="number" min="1" step="1" value="4" required></label>
+              <label>Nodding<select id="hv-etc-nodding">
+                <option value="AB">AB</option>
+                <option value="ABA">ABA</option>
+                <option value="ABBA">ABBA</option>
+              </select></label>
+            </div>
+          </div>
+        </section>
+        <section class="input-section" aria-labelledby="hv-etc-aperture-heading">
+          <div class="settings-heading">
+            <h3 id="hv-etc-aperture-heading">Aperture</h3>
+            <output class="etc-detail" id="hv-etc-aperture-size" aria-label="Aperture size"></output>
+          </div>
+          <div class="etc-controls">
+            <div class="etc-field-grid etc-aperture-fields">
+              <label>Width<input id="hv-etc-width" class="number-stepper" aria-label="Width in spaxels" title="Width in spaxels" type="number" min="1" step="1" value="2" required></label>
+              <label>Height<input id="hv-etc-height" class="number-stepper" aria-label="Height in spaxels" title="Height in spaxels" type="number" min="1" step="1" value="2" required></label>
+              <label>Channels<input id="hv-etc-channels" class="number-stepper" aria-label="Spectral channels" title="Spectral channels" type="number" min="1" step="1" value="2" required></label>
+            </div>
+          </div>
+        </section>
+      </form>
+      <button id="hv-etc-run" class="etc-run" type="submit" form="hv-etc-settings" hidden disabled>Calculate</button>
     </aside>
 
     <main class="predictions">
+      <div id="hv-psf-view">
+
       <div class="equation" role="group" aria-label="Convolve the high-order PSF with low-order image motion to obtain the full PSF">
         <figure class="panel">
           <figcaption>HO PSF</figcaption>
@@ -270,6 +372,120 @@
           </div>
         </div>
       </section>
+      </div>
+      <div id="hv-etc-view" role="tabpanel" aria-labelledby="hv-etc-tab" hidden>
+        <div class="equation" role="group" aria-label="Convolve the source model with the full science PSF">
+          <figure class="panel">
+            <figcaption>Source Model</figcaption>
+            <div class="psf-image etc-source-image">
+              <div class="etc-point" id="hv-etc-source-point" role="img" aria-label="Centered point source"><span></span></div>
+              <canvas id="hv-etc-source-preview" role="img" aria-label="Intrinsic Sérsic line emission" hidden></canvas>
+              <span class="etc-source-hint" id="hv-etc-source-hint" hidden></span>
+            </div>
+            <div class="image-axis etc-psf-axis"><span></span><span>0</span><span></span></div>
+          </figure>
+          <span class="operator" aria-label="Convolved with">∗</span>
+          <figure class="panel">
+            <figcaption>PSF</figcaption>
+            <div class="psf-image"><canvas id="hv-etc-psf" role="img" aria-label="Full science PSF" hidden></canvas></div>
+            <div class="image-axis etc-psf-axis"><span></span><span>0</span><span></span></div>
+          </figure>
+          <span class="operator" aria-label="Equals">=</span>
+          <figure class="panel">
+            <figcaption>Convolved Source</figcaption>
+            <div class="psf-image etc-convolved-image">
+              <canvas id="hv-etc-convolved" role="img" aria-label="Point source convolved with the full science PSF" hidden></canvas>
+              <span class="etc-source-hint" hidden></span>
+            </div>
+            <div class="image-axis etc-psf-axis"><span></span><span>0</span><span></span></div>
+          </figure>
+        </div>
+        <div class="etc-output">
+        <div id="hv-etc-results" hidden inert>
+          <dl class="etc-summary">
+            <div><dt>Aperture S/N</dt><dd id="hv-etc-result-snr"></dd></div>
+            <div><dt>On source</dt><dd id="hv-etc-result-target"></dd></div>
+            <div><dt>Total integration</dt><dd id="hv-etc-result-total"></dd></div>
+          </dl>
+          <div class="etc-plots">
+            <figure class="panel etc-ifu-field">
+              <figcaption>IFU Field</figcaption>
+              <div class="etc-map">
+                <canvas id="hv-etc-map" role="img" aria-label="Per-spaxel S/N integrated over the line window"></canvas>
+                <svg id="hv-etc-map-outline" preserveAspectRatio="none">
+                  <rect id="hv-etc-spatial-aperture" role="group" aria-label="Spatial aperture. Drag or use arrow keys to move. Double-click or press Home to recenter."/>
+                </svg>
+              </div>
+              <div class="etc-map-key" id="hv-etc-map-key" role="group" aria-label="IFU map colour scale">
+                <span class="etc-map-key-title" id="hv-etc-map-unit">S/N</span>
+                <span class="etc-colour-scale" aria-hidden="true"></span>
+                <div class="etc-map-ticks">
+                  <span id="hv-etc-map-max"></span>
+                  <span id="hv-etc-map-min">0</span>
+                </div>
+              </div>
+              <div class="etc-map-x-axis etc-x-ticks" role="group" aria-label="Horizontal range in spaxels">
+                <span>0</span>
+                <span id="hv-etc-map-x-center"></span>
+                <span id="hv-etc-map-x-end"></span>
+              </div>
+              <div class="plot-view ifu-view" role="group" aria-label="IFU field view">
+                <button id="hv-etc-field-snr" type="button" aria-pressed="true" aria-controls="hv-etc-map">S/N</button>
+                <button id="hv-etc-field-signal" type="button" aria-pressed="false" aria-controls="hv-etc-map">Signal</button>
+                <button id="hv-etc-field-observation" type="button" aria-pressed="false" aria-controls="hv-etc-map">Mock</button>
+              </div>
+              <div class="etc-download">
+                <button class="reset-button" type="button" id="hv-etc-download" disabled>Download Data Cube</button>
+                <p id="hv-etc-download-status" class="status" role="status"></p>
+              </div>
+            </figure>
+            <figure class="panel etc-spectrum-panel" id="hv-etc-spectrum-panel">
+              <figcaption>Spectrum</figcaption>
+              <span class="etc-spectrum-unit" id="hv-etc-spectrum-unit">S/N</span>
+              <div class="etc-spectrum-y-ticks" id="hv-etc-spectrum-y-ticks"></div>
+              <svg class="etc-spectrum" id="hv-etc-spectrum" viewBox="0 0 1 1" preserveAspectRatio="none" role="group" aria-label="S/N per channel within the spatial aperture, with the extraction channels shaded">
+                <clipPath id="hv-etc-spectrum-clip"><rect width="1" height="1"/></clipPath>
+                <rect id="hv-etc-spectrum-window" class="etc-spectrum-window" height="1" role="group" aria-label="Spectral aperture. Drag or use the left and right arrow keys to move. Double-click or press Home to recenter."/>
+                <path class="etc-spectrum-axes" d="M0 0V1H1"/>
+                <line id="hv-etc-spectrum-baseline" class="etc-spectrum-baseline" x2="1" hidden/>
+                <g clip-path="url(#hv-etc-spectrum-clip)">
+                  <path class="etc-spectrum-line" data-series="sky" hidden/>
+                  <path class="etc-spectrum-line" data-series="thermal" hidden/>
+                  <path class="etc-spectrum-line" data-series="dark" hidden/>
+                  <path class="etc-spectrum-line" data-series="observation" hidden/>
+                  <path class="etc-spectrum-line" data-series="target" hidden/>
+                  <path class="etc-spectrum-line" data-series="snr"/>
+                </g>
+              </svg>
+              <span class="etc-spectrum-window-label" id="hv-etc-spectrum-window-label" aria-hidden="true">Aperture</span>
+              <div class="etc-spectrum-x-axis">
+                <div class="etc-x-ticks">
+                  <span id="hv-etc-spectrum-start"></span>
+                  <span id="hv-etc-spectrum-end"></span>
+                </div>
+              </div>
+              <div class="etc-spectrum-controls">
+                <div class="etc-spectrum-legend" id="hv-etc-spectrum-legend" hidden>
+                  <span data-series="target">Target</span>
+                  <span data-series="sky">Sky</span>
+                  <span data-series="thermal">Thermal</span>
+                  <span data-series="dark">Dark</span>
+                  <span data-series="observation">Mock</span>
+                </div>
+                <div class="plot-view spectrum-view" role="group" aria-label="Aperture spectrum view">
+                  <button id="hv-etc-spectrum-snr" type="button" aria-pressed="true" aria-controls="hv-etc-spectrum">S/N</button>
+                  <button id="hv-etc-spectrum-signal" type="button" aria-pressed="false" aria-controls="hv-etc-spectrum">Signal</button>
+                  <button id="hv-etc-spectrum-observation" type="button" aria-pressed="false" aria-controls="hv-etc-spectrum">Mock</button>
+                </div>
+              </div>
+            </figure>
+          </div>
+        </div>
+        <div class="etc-result-notice">
+          <p class="status etc-status" id="hv-etc-status" role="status"></p>
+        </div>
+        </div>
+      </div>
     </main>
   </div>
 </section>

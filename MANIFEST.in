@@ -2,3 +2,6 @@ include mkdocs.yml
 recursive-include docs *.md
 recursive-include examples *.ini *.py *.sh
 recursive-include tests/data *.ini *.json
+include visualize/README.md visualize/serve.sh
+recursive-include visualize/backend *.py
+recursive-include visualize/frontend *.css *.html *.js

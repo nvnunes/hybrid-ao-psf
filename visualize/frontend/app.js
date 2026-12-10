@@ -4,6 +4,8 @@
   const api = (window.HYBRID_VISUALIZE_API || "").replace(/\/$/, "");
   const system = byId("system");
   const atmosphere = byId("air");
+  const wave = byId("wave");
+  const lineCenter = byId("etc-line-center");
   const zoom = byId("zoom");
   const lockFov = byId("lock-fov");
   const psfContours = byId("psf-contours");
@@ -33,6 +35,14 @@
   let pending = null;
   let predicting = false;
   let active = null;
+  const etcView = window.createHybridEtcView({
+    root,
+    request,
+    downloadFile: path => window.location.assign(api + path),
+    paintMap: image => paint("etc-map", image, psfColours, null),
+    paintSource: (name, image, widthMas) => paint("etc-" + name, image, psfColours, widthMas / image.pixel_scale_mas, true),
+  });
+  const wavelength = () => wave.valueAsNumber;
 
   function setStatus(text, state = "") {
     status.textContent = text;
@@ -43,12 +53,12 @@
     setStatus(latestResult ? text + " · showing previous prediction" : text, state);
   }
 
-  async function request(path, options) {
-    const signal = AbortSignal.timeout(15000);
+  async function request(path, options, timeout = 15000) {
+    const signal = AbortSignal.timeout(timeout);
     try {
       const response = await fetch(api + path, {...options, signal});
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error);
+      if (!response.ok) throw Object.assign(new Error(data.error), {status: response.status});
       return data;
     } catch (error) {
       if (signal.aborted || error instanceof TypeError) {
@@ -87,9 +97,13 @@
       const [x, y] = coordinates;
       fieldPoint(name).setAttribute("transform", `translate(${140 + x * scale} ${125 - y * scale})`);
     }
-    const wave = byId("wave");
     const zenith = byId("za");
-    byId("wave-label").textContent = wave.valueAsNumber.toFixed(2) + " µm";
+    const value = wavelength();
+    const formatted = value.toFixed(2);
+    const display = Number(formatted) === value ? formatted : wave.value;
+    lineCenter.defaultValue = display;
+    lineCenter.value = display;
+    byId("wave-label").textContent = display + " µm";
     byId("za-label").textContent = zenith.value + "°";
     wave.setAttribute("aria-valuetext", wave.value + " micrometres");
     zenith.setAttribute("aria-valuetext", zenith.value + " degrees");
@@ -114,6 +128,10 @@
 
   function applyCoverage(available, restoreSliders = false) {
     setSlider("wave", available.wavelength_um, value => value.toFixed(2) + " µm", restoreSliders);
+    lineCenter.min = wave.min;
+    lineCenter.max = wave.max;
+    lineCenter.step = wave.step;
+    lineCenter.disabled = wave.disabled;
     setSlider("za", available.zenith_deg, value => value + "°", restoreSliders);
     const tick = field.querySelectorAll(".axis");
     tick.forEach((label, index) => {
@@ -142,16 +160,13 @@
     updateControls();
   }
 
-  function paint(name, image, colours, viewWidth = Infinity) {
+  function paint(name, image, colours, viewWidth = Infinity, padView = false) {
     const {width, height, pixel_scale_mas: scale} = image;
-    const pixels = atob(image.pixels);
-    const source = document.createElement("canvas");
-    source.width = width;
-    source.height = height;
-    const context = source.getContext("2d");
-    const rgba = context.createImageData(width, height);
+    const pixels = typeof image.pixels === "string"
+      ? Uint8Array.from(atob(image.pixels), character => character.charCodeAt(0)) : image.pixels;
+    const rgba = new ImageData(width, height);
     for (let i = 0; i < pixels.length; i++) {
-      const level = pixels.charCodeAt(i) * (colours.length - 1) / 255;
+      const level = pixels[i] * (colours.length - 1) / 255;
       const low = Math.min(Math.floor(level), colours.length - 2);
       for (let channel = 0; channel < 3; channel++) {
         rgba.data[4 * i + channel] = colours[low][channel]
@@ -159,12 +174,26 @@
       }
       rgba.data[4 * i + 3] = 255;
     }
-    context.putImageData(rgba, 0, 0);
     const view = byId(name);
-    const side = Math.min(width, height, viewWidth);
+    if (viewWidth === null) {
+      view.width = width;
+      view.height = height;
+      view.getContext("2d").putImageData(rgba, 0, 0);
+      return;
+    }
+    const source = document.createElement("canvas");
+    source.width = width;
+    source.height = height;
+    source.getContext("2d").putImageData(rgba, 0, 0);
+    const side = padView ? viewWidth : Math.min(width, height, viewWidth);
     const canvasSide = Math.ceil(side);
     view.width = view.height = canvasSide;
-    view.getContext("2d").drawImage(
+    const context = view.getContext("2d");
+    if (side > width || side > height) {
+      context.fillStyle = `rgb(${colours[0].join(" ")})`;
+      context.fillRect(0, 0, canvasSide, canvasSide);
+    }
+    context.drawImage(
       source, (width - side) / 2, (height - side) / 2, side, side, 0, 0, canvasSide, canvasSide
     );
     return side * scale / 2;
@@ -260,6 +289,7 @@
       byId(name).hidden = false;
     }
     showPsfContours();
+    etcView.drawPsf(width * latestResult.full.pixel_scale_mas);
   }
 
   function showPsfContours() {
@@ -329,7 +359,7 @@
     const body = {
       ...selection(), ngs,
       science_arcsec: science,
-      wavelength_um: byId("wave").valueAsNumber,
+      wavelength_um: wavelength(),
       zenith_deg: byId("za").valueAsNumber,
     };
     predicting = true;
@@ -339,6 +369,7 @@
       });
       if (revision === predictionRevision) {
         render(result);
+        etcView.setObservation(body, wavelength());
         setStatus("");
       }
     } catch (error) {
@@ -350,6 +381,7 @@
   }
 
   function queuePrediction() {
+    etcView.setObservation(null, wavelength());
     predictionRevision++;
     if (latestResult && coverage) setPredictionStatus("Updating prediction", "loading");
     window.clearTimeout(pending);
@@ -360,14 +392,17 @@
   }
 
   function chooseProfiles() {
-    const profiles = catalog.systems.find(item => item.id === system.value).profiles;
-    atmosphere.replaceChildren(...profiles.map(name => new Option(name, name)));
+    const selected = catalog.systems.find(item => item.id === system.value);
+    atmosphere.replaceChildren(...selected.profiles.map(name => new Option(name, name)));
+    etcView.setInstrument(selected.etc);
   }
 
   async function selectProfile({restoreSliders = false} = {}) {
     const revision = ++profileRevision;
     predictionRevision++;
     coverage = null;
+    lineCenter.disabled = true;
+    etcView.setObservation(null, wavelength());
     setPredictionStatus(`Loading ${system.value} · ${atmosphere.value}`, "loading");
     try {
       const available = await request("/api/profile?" + new URLSearchParams(selection()));
@@ -402,7 +437,7 @@
 
   byId("reset").addEventListener("click", () => {
     active = null;
-    for (const input of root.querySelectorAll('input[type="number"]')) {
+    for (const input of byId("psf-settings").querySelectorAll('input[type="number"]')) {
       input.value = input.defaultValue;
     }
     for (const row of guideRows) setGuideVisibility(row, true);
@@ -450,11 +485,18 @@
   });
   field.addEventListener("pointermove", move);
   field.addEventListener("lostpointercapture", () => { active = null; });
+  lineCenter.addEventListener("change", () => {
+    if (!lineCenter.reportValidity()) return;
+    const previous = wavelength();
+    wave.valueAsNumber = lineCenter.valueAsNumber;
+    updateControls();
+    if (wavelength() !== previous) queuePrediction();
+  });
   root.addEventListener("input", event => {
     if (event.target === zoom) {
       if (lockedFovMas !== null) lockedFovMas = zoom.valueAsNumber * latestResult.ho.pixel_scale_mas;
       drawPsfs();
-    } else if (event.target instanceof HTMLInputElement) {
+    } else if (event.target instanceof HTMLInputElement && !event.target.closest("#hv-etc-settings")) {
       updateControls();
       queuePrediction();
     }

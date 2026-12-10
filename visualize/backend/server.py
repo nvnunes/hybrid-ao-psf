@@ -5,14 +5,18 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-from functools import lru_cache
+from configparser import Error as ConfigError
+from functools import lru_cache, partial
 from pathlib import Path
 from socketserver import ThreadingMixIn
 from threading import Lock
 from time import perf_counter
 from urllib.parse import parse_qs
 from wsgiref.simple_server import WSGIServer, make_server
+from wsgiref.util import FileWrapper
 
+import exposure
+from downloads import CalculationDownloads, open_zip
 from prediction import Profile
 
 FRONTEND = Path(__file__).resolve().parent.parent / "frontend"
@@ -21,6 +25,8 @@ STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/etc.js": ("etc.js", "text/javascript; charset=utf-8"),
+    "/aperture.js": ("aperture.js", "text/javascript; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
     "/config.js": ("config.js", "text/javascript; charset=utf-8"),
 }
@@ -57,10 +63,36 @@ def create_app(data_root: Path, *, frontend_origin: str | None = None):
     systems = {}
     for system, profile in profiles:
         systems.setdefault(system, []).append(profile)
-    catalog = {
-        "systems": [{"id": key, "profiles": values} for key, values in systems.items()]
-    }
+    instruments = {}
+    try:
+        import cubesim
+    except ImportError:
+        cubesim = None
+    if cubesim is not None:
+        for system in systems:
+            ini = data_root / system / "etc" / "etc.ini"
+            if ini.is_file():
+                try:
+                    instruments[system] = (ini.parent, exposure.instrument_options(ini))
+                except (ConfigError, OSError, ValueError):
+                    LOGGER.exception("Could not read ETC instrument for %s", system)
+
+    catalog = {"systems": []}
+    for system, values in systems.items():
+        entry = {"id": system, "profiles": values}
+        if system in instruments:
+            entry["etc"] = instruments[system][1]
+        catalog["systems"].append(entry)
     prediction_lock = Lock()
+    exposure_lock = Lock()
+    downloads = CalculationDownloads()
+    api_paths = (
+        "/api/catalog",
+        "/api/profile",
+        "/api/predict",
+        "/api/etc",
+        "/api/etc/download",
+    )
 
     @lru_cache(maxsize=1)
     def load_profile(key):
@@ -68,6 +100,19 @@ def create_app(data_root: Path, *, frontend_origin: str | None = None):
         profile = Profile.load(profiles[key])
         LOGGER.info("Loaded %s / %s in %.2f s", *key, perf_counter() - start)
         return profile
+
+    def configure_etc(system, scale, disperser, atmosphere):
+        root, _ = instruments[system]
+        etc = cubesim.Etc(root)
+        etc.configure(scale=scale, disperser=disperser, atmosphere=atmosphere)
+        return etc
+
+    cached_etc = lru_cache(maxsize=4)(configure_etc)
+
+    def new_etc(system, scale, disperser, atmosphere):
+        if hasattr(cubesim.Etc, "new"):
+            return cached_etc(system, scale, disperser, atmosphere).new()
+        return configure_etc(system, scale, disperser, atmosphere)
 
     def app(environ, start_response):
         path = environ["PATH_INFO"]
@@ -103,23 +148,55 @@ def create_app(data_root: Path, *, frontend_origin: str | None = None):
         def error(message, status):
             return data({"error": message}, status)
 
-        if method == "OPTIONS" and path in (
-            "/api/catalog",
-            "/api/profile",
-            "/api/predict",
-        ):
+        if method == "OPTIONS" and path in api_paths:
             return send("204 No Content")
         if method == "GET" and path in STATIC:
             filename, content_type = STATIC[path]
             return send("200 OK", (FRONTEND / filename).read_bytes(), content_type)
         if method == "GET" and path == "/api/catalog":
             return data(catalog)
+        if method == "GET" and path == "/api/etc/download":
+            query = parse_qs(environ["QUERY_STRING"])
+            products = downloads.get(query.get("calculation", [""])[0])
+            if products is None:
+                return error(
+                    "Download expired. Select Calculate to enable a new download.",
+                    "404 Not Found",
+                )
+            if query.get("check") == ["1"]:
+                return data({"available": True})
+            try:
+                stream, size = open_zip(*products)
+            except (OSError, ValueError):
+                LOGGER.exception("Could not package the ETC calculation")
+                return error(
+                    "Could not prepare the data cube download.",
+                    "500 Internal Server Error",
+                )
+            try:
+                start_response(
+                    "200 OK",
+                    [
+                        ("Content-Type", "application/zip"),
+                        ("Content-Length", str(size)),
+                        (
+                            "Content-Disposition",
+                            'attachment; filename="ifu-data-cube.zip"',
+                        ),
+                        ("Cache-Control", "no-store"),
+                        *headers,
+                    ],
+                )
+                return FileWrapper(stream, blksize=65536)
+            except BaseException:
+                stream.close()
+                raise
         if (method, path) == ("GET", "/api/profile"):
             query = parse_qs(environ["QUERY_STRING"])
             selection = {
                 key: query.get(key, [None])[0] for key in ("system", "profile")
             }
-        elif (method, path) == ("POST", "/api/predict"):
+        elif method == "POST" and path in ("/api/predict", "/api/etc"):
             try:
                 length = int(environ.get("CONTENT_LENGTH") or 0)
                 if not 0 < length <= 8192:
@@ -135,6 +212,30 @@ def create_app(data_root: Path, *, frontend_origin: str | None = None):
         key = (selection.get("system"), selection.get("profile"))
         if not all(isinstance(value, str) for value in key) or key not in profiles:
             return error("Unknown system or profile.", "404 Not Found")
+        if path == "/api/etc":
+            if key[0] not in instruments:
+                return error("ETC is unavailable for this system.", "404 Not Found")
+            try:
+                with exposure_lock:
+                    with prediction_lock:
+                        science = load_profile(key).simulate(selection)
+                    _, options = instruments[key[0]]
+                    return data(
+                        exposure.calculate(
+                            cubesim,
+                            partial(new_etc, key[0]),
+                            options,
+                            selection,
+                            science,
+                            remember=downloads.remember,
+                        )
+                    )
+            except (ValueError, TypeError, OverflowError) as exc:
+                return error(str(exc), "400 Bad Request")
+            except (OSError, ArithmeticError):
+                LOGGER.exception("ETC failed for %s / %s", *key)
+                return error("ETC calculation failed.", "500 Internal Server Error")
+
         with prediction_lock:
             try:
                 profile = load_profile(key)
