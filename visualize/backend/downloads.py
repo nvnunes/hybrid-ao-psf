@@ -59,7 +59,7 @@ def open_zip(result, sample):
             ZipFile(stream, "w") as archive,
         ):
             for name, product in (
-                ("calculation.fits", result),
+                ("signals.fits", result),
                 ("mock.fits", sample),
             ):
                 path = Path(directory) / name

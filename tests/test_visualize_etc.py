@@ -250,7 +250,7 @@ def test_download_streams_two_native_files_and_closes_temporary_archive(
     monkeypatch.setitem(sys.modules, "cubesim", None)
 
     files = {
-        "calculation.fits": b"calculation" * 500_000,
+        "signals.fits": b"calculation" * 500_000,
         "mock.fits": b"sample" * 700_000,
     }
     saved = []
@@ -286,7 +286,7 @@ def test_download_streams_two_native_files_and_closes_temporary_archive(
     status, headers, body = request(f"calculation={token}")
     assert status == "200 OK"
     assert headers["Content-Type"] == "application/zip"
-    assert headers["Content-Disposition"] == 'attachment; filename="ifu-data-cube.zip"'
+    assert headers["Content-Disposition"] == 'attachment; filename="data.zip"'
     assert [path.name for path in saved] == list(files)
     assert not any(path.exists() for path in saved)
     assert not body.filelike.closed
@@ -329,6 +329,33 @@ def test_select_disperser_maps_resolving_power_to_band(backend):
 
 
 @pytest.mark.parametrize(
+    ("band", "power", "dispersion", "inclination", "fwhm", "rotation_margin"),
+    [
+        ([1.63, 2.35], 3000, 40, None, 0.000958020707, 0),
+        ([2.11, 2.379], 8000, 40, 0, 0.000745994558, 0),
+        ([2.11, 2.379], 8000, 80, 53, 0.001410633040, 0.001054928680),
+    ],
+)
+def test_spectrum_window_uses_instrumental_and_intrinsic_widths(
+    backend, band, power, dispersion, inclination, fwhm, rotation_margin
+):
+    _, exposure = backend
+    velocity = (
+        None
+        if inclination is None
+        else SimpleNamespace(
+            maximum_velocity=180 * u.km / u.s, inclination=inclination * u.deg
+        )
+    )
+    line = exposure._spectrum_line(
+        2.2, dispersion, {"wavelength_um": band, "resolving_power": power}, velocity
+    )
+    assert line == pytest.approx(
+        {"center_um": 2.2, "fwhm_um": fwhm, "rotation_margin_um": rotation_margin}
+    )
+
+
+@pytest.mark.parametrize(
     ("center", "size", "start"),
     [(19.5, 3, 19), (19.5, 4, 18), (19.5, 40, 0), (5.51, 2, 5), (5.51, 3, 5)],
 )
@@ -365,12 +392,14 @@ def test_sky_preset_chooses_nearest_airmass_then_lowest_pwv(
     assert exposure._sky_preset(presets, zenith_deg) == expected
 
 
-def test_plot_reductions_use_the_resolved_aperture(backend):
+@pytest.mark.parametrize(("neighbor_peak", "shared_peak"), [(1, 32), (30, 60)])
+def test_plot_reductions_use_the_resolved_aperture(backend, neighbor_peak, shared_peak):
     _, exposure = backend
     signal = np.ones((3, 4, 5))
     signal[0, 2, 2] = 20
     signal[2, 0, 3:5] = [25, 50]
     signal[1, 3, 3:5] = [16, 16]
+    signal[1, 2:4, 0] = neighbor_peak
     sky = np.broadcast_to(np.arange(10, 15), signal.shape).copy()
     sky[1, 2, :] = 100
     variance = np.full(signal.shape, 4.0)
@@ -379,6 +408,7 @@ def test_plot_reductions_use_the_resolved_aperture(backend):
     mask[0, 1:3, 1:3] = True
     observation = np.zeros_like(signal)
     observation[0, 2, 1:3] = [-6, -2]
+    observation[1, 0, 2] = -20
     observation[2, 0, 1:3] = [2, 3]
     observation[2, 2, 1] = -1
     observation[:, :, 0] = 30
@@ -398,6 +428,7 @@ def test_plot_reductions_use_the_resolved_aperture(backend):
             dark=np.full_like(signal, 0.5) * u.electron,
         ),
         variances=SimpleNamespace(
+            target=signal * u.electron**2,
             total=variance * u.electron**2,
             sky=np.broadcast_to([6.75, 0.75, 0.75, 2.75, 8.75], signal.shape)
             * u.electron**2,
@@ -410,15 +441,18 @@ def test_plot_reductions_use_the_resolved_aperture(backend):
         sample=sample,
     )
     mock_sample = result.sample()
-    plots = exposure._plots(result, mock_sample, interactive=True, centered_channel=1)
+    line = {"center_um": 2.25, "fwhm_um": 0.65, "rotation_margin_um": 0.0}
+    plots = exposure._plots(
+        result, mock_sample, line, interactive=True, centered_channel=1
+    )
     image = plots["snr_map"]
     spectrum = plots["spectrum"]
     assert image["width"] == 4
     assert image["height"] == 3
     assert image["aperture"] == [1, 2, 2, 1]
-    assert image["peak_snr"] == pytest.approx(32 / np.sqrt(8))
+    assert image["peak_snr"] == pytest.approx(shared_peak / np.sqrt(8))
     assert base64.b64decode(image["pixels"])[2 * 4 + 2] == round(
-        255 * (21 / 32) ** 0.32
+        255 * (21 / shared_peak) ** 0.32
     )
     assert spectrum["aperture_um"] == [1.5, 3.5]
     assert spectrum["snr"] == pytest.approx(np.array([2, 2, 21, 2, 2]) / np.sqrt(8))
@@ -429,9 +463,14 @@ def test_plot_reductions_use_the_resolved_aperture(backend):
         "dark": [1, 1, 1, 1, 1],
     }
     assert spectrum["observation_electrons"] == [60, -6, -2, 0, 0]
-    assert spectrum["y_limits"]["snr"] == pytest.approx([0, 21 / np.sqrt(8)])
-    assert spectrum["y_limits"]["signal"] == [1, 114]
-    assert spectrum["y_limits"]["observation"] == [-6, 60]
+    noise = spectrum["noise_electrons"]
+    assert noise["target"] == pytest.approx(np.sqrt([2, 2, 21, 2, 2]))
+    assert noise["sky"] == pytest.approx(np.sqrt([13.5, 1.5, 1.5, 5.5, 17.5]))
+    assert noise["thermal"] == pytest.approx([np.sqrt(0.5)] * 5)
+    assert noise["dark"] == [1] * 5
+    assert noise["read"] == [1] * 5
+    assert spectrum["y_limits"]["snr"] == pytest.approx([0, image["peak_snr"]])
+    assert spectrum["y_limits"]["signal"] == [np.sqrt(0.5), max(51, 2 * neighbor_peak)]
     assert len(sample_calls) == 1
 
     assert plots["signal_map"]["peak_electrons"] == 75
@@ -440,13 +479,18 @@ def test_plot_reductions_use_the_resolved_aperture(backend):
     )
     observation_map = plots["observation_map"]
     rms = (np.sqrt(6) + np.sqrt(10)) / 2
-    assert observation_map["min_electrons"] == pytest.approx(-rms)
-    assert observation_map["peak_electrons"] == 57
+    minimum = -3 * rms
+    span = 60 - minimum
+    assert observation_map["min_electrons"] == pytest.approx(minimum)
+    assert observation_map["peak_electrons"] == 60
+    assert spectrum["y_limits"]["observation"] == pytest.approx([minimum, 60])
+    assert observation_map["asinh_scale_electrons"] == pytest.approx(rms)
     observed_pixels = base64.b64decode(observation_map["pixels"])
-    assert observed_pixels[0] == round(255 * (5 + rms) / (57 + rms))
-    assert observed_pixels[2 * 4 + 2] == 0
-    assert observed_pixels[1] == round(255 * rms / (57 + rms))
-    assert observed_pixels[2] == round(255 * (rms - 1) / (57 + rms))
+    assert observed_pixels[0] == round(255 * (5 - minimum) / span)
+    assert observed_pixels[1 * 4] == 0
+    assert observed_pixels[2 * 4 + 2] == round(255 * (-8 - minimum) / span)
+    assert observed_pixels[1] == round(255 * -minimum / span)
+    assert observed_pixels[2] == round(255 * (-1 - minimum) / span)
     data = plots["aperture_data"]
     assert (data["first_channel"], data["total_channels"]) == (0, 5)
     assert (data["start_channel"], data["centered_channel"], data["channels"]) == (
@@ -465,40 +509,85 @@ def test_plot_reductions_use_the_resolved_aperture(backend):
         )
         np.testing.assert_array_equal(decoded, values[::-1])
 
+    narrow_line = {**line, "fwhm_um": 0.03}
+    cropped = exposure._plots(
+        result, mock_sample, narrow_line, interactive=True, centered_channel=1
+    )
+    assert cropped["spectrum"]["channel_edges_um"] == [1.5, 2.5, 3.5]
+    assert cropped["aperture_data"]["first_channel"] == 1
+    with_clump = {
+        **narrow_line,
+        "clumps": [{**narrow_line, "center_um": 4.8, "fwhm_um": 0.01}],
+    }
+    cropped = exposure._plots(
+        result, mock_sample, with_clump, interactive=True, centered_channel=1
+    )
+    assert cropped["spectrum"]["channel_edges_um"] == [1.5, 2.5, 3.5, 4.5, 5.5]
+
     mask[0, 1:3, 1:3] = False
     mask[1, 2:4, 3:5] = True
-    shifted = exposure._plots(result, mock_sample, interactive=True, centered_channel=1)
+    shifted = exposure._plots(
+        result, mock_sample, line, interactive=True, centered_channel=1
+    )
     assert shifted["spectrum"]["y_limits"] == spectrum["y_limits"]
+    shifted_noise = shifted["spectrum"]["noise_electrons"]
+    assert shifted_noise["target"] == pytest.approx(
+        np.sqrt([2 * neighbor_peak, 2, 2, 17, 17])
+    )
+    for name in ("sky", "thermal", "dark", "read"):
+        assert shifted_noise[name] == noise[name]
     assert shifted["snr_map"]["peak_snr"] == image["peak_snr"]
     assert (
         shifted["signal_map"]["peak_electrons"] == plots["signal_map"]["peak_electrons"]
     )
-    assert base64.b64decode(shifted["snr_map"]["pixels"])[1 * 4 + 3] == 255
+    assert base64.b64decode(shifted["snr_map"]["pixels"])[1 * 4 + 3] == round(
+        255 * (32 / shared_peak) ** 0.32
+    )
     assert base64.b64decode(shifted["signal_map"]["pixels"])[0] == 255
 
+    cropped = exposure._plots(
+        result, mock_sample, narrow_line, interactive=True, centered_channel=1
+    )
+    assert cropped["spectrum"]["channel_edges_um"] == [1.5, 2.5, 3.5, 4.5, 5.5]
 
-def test_spectrum_limits_cover_full_band_and_rectangular_apertures(backend):
+
+@pytest.mark.parametrize(
+    ("ifu_peak", "mock_peak", "sky_variance", "read_noise"),
+    [(22, 24, 50, 0.5), (30, 30, 1000, 2.0), (30, 30, 1000, 100.0)],
+)
+def test_spectrum_limits_cover_full_band_and_rectangular_apertures(
+    backend, ifu_peak, mock_peak, sky_variance, read_noise
+):
     _, exposure = backend
     shape = (3, 4, 130)
     target = np.zeros(shape)
     target[1:, 1:, -1] = 4
-    sky = np.ones(shape)
-    sky[0, 0, 100] = 50
+    sky = np.full(shape[-1], np.sqrt(6))
+    sky[100] = np.sqrt(6 * sky_variance)
     variance = np.full(shape, 4.0)
     observation = np.zeros(shape)
     observation[0, 0, 0] = -12
     observation[2, 3, 128] = 20
 
     limits = exposure._spectrum_limits(
-        {"target": target, "sky": sky, "thermal": np.full(shape, 0.125)},
+        target,
+        target,
         variance,
         observation,
+        {
+            "sky": sky,
+            "thermal": np.full(shape[-1], np.sqrt(0.75)),
+            "read": np.full(shape[-1], read_noise),
+        },
         (2, 3),
+        (-3, ifu_peak),
     )
 
     assert limits["snr"] == pytest.approx([0, 24 / np.sqrt(24)])
-    assert limits["signal"] == [0.75, 55]
-    assert limits["observation"] == [-12, 24]
+    assert limits["signal"] == pytest.approx(
+        [min(np.sqrt(0.75), read_noise), max(24, np.sqrt(6 * sky_variance), read_noise)]
+    )
+    assert limits["observation"] == [-3, mock_peak]
 
 
 def test_sersic_source_uses_radius_index_and_ellipticity(backend):
@@ -556,6 +645,25 @@ def test_rotating_sersic_reuses_profile_angle_and_validates_rotation(backend):
         exposure._source_velocity(cubesim, {**settings, "inclination_deg": 90}, spatial)
 
 
+def test_clumps_require_a_sersic_source_and_positive_line_parameters(backend):
+    _, exposure = backend
+    clump = {
+        "x_arcsec": 0.15,
+        "y_arcsec": -0.08,
+        "velocity_kms": -120,
+        "dispersion_kms": 25,
+        "line_flux": 2e-17,
+    }
+    for source in ("sersic", "sersic_rotation"):
+        assert exposure._source_clumps({"source": source, "clumps": [clump]}) == [clump]
+    with pytest.raises(ValueError, match="Select a Sérsic source"):
+        exposure._source_clumps({"source": "point", "clumps": [clump]})
+    with pytest.raises(ValueError, match="Clump 1 dispersion must be positive"):
+        exposure._source_clumps(
+            {"source": "sersic", "clumps": [{**clump, "dispersion_kms": 0}]}
+        )
+
+
 def test_source_previews_share_sampling_center_and_brightness(backend):
     _, exposure = backend
     intrinsic = np.zeros((7, 9))
@@ -567,9 +675,30 @@ def test_source_previews_share_sampling_center_and_brightness(backend):
         models=SimpleNamespace(targets=[SimpleNamespace(high=model)]),
         psf=SimpleNamespace(pixel_scale=10 * u.mas),
     )
-    images = exposure._source_previews(result, 4)
+    images = exposure._source_previews(result, [1.0])
     for image in images.values():
-        assert (image["width"], image["height"], image["pixel_scale_mas"]) == (5, 5, 10)
-    assert base64.b64decode(images["source"]["pixels"])[12] == 255
+        assert (image["width"], image["height"], image["pixel_scale_mas"]) == (9, 7, 10)
+    assert base64.b64decode(images["source"]["pixels"])[31] == 255
     expected_peak = int(np.rint(255 * 0.5**0.32))
-    assert base64.b64decode(images["convolved"]["pixels"])[12] == expected_peak
+    assert base64.b64decode(images["convolved"]["pixels"])[31] == expected_peak
+
+    point = exposure._source_previews(result, [1.0], include_intrinsic=False)
+    assert set(point) == {"convolved"}
+    pixels = base64.b64decode(point["convolved"]["pixels"])
+    assert len(pixels) == 7 * 9
+    assert pixels[31] == 255
+    assert pixels[30] == expected_peak
+
+    clump = SimpleNamespace(
+        spatial=np.roll(intrinsic, 2, axis=1),
+        spatial_convolved=np.roll(convolved, 2, axis=1),
+    )
+    result.models.targets.append(SimpleNamespace(high=clump))
+    images = exposure._source_previews(result, [1.0, 100.0])
+    source_pixels = base64.b64decode(images["source"]["pixels"])
+    convolved_pixels = base64.b64decode(images["convolved"]["pixels"])
+    upper = np.arcsinh(1000)
+    assert source_pixels[31] == round(255 * np.arcsinh(10) / upper)
+    assert source_pixels[33] == 255
+    assert convolved_pixels[31] == round(255 * np.arcsinh(5) / upper)
+    assert convolved_pixels[33] == round(255 * np.arcsinh(500) / upper)

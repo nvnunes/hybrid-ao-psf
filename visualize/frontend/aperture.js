@@ -7,11 +7,15 @@
     return new DataView(bytes.buffer);
   }
 
-  function mapImage(values, image, maximum, minimum = 0, power = 0.32) {
-    const span = maximum - minimum || 1;
+  function mapImage(values, image, normalize) {
     const pixels = Uint8Array.from(values, value =>
-      Math.round(255 * clamp((value - minimum) / span, 0, 1) ** power));
+      Math.round(255 * clamp(normalize(value), 0, 1)));
     return {...image, pixels};
+  }
+
+  function signalImage(values, image, maximum) {
+    const scale = maximum || 1;
+    return mapImage(values, image, value => Math.max(0, value / scale) ** 0.32);
   }
 
   function load(result) {
@@ -26,6 +30,7 @@
     const variance = decode(data.variance);
     const observation = decode(data.observation);
     const position = {x, y, channel: data.start_channel};
+    const viewport = {first: 0, stop: samples};
     const center = {
       x: Math.ceil((fieldWidth - width) / 2),
       y: Math.floor((fieldHeight - height) / 2),
@@ -33,26 +38,56 @@
     };
     const sample = (cube, pixel, channel) => cube.getFloat64(8 * (pixel * samples + channel), true);
 
+    function setSpectrumWidth(width) {
+      const line = spectrum.line;
+      const edges = spectrum.channel_edges_um;
+      let first = Math.min(position.channel, center.channel) - firstChannel;
+      let stop = Math.max(position.channel, center.channel) - firstChannel + channels;
+      for (const component of [line, ...(line.clumps ?? [])]) {
+        const halfWidth = width * component.fwhm_um + component.rotation_margin_um;
+        while (first > 0 && edges[first] > component.center_um - halfWidth) first--;
+        while (stop < samples && edges[stop] < component.center_um + halfWidth) stop++;
+      }
+      Object.assign(viewport, {first, stop});
+    }
+
     function updateMaps(first, stop) {
       const pixels = fieldWidth * fieldHeight;
       const counts = new Float64Array(pixels);
       const noiseRatio = new Float64Array(pixels);
-      const realization = new Float64Array(pixels);
       for (let pixel = 0; pixel < pixels; pixel++) {
         let varianceSum = 0;
         for (let channel = first; channel < stop; channel++) {
           counts[pixel] += sample(signal, pixel, channel);
           varianceSum += sample(variance, pixel, channel);
-          realization[pixel] += sample(observation, pixel, channel);
         }
         noiseRatio[pixel] = snr(counts[pixel], varianceSum);
       }
-      result.signal_map = mapImage(counts, result.signal_map, result.signal_map.peak_electrons);
-      result.snr_map = mapImage(noiseRatio, result.snr_map, result.snr_map.peak_snr);
-      const observationMap = result.observation_map;
-      result.observation_map = mapImage(
-        realization, observationMap, observationMap.peak_electrons, observationMap.min_electrons, 1
-      );
+      result.signal_map = signalImage(counts, result.signal_map, result.signal_map.peak_electrons);
+      result.snr_map = signalImage(noiseRatio, result.snr_map, result.snr_map.peak_snr);
+    }
+
+    function mockMap(stretch) {
+      const first = position.channel - firstChannel;
+      const stop = first + channels;
+      const realization = new Float64Array(fieldWidth * fieldHeight);
+      for (let pixel = 0; pixel < realization.length; pixel++) {
+        for (let channel = first; channel < stop; channel++) {
+          realization[pixel] += sample(observation, pixel, channel);
+        }
+      }
+      const map = result.observation_map;
+      const {min_electrons: minimum, peak_electrons: maximum} = map;
+      if (stretch === "asinh") {
+        const scale = map.asinh_scale_electrons ?? (-minimum || 1);
+        const low = Math.asinh(minimum / scale);
+        const span = Math.asinh(maximum / scale) - low || 1;
+        return mapImage(realization, map, value => (Math.asinh(value / scale) - low) / span);
+      }
+      const span = maximum - minimum || 1;
+      const linear = value => (value - minimum) / span;
+      const normalize = stretch === "sqrt" ? value => Math.sqrt(Math.max(0, linear(value))) : linear;
+      return mapImage(realization, map, normalize);
     }
 
     function updateSpectrum(first, stop) {
@@ -70,8 +105,10 @@
         }
       }
       spectrum.snr = Array.from(target, (value, channel) => snr(value, variances[channel]));
-      // With fixed aperture dimensions the spatially uniform backgrounds stay unchanged.
       spectrum.signal_electrons.target = Array.from(target);
+      // With nodding, target shot variance equals target counts and the backgrounds
+      // stay uniform across the IFU for fixed aperture dimensions.
+      spectrum.noise_electrons.target = Array.from(target, value => Math.sqrt(Math.max(0, value)));
       spectrum.observation_electrons = Array.from(extracted);
       spectrum.aperture_um = [spectrum.channel_edges_um[first], spectrum.channel_edges_um[stop]];
       let lineSignal = 0;
@@ -86,7 +123,8 @@
     function move(next) {
       const x = clamp(next.x ?? position.x, 0, fieldWidth - width);
       const y = clamp(next.y ?? position.y, 0, fieldHeight - height);
-      const channel = clamp(next.channel ?? position.channel, firstChannel, firstChannel + samples - channels);
+      const channel = clamp(next.channel ?? position.channel,
+        firstChannel + viewport.first, firstChannel + viewport.stop - channels);
       const spatialMoved = x !== position.x || y !== position.y;
       const spectralMoved = channel !== position.channel;
       if (!spatialMoved && !spectralMoved) return {};
@@ -99,7 +137,7 @@
       return {spatialMoved, spectralMoved};
     }
 
-    return {position, center, width, height, fieldWidth, fieldHeight, channels, totalChannels, samples, move};
+    return {position, center, width, height, fieldWidth, fieldHeight, channels, totalChannels, viewport, setSpectrumWidth, move, mockMap};
   }
 
   function bindDrag(handle, plot, axes, getAperture, move) {
@@ -110,7 +148,7 @@
       if (event.button !== 0 || drag || !aperture) return;
       event.preventDefault();
       const bounds = plot.getBoundingClientRect();
-      const scaleX = (spatial ? aperture.fieldWidth : aperture.samples) / bounds.width;
+      const scaleX = (spatial ? aperture.fieldWidth : aperture.viewport.stop - aperture.viewport.first) / bounds.width;
       const scaleY = aperture.fieldHeight / bounds.height;
       drag = {id: event.pointerId, aperture, start: {...aperture.position}, x: event.clientX, y: event.clientY, scaleX, scaleY};
       handle.setPointerCapture(event.pointerId);

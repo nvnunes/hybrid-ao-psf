@@ -374,6 +374,15 @@
   #hybrid-visualize-sketch .etc-rotation-settings { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   #hybrid-visualize-sketch :is(.etc-sersic-settings, .etc-rotation-settings) > label { white-space: nowrap; }
   #hybrid-visualize-sketch :is(.etc-sersic-settings, .etc-rotation-settings)[hidden] { display: none; }
+  #hybrid-visualize-sketch .etc-controls .etc-clump-toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  #hybrid-visualize-sketch .etc-clump-toggle input { width: auto; margin: 0; accent-color: var(--hv-target); }
+  #hybrid-visualize-sketch .etc-clump-fields { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+  #hybrid-visualize-sketch .clump-table .remove-column { width: var(--hv-guide-action-width); }
+  #hybrid-visualize-sketch .clump-table th { vertical-align: bottom; }
   #hybrid-visualize-sketch .etc-detail { color: var(--hv-sub); font-size: 12px; font-variant-numeric: tabular-nums; }
   #hybrid-visualize-sketch .etc-run {
     flex: none;
@@ -391,10 +400,11 @@
   }
   #hybrid-visualize-sketch .etc-run:hover:not(:disabled) { filter: brightness(.94); }
   #hybrid-visualize-sketch .etc-run:disabled { opacity: .45; cursor: default; }
-  #hybrid-visualize-sketch :is(.etc-source-image, .etc-convolved-image) { aspect-ratio: 1; overflow: hidden; }
+  #hybrid-visualize-sketch :is(.etc-source-image, .etc-convolved-image) { aspect-ratio: var(--hv-source-aspect, 1); overflow: hidden; }
   #hybrid-visualize-sketch .etc-source-image { border: 1px solid var(--hv-rule); }
   #hybrid-visualize-sketch :is(.etc-source-image, .etc-convolved-image) canvas,
   #hybrid-visualize-sketch .etc-point { position: absolute; inset: 0; }
+  #hybrid-visualize-sketch :is(.etc-source-image, .etc-convolved-image) canvas { height: 100%; aspect-ratio: auto; }
   #hybrid-visualize-sketch .etc-point:not([hidden]) { display: grid; place-items: center; }
   #hybrid-visualize-sketch .etc-point span {
     background: var(--hv-target);
@@ -442,15 +452,28 @@
     text-align: center;
   }
   #hybrid-visualize-sketch .etc-summary {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    column-gap: var(--hv-plot-spacing);
-    padding: 13px 0;
-    margin: 8px 0 16px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    padding: 8px 0;
+    margin: 8px 0 12px;
     border-block: 1px solid var(--hv-rule);
   }
+  #hybrid-visualize-sketch .etc-summary-stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    margin: 0;
+  }
+  #hybrid-visualize-sketch .etc-summary-stats > div { display: flex; align-items: baseline; gap: 6px; }
   #hybrid-visualize-sketch .etc-summary dt { color: var(--hv-sub); font-size: 12px; }
-  #hybrid-visualize-sketch .etc-summary dd { min-block-size: 1lh; margin: 3px 0 0; font-size: 17px; font-weight: 650; }
+  #hybrid-visualize-sketch .etc-summary dd { margin: 0; font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  #hybrid-visualize-sketch .etc-summary-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+  #hybrid-visualize-sketch .etc-download { white-space: nowrap; }
+  #hybrid-visualize-sketch .etc-download-status { flex-basis: 100%; margin: 0; text-align: end; font-size: 12px; }
+  #hybrid-visualize-sketch .etc-download-status:empty { display: none; }
   #hybrid-visualize-sketch #hv-etc-view { container-type: inline-size; }
   #hybrid-visualize-sketch .etc-plots {
     --hv-ifu-width: calc((100cqi - 2 * var(--hv-plot-spacing)) / 3);
@@ -462,15 +485,16 @@
     display: grid;
     grid-column: span 2;
     grid-template-columns: subgrid;
-    grid-template-areas: "title ." "map key" "x ." "view ." "download .";
+    grid-template-areas: "title ." "map key" "x ." "stretch .";
     align-content: start;
   }
   #hybrid-visualize-sketch .etc-ifu-field figcaption { grid-area: title; }
-  #hybrid-visualize-sketch .ifu-view { grid-area: view; justify-self: safe center; margin-top: 8px; }
-  #hybrid-visualize-sketch .etc-download { grid-area: download; justify-self: safe center; margin-top: 20px; text-align: center; }
-  #hybrid-visualize-sketch .etc-download button { white-space: nowrap; }
-  #hybrid-visualize-sketch .etc-download .status { margin: 0; font-size: 12px; }
-  #hybrid-visualize-sketch .etc-download .status:not(:empty) { margin-top: 4px; }
+  #hybrid-visualize-sketch .ifu-stretches {
+    grid-area: stretch;
+    justify-self: safe center;
+    margin-top: 8px;
+  }
+  #hybrid-visualize-sketch #hv-etc-mock-stretches[hidden] { display: none; }
   #hybrid-visualize-sketch .etc-map {
     grid-area: map;
     position: relative;
@@ -532,7 +556,7 @@
     display: grid;
     grid-template-columns: 5ch minmax(0, 1fr);
     grid-template-rows: auto calc(var(--hv-ifu-width) / var(--hv-ifu-aspect, 1)) auto;
-    grid-template-areas: "unit title" "y plot" ". x" ". controls";
+    grid-template-areas: "unit title" "y plot" ". x" ". controls" ". width";
     align-content: start;
     column-gap: 6px;
   }
@@ -578,17 +602,35 @@
     font-size: 11px;
     pointer-events: none;
   }
-  #hybrid-visualize-sketch .etc-spectrum-controls { grid-area: controls; display: grid; justify-items: center; gap: 8px; margin-top: 8px; }
-  #hybrid-visualize-sketch .etc-spectrum-panel [data-series="target"] { --hv-series: var(--hv-teal); }
+  #hybrid-visualize-sketch .etc-spectrum-legend { grid-area: controls; margin-top: 8px; }
+  #hybrid-visualize-sketch .etc-spectrum-width {
+    grid-area: width;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+    width: min(100%, 280px);
+    margin: 8px auto 0;
+    color: var(--hv-sub);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  #hybrid-visualize-sketch .etc-spectrum-width input { min-width: 0; width: 100%; margin: 0; }
+  #hybrid-visualize-sketch .etc-spectrum-width output { min-width: 8ch; text-align: right; }
+  #hybrid-visualize-sketch .etc-spectrum-panel :is([data-series="target"], [data-series="target-noise"]) { --hv-series: var(--hv-teal); }
   #hybrid-visualize-sketch .etc-spectrum-panel [data-series="sky"] { --hv-series: var(--hv-target); }
   #hybrid-visualize-sketch .etc-spectrum-panel [data-series="thermal"] { --hv-series: light-dark(#a6532c, #f3aa79); }
   #hybrid-visualize-sketch .etc-spectrum-panel [data-series="dark"] { --hv-series: light-dark(#785392, #c6a8e2); }
+  #hybrid-visualize-sketch .etc-spectrum-panel [data-series="read"] { --hv-series: var(--hv-sub); }
   #hybrid-visualize-sketch .etc-spectrum-panel [data-series="observation"] { --hv-series: var(--hv-text); }
-  #hybrid-visualize-sketch .etc-spectrum-panel[data-view="observation"] path[data-series="target"] { stroke-dasharray: 4 3; }
+  #hybrid-visualize-sketch .etc-spectrum-panel[data-view="observation"] path[data-series="target"],
+  #hybrid-visualize-sketch .etc-spectrum-panel path[data-series="target-noise"] { stroke-dasharray: 4 3; }
   #hybrid-visualize-sketch .etc-spectrum-legend:not([hidden]) { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 12px; }
-  #hybrid-visualize-sketch .etc-spectrum-legend span:not([hidden]) { display: inline-flex; align-items: center; gap: 4px; }
-  #hybrid-visualize-sketch .etc-spectrum-legend span::before { content: ""; width: 12px; border-top: 2px solid var(--hv-series); }
-  #hybrid-visualize-sketch .etc-spectrum-panel[data-view="observation"] .etc-spectrum-legend [data-series="target"]::before { border-top-style: dashed; }
+  #hybrid-visualize-sketch .etc-noise-legend:not([hidden]) { display: inline-flex; flex-wrap: wrap; justify-content: center; gap: 4px 10px; }
+  #hybrid-visualize-sketch .etc-spectrum-legend [data-series]:not([hidden]) { display: inline-flex; align-items: center; gap: 4px; }
+  #hybrid-visualize-sketch .etc-spectrum-legend [data-series]::before { content: ""; width: 12px; border-top: 2px solid var(--hv-series); }
+  #hybrid-visualize-sketch .etc-spectrum-panel[data-view="observation"] .etc-spectrum-legend [data-series="target"]::before,
+  #hybrid-visualize-sketch .etc-spectrum-legend [data-series="target-noise"]::before { border-top-style: dashed; }
 
   @media (min-width: 651px) {
     #hybrid-visualize-sketch[data-view="etc"] .workspace { --hv-sidebar-min: 270px; }

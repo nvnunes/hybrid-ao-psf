@@ -40,7 +40,10 @@
     request,
     downloadFile: path => window.location.assign(api + path),
     paintMap: image => paint("etc-map", image, psfColours, null),
-    paintSource: (name, image, widthMas) => paint("etc-" + name, image, psfColours, widthMas / image.pixel_scale_mas, true),
+    paintSource: (name, image, widthMas, heightMas) => paint(
+      "etc-" + name, image, psfColours, widthMas / image.pixel_scale_mas, heightMas / image.pixel_scale_mas
+    ),
+    showScale: (name, limit) => showScale("etc-" + name, limit),
   });
   const wavelength = () => wave.valueAsNumber;
 
@@ -160,7 +163,7 @@
     updateControls();
   }
 
-  function paint(name, image, colours, viewWidth = Infinity, padView = false) {
+  function paint(name, image, colours, viewWidth = Infinity, viewHeight = null) {
     const {width, height, pixel_scale_mas: scale} = image;
     const pixels = typeof image.pixels === "string"
       ? Uint8Array.from(atob(image.pixels), character => character.charCodeAt(0)) : image.pixels;
@@ -185,18 +188,20 @@
     source.width = width;
     source.height = height;
     source.getContext("2d").putImageData(rgba, 0, 0);
-    const side = padView ? viewWidth : Math.min(width, height, viewWidth);
-    const canvasSide = Math.ceil(side);
-    view.width = view.height = canvasSide;
+    const cropWidth = viewHeight === null ? Math.min(width, height, viewWidth) : viewWidth;
+    const cropHeight = viewHeight ?? cropWidth;
+    view.width = Math.ceil(cropWidth);
+    view.height = Math.ceil(cropHeight);
     const context = view.getContext("2d");
-    if (side > width || side > height) {
+    if (cropWidth > width || cropHeight > height) {
       context.fillStyle = `rgb(${colours[0].join(" ")})`;
-      context.fillRect(0, 0, canvasSide, canvasSide);
+      context.fillRect(0, 0, view.width, view.height);
     }
     context.drawImage(
-      source, (width - side) / 2, (height - side) / 2, side, side, 0, 0, canvasSide, canvasSide
+      source, (width - cropWidth) / 2, (height - cropHeight) / 2, cropWidth, cropHeight,
+      0, 0, view.width, view.height
     );
-    return side * scale / 2;
+    return cropWidth * scale / 2;
   }
 
   function showScale(name, limit) {
@@ -289,7 +294,7 @@
       byId(name).hidden = false;
     }
     showPsfContours();
-    etcView.drawPsf(width * latestResult.full.pixel_scale_mas);
+    etcView.drawPsf();
   }
 
   function showPsfContours() {

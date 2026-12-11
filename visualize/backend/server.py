@@ -179,10 +179,7 @@ def create_app(data_root: Path, *, frontend_origin: str | None = None):
                     [
                         ("Content-Type", "application/zip"),
                         ("Content-Length", str(size)),
-                        (
-                            "Content-Disposition",
-                            'attachment; filename="ifu-data-cube.zip"',
-                        ),
+                        ("Content-Disposition", 'attachment; filename="data.zip"'),
                         ("Cache-Control", "no-store"),
                         *headers,
                     ],

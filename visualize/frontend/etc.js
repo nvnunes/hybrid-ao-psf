@@ -1,4 +1,4 @@
-window.createHybridEtcView = function createHybridEtcView({root, request, downloadFile, paintMap, paintSource}) {
+window.createHybridEtcView = function createHybridEtcView({root, request, downloadFile, paintMap, paintSource, showScale}) {
   const byId = name => root.querySelector("#hv-" + name);
   const control = name => byId("etc-" + name);
   const tabs = byId("view-tabs");
@@ -17,30 +17,44 @@ window.createHybridEtcView = function createHybridEtcView({root, request, downlo
   const results = control("results");
   const output = results.parentElement;
   const mapOutline = control("map-outline");
+  const plotViewButtons = control("plot-view").querySelectorAll("button");
+  const mockStretches = control("mock-stretches");
+  const mockStretchButtons = mockStretches.querySelectorAll("button");
   const spatialHandle = control("spatial-aperture");
   const spectralHandle = control("spectrum-window");
+  const spectrumWidth = control("spectrum-width");
+  const spectrumWidthValue = control("spectrum-width-value");
+  const clumpsEnabled = control("clumps-enabled");
+  const clumpRows = control("clump-rows");
+  const addClump = control("add-clump");
   const sourceHints = etcView.querySelectorAll(".etc-source-hint");
+  const sourceHint = control("source-hint");
   const spectrumPanel = control("spectrum-panel");
   const spectrumPaths = control("spectrum").querySelectorAll("[data-series]");
   const spectrumLegend = control("spectrum-legend");
+  const targetLegend = spectrumLegend.querySelector('[data-series="target"]');
+  const noiseLegend = control("noise-legend");
   const number = name => control(name).valueAsNumber;
   const sersicModels = new Set(["sersic", "sersic_rotation"]);
-  const fieldDescriptions = {
-    snr: "Signal to noise per spaxel over the line window",
-    signal: "Expected target signal in electrons per spaxel over the line window",
-    observation: "Simulated sky-subtracted observation in electrons per spaxel over the line window",
+  const plotDescriptions = {
+    snr: {
+      field: "Signal to noise per spaxel over the line window",
+      spectrum: "Signal to noise per channel",
+    },
+    signal: {
+      field: "Expected target signal in electrons per spaxel over the line window",
+      spectrum: "Expected target counts and RMS noise contributions in electrons per channel after sky subtraction",
+    },
+    observation: {
+      field: "Simulated sky-subtracted observation in electrons per spaxel over the line window",
+      spectrum: "Mock sky-subtracted observation and expected target electrons per channel",
+    },
   };
-  const spectrumDescriptions = {
-    snr: "Signal to noise per channel",
-    signal: "Expected target, sky, thermal and dark current electrons per channel",
-    observation: "Mock sky-subtracted observation and expected target electrons per channel",
-  };
-  let fieldView = "snr";
-  let spectrumView = "snr";
+  let plotView = "snr";
+  let mockStretch = "linear";
   let instrument;
   let observation;
   let wavelength;
-  let plotWidthMas;
   let currentBody = null;
   let lastCalculation;
   let pendingBody = null;
@@ -70,11 +84,21 @@ window.createHybridEtcView = function createHybridEtcView({root, request, downlo
 
   function sersicSettings() {
     return {
-      half_light_radius_mas: number("half-light-radius"),
+      half_light_radius_mas: number("half-light-radius") * 1000,
       sersic_index: number("sersic-index"),
       axis_ratio: number("axis-ratio"),
       position_angle_deg: number("position-angle"),
     };
+  }
+
+  function clumpSettings() {
+    if (!clumpsEnabled.checked) return [];
+    return Array.from(clumpRows.rows, row => {
+      const clump = Object.fromEntries(Array.from(row.querySelectorAll("input"),
+        input => [input.name, input.valueAsNumber]));
+      clump.line_flux *= 1e-17;
+      return clump;
+    });
   }
 
   function buildRequestBody() {
@@ -93,7 +117,11 @@ window.createHybridEtcView = function createHybridEtcView({root, request, downlo
       aperture_height: number("height"),
       aperture_channels: number("channels"),
     };
-    if (sersicModels.has(settings.source)) Object.assign(settings, sersicSettings());
+    if (sersicModels.has(settings.source)) {
+      Object.assign(settings, sersicSettings());
+      const clumps = clumpSettings();
+      if (clumps.length) settings.clumps = clumps;
+    }
     if (settings.source === "sersic_rotation") {
       Object.assign(settings, {
         maximum_velocity_kms: number("rotation-speed"),
@@ -248,79 +276,80 @@ window.createHybridEtcView = function createHybridEtcView({root, request, downlo
     invalidate();
   }
 
-  function copyPsf(canvas) {
-    const source = byId("full");
-    canvas.hidden = source.hidden;
-    if (source.hidden) return;
-    canvas.width = source.width;
-    canvas.height = source.height;
-    canvas.getContext("2d").drawImage(source, 0, 0);
-  }
-
   function sourcePreviewKey() {
-    return JSON.stringify([observation, scale.value, sersicSettings()]);
+    if (control("source").value === "point") {
+      return JSON.stringify([observation, scale.value, "point"]);
+    }
+    const clumps = clumpSettings();
+    return JSON.stringify([observation, scale.value, sersicSettings(), clumps, clumps.length ? number("flux") : null]);
   }
 
   function drawSource() {
-    if (!instrument) return;
+    const selected = instrument?.scales.find(item => item.id === scale.value);
+    if (!selected) return;
+    const fieldWidth = selected.width * selected.spaxel_mas;
+    const fieldHeight = selected.height * selected.spaxel_mas;
+    etcView.style.setProperty("--hv-source-aspect", selected.width / selected.height);
+    showScale("source", fieldWidth / 2);
+    showScale("convolved", fieldWidth / 2);
+
     const sersic = sersicModels.has(control("source").value);
     const images = lastCalculation?.result.source_previews;
-    const hasPreview = sersic && Boolean(images && plotWidthMas);
+    const hasPreview = images?.convolved && Boolean(images.source) === sersic
+      && lastCalculation.previewScale === scale.value;
     const convolved = control("convolved");
     control("source-point").hidden = sersic;
-    control("source-preview").hidden = !hasPreview;
+    control("source-preview").hidden = !sersic || !hasPreview;
     convolved.setAttribute("aria-label", sersic
       ? "Sérsic line emission convolved with the science PSF"
       : "Point source convolved with the science PSF");
-    const hint = !sersic || (hasPreview && lastCalculation.previewKey === sourcePreviewKey())
+    const hint = hasPreview && lastCalculation.previewKey === sourcePreviewKey()
       ? "" : hasPreview ? "Previous preview" : "Calculate to preview";
     for (const label of sourceHints) {
-      label.hidden = !hint;
+      label.hidden = !hint || (!sersic && label === sourceHint);
       label.textContent = hint;
     }
-    if (!sersic) {
-      copyPsf(convolved);
-    } else {
-      convolved.hidden = !hasPreview;
-      if (hasPreview) {
-        paintSource("source-preview", images.source, plotWidthMas);
-        paintSource("convolved", images.convolved, plotWidthMas);
-      }
+    convolved.hidden = !hasPreview;
+    if (hasPreview) {
+      if (sersic) paintSource("source-preview", images.source, fieldWidth, fieldHeight);
+      paintSource("convolved", images.convolved, fieldWidth, fieldHeight);
     }
   }
 
-  function drawPsf(widthMas) {
+  function drawPsf() {
     if (!instrument) return;
-    plotWidthMas = widthMas;
-    copyPsf(control("psf"));
-    drawSource();
     const source = byId("full");
-    for (const axis of etcView.querySelectorAll(".etc-psf-axis")) {
-      const sourceAxis = byId("full-axis");
-      axis.firstElementChild.textContent = sourceAxis.firstElementChild.textContent;
-      axis.lastElementChild.textContent = sourceAxis.lastElementChild.textContent;
-      axis.classList.toggle("has-scale", !source.hidden);
+    const canvas = control("psf");
+    canvas.hidden = source.hidden;
+    if (!source.hidden) {
+      canvas.width = source.width;
+      canvas.height = source.height;
+      canvas.getContext("2d").drawImage(source, 0, 0);
     }
+    const axis = control("psf-axis");
+    const sourceAxis = byId("full-axis");
+    axis.firstElementChild.textContent = sourceAxis.firstElementChild.textContent;
+    axis.lastElementChild.textContent = sourceAxis.lastElementChild.textContent;
+    axis.classList.toggle("has-scale", !source.hidden);
   }
 
   function spectrumScale([minimum, maximum]) {
-    if (spectrumView === "signal") {
+    if (plotView === "signal") {
       const high = maximum > 0 ? Math.ceil(Math.log10(maximum)) : 0;
       const first = minimum > 0 ? Math.floor(Math.log10(minimum)) : -1;
       const low = Math.max(high - 6, Math.min(first, high - 1));
       const ticks = Array.from({length: high - low + 1}, (_, i) => 10 ** (low + i));
       return {transform: Math.log10, low, high, ticks, description: "log scale"};
     }
-    if (spectrumView === "observation") {
+    if (plotView === "observation") {
       const span = maximum - minimum || 1;
-      const padding = span * 0.05;
-      const ticks = [0];
-      if (minimum <= -2 * padding) ticks.unshift(minimum);
-      if (maximum >= 2 * padding) ticks.push(maximum);
+      const ticks = [minimum];
+      if (minimum <= -0.1 * span && maximum >= 0.1 * span) ticks.push(0);
+      if (maximum > minimum) ticks.push(maximum);
       return {
         transform: value => value,
-        low: minimum - padding,
-        high: maximum + padding,
+        low: minimum,
+        high: maximum > minimum ? maximum : minimum + 1,
         ticks,
         description: "linear scale",
       };
@@ -329,17 +358,33 @@ window.createHybridEtcView = function createHybridEtcView({root, request, downlo
     return {transform: value => value, low: 0, high: high || 1, ticks: high > 0 ? [0, high] : [0], description: "linear scale"};
   }
 
-  function drawSpectrum(spectrum) {
+  function resizeSpectrum(result, aperture) {
+    const width = spectrumWidth.valueAsNumber;
+    spectrumWidthValue.value = `±${width} FWHM`;
+    spectrumWidth.setAttribute("aria-valuetext", spectrumWidthValue.value);
+    aperture?.setSpectrumWidth(width);
+    drawSpectrum(result.spectrum, aperture);
+  }
+
+  function drawSpectrum(spectrum, aperture) {
     const {wavelength_um: wave, snr, aperture_um: window} = spectrum;
-    const components = spectrum.signal_electrons;
+    const {first = 0, stop = wave.length} = aperture?.viewport ?? {};
+    const visibleWavelengths = wave.slice(first, stop);
+    const {target} = spectrum.signal_electrons;
     const series = {
       snr: {snr},
-      signal: components,
-      observation: {observation: spectrum.observation_electrons, target: components.target},
-    }[spectrumView];
-    const start = spectrum.channel_edges_um?.[0] ?? Math.min(wave[0], window[0]);
-    const end = spectrum.channel_edges_um?.at(-1) ?? Math.max(wave.at(-1), window[1]);
-    const {transform, low, high, ticks, description} = spectrumScale(spectrum.y_limits[spectrumView]);
+      signal: {target},
+      observation: {observation: spectrum.observation_electrons, target},
+    }[plotView];
+    if (plotView === "signal") {
+      for (const [name, noise] of Object.entries(spectrum.noise_electrons)) {
+        const line = name === "target" ? "target-noise" : name;
+        series[line] = noise;
+      }
+    }
+    const start = spectrum.channel_edges_um?.[first] ?? Math.min(wave[0], window[0]);
+    const end = spectrum.channel_edges_um?.[stop] ?? Math.max(wave.at(-1), window[1]);
+    const {transform, low, high, ticks, description} = spectrumScale(spectrum.y_limits[plotView]);
     const x = value => (value - start) / (end - start);
     const y = value => 1 - (transform(value) - low) / (high - low);
     for (const path of spectrumPaths) {
@@ -347,8 +392,8 @@ window.createHybridEtcView = function createHybridEtcView({root, request, downlo
       path.toggleAttribute("hidden", !values);
       if (!values) continue;
       let continuation = false;
-      const line = wave.map((value, i) => {
-        const ordinate = y(values[i]);
+      const line = visibleWavelengths.map((value, i) => {
+        const ordinate = y(values[first + i]);
         if (!Number.isFinite(ordinate)) {
           continuation = false;
           return "";
@@ -367,8 +412,8 @@ window.createHybridEtcView = function createHybridEtcView({root, request, downlo
     control("spectrum-start").textContent = `${start.toFixed(4)} µm`;
     control("spectrum-end").textContent = `${end.toFixed(4)} µm`;
     const baseline = control("spectrum-baseline");
-    baseline.toggleAttribute("hidden", spectrumView !== "observation");
-    if (spectrumView === "observation") {
+    baseline.toggleAttribute("hidden", plotView !== "observation");
+    if (plotView === "observation") {
       baseline.setAttribute("y1", y(0));
       baseline.setAttribute("y2", y(0));
     }
@@ -381,14 +426,15 @@ window.createHybridEtcView = function createHybridEtcView({root, request, downlo
     });
     control("spectrum-y-ticks").replaceChildren(...labels);
     const unit = control("spectrum-unit");
-    unit.textContent = spectrumView === "snr" ? "S/N" : "e⁻";
+    unit.textContent = plotView === "snr" ? "S/N" : "e⁻";
     unit.title = description;
-    control("spectrum").setAttribute("aria-label", `${spectrumDescriptions[spectrumView]} on a ${description} within the spatial aperture, with the extraction channels shaded`);
-    spectrumPanel.dataset.view = spectrumView;
-    spectrumLegend.hidden = spectrumView === "snr";
-    for (const label of spectrumLegend.children) label.hidden = !series[label.dataset.series];
-    for (const view of Object.keys(spectrumDescriptions)) {
-      control("spectrum-" + view).setAttribute("aria-pressed", String(view === spectrumView));
+    control("spectrum").setAttribute("aria-label", `${plotDescriptions[plotView].spectrum} on a ${description} within the spatial aperture, with the extraction channels shaded`);
+    spectrumPanel.dataset.view = plotView;
+    spectrumLegend.hidden = plotView === "snr";
+    targetLegend.textContent = plotView === "observation" ? "Signal" : "Target";
+    noiseLegend.hidden = plotView !== "signal";
+    for (const label of spectrumLegend.querySelectorAll("[data-series]")) {
+      label.hidden = !series[label.dataset.series];
     }
   }
 
@@ -407,16 +453,19 @@ window.createHybridEtcView = function createHybridEtcView({root, request, downlo
     ) + " min";
   }
 
-  function drawField(result) {
-    const map = result[`${fieldView}_map`];
+  function drawField(result, aperture) {
+    const interactiveMock = plotView === "observation" && aperture;
+    const map = interactiveMock ? aperture.mockMap(mockStretch) : result[`${plotView}_map`];
     const limit = map.peak_snr ?? map.peak_electrons;
     paintMap(map);
-    control("map").setAttribute("aria-label", fieldDescriptions[fieldView]);
-    control("map-unit").textContent = fieldView === "snr" ? "S/N" : "e⁻";
-    control("map-max").textContent = limit.toPrecision(3);
+    control("map").setAttribute("aria-label", plotDescriptions[plotView].field);
+    mockStretches.hidden = !interactiveMock;
+    control("map-key").title = interactiveMock ? `${mockStretch} stretch in electrons` : "";
+    control("map-unit").textContent = plotView === "snr" ? "S/N" : "e⁻";
+    control("map-max").textContent = plotView === "signal" ? limit.toPrecision(3) : spectrumTick(limit);
     control("map-min").textContent = spectrumTick(map.min_electrons ?? 0);
-    for (const view of Object.keys(fieldDescriptions)) {
-      control("field-" + view).setAttribute("aria-pressed", String(view === fieldView));
+    for (const button of mockStretchButtons) {
+      button.setAttribute("aria-pressed", String(button.dataset.stretch === mockStretch));
     }
   }
 
@@ -451,12 +500,17 @@ window.createHybridEtcView = function createHybridEtcView({root, request, downlo
     const result = lastCalculation.result;
     control("result-snr").textContent = result.snr.toPrecision(3);
     if (spatialMoved) drawAperture(result.snr_map);
-    if (spectralMoved) drawField(result);
-    drawSpectrum(result.spectrum);
+    if (spectralMoved) drawField(result, aperture);
+    drawSpectrum(result.spectrum, aperture);
   }
 
   window.hybridEtcAperture.bindDrag(spatialHandle, mapOutline, ["x", "y"], activeAperture, moveAperture);
   window.hybridEtcAperture.bindDrag(spectralHandle, control("spectrum"), ["channel"], activeAperture, moveAperture);
+  spectrumWidth.addEventListener("input", event => {
+    event.stopPropagation();
+    const aperture = activeAperture();
+    if (aperture) resizeSpectrum(lastCalculation.result, aperture);
+  });
 
   function render(result, aperture) {
     control("result-snr").textContent = result.snr.toPrecision(3);
@@ -466,9 +520,11 @@ window.createHybridEtcView = function createHybridEtcView({root, request, downlo
     results.style.setProperty("--hv-ifu-aspect", map.width / map.height);
     control("map-x-center").textContent = map.width / 2;
     control("map-x-end").textContent = map.width;
-    drawField(result);
+    drawField(result, aperture);
     drawAperture(map);
-    drawSpectrum(result.spectrum);
+    spectrumWidth.disabled = !aperture;
+    if (aperture) spectrumWidth.max = result.spectrum.line.max_half_width_fwhm;
+    resizeSpectrum(result, aperture);
     for (const handle of [spatialHandle, spectralHandle]) {
       handle.toggleAttribute("data-draggable", Boolean(aperture));
       if (aperture) handle.setAttribute("tabindex", "0");
@@ -491,10 +547,14 @@ window.createHybridEtcView = function createHybridEtcView({root, request, downlo
 
   function updateForm() {
     const source = control("source").value;
+    const sersic = sersicModels.has(source);
     const sourceSettings = control("sersic-settings");
-    sourceSettings.hidden = sourceSettings.disabled = !sersicModels.has(source);
+    sourceSettings.hidden = sourceSettings.disabled = !sersic;
     const rotationSettings = control("rotation-settings");
     rotationSettings.hidden = rotationSettings.disabled = source !== "sersic_rotation";
+    control("clumps").hidden = clumpsEnabled.disabled = !sersic;
+    const clumpFields = control("clump-fields");
+    clumpFields.hidden = clumpFields.disabled = addClump.hidden = !(sersic && clumpsEnabled.checked);
     const inclination = control("inclination");
     inclination.setCustomValidity(inclination.valueAsNumber >= 90 ? "Inclination must be less than 90°." : "");
     if (spectralPlacement?.power !== disperser.value) spectralPlacement = null;
@@ -509,9 +569,30 @@ window.createHybridEtcView = function createHybridEtcView({root, request, downlo
     invalidate();
   }
 
+  function appendClump() {
+    return clumpRows.appendChild(control("clump-template").content.firstElementChild.cloneNode(true));
+  }
+
+  clumpsEnabled.addEventListener("input", () => {
+    if (clumpsEnabled.checked && !clumpRows.rows.length) appendClump();
+  });
+  addClump.addEventListener("click", () => {
+    appendClump().querySelector("input").focus();
+    invalidate();
+  });
+  clumpRows.addEventListener("click", event => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    const row = button.closest("tr");
+    const next = row.nextElementSibling ?? row.previousElementSibling;
+    row.remove();
+    (next?.querySelector("button") ?? addClump).focus();
+    invalidate();
+  });
   form.addEventListener("input", updateForm);
   control("reset").addEventListener("click", () => {
     spatialPlacement = spectralPlacement = null;
+    clumpRows.replaceChildren();
     form.reset();
     updateForm();
   });
@@ -533,7 +614,7 @@ window.createHybridEtcView = function createHybridEtcView({root, request, downlo
       if (body === currentBody) {
         const aperture = window.hybridEtcAperture.load(result);
         render(result, aperture);
-        lastCalculation = {body, result, aperture, previewKey: sourcePreviewKey()};
+        lastCalculation = {body, result, aperture, previewKey: sourcePreviewKey(), previewScale: scale.value};
         drawSource();
       }
     } catch (error) {
@@ -567,16 +648,22 @@ window.createHybridEtcView = function createHybridEtcView({root, request, downlo
     }
   });
 
-  for (const view of Object.keys(fieldDescriptions)) {
-    control("field-" + view).addEventListener("click", () => {
-      fieldView = view;
-      if (!results.hidden) drawField(lastCalculation.result);
+  for (const button of plotViewButtons) {
+    button.addEventListener("click", () => {
+      plotView = button.dataset.view;
+      for (const option of plotViewButtons) {
+        option.setAttribute("aria-pressed", String(option === button));
+      }
+      if (!results.hidden) {
+        drawField(lastCalculation.result, lastCalculation.aperture);
+        drawSpectrum(lastCalculation.result.spectrum, lastCalculation.aperture);
+      }
     });
   }
-  for (const view of Object.keys(spectrumDescriptions)) {
-    control("spectrum-" + view).addEventListener("click", () => {
-      spectrumView = view;
-      if (!results.hidden) drawSpectrum(lastCalculation.result.spectrum);
+  for (const button of mockStretchButtons) {
+    button.addEventListener("click", () => {
+      mockStretch = button.dataset.stretch;
+      if (!results.hidden) drawField(lastCalculation.result, lastCalculation.aperture);
     });
   }
 

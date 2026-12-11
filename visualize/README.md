@@ -94,17 +94,27 @@ most recently used system, scale, disperser, and atmosphere combinations
 in memory. Each request starts from a fresh ETC with that selection.
 The ETC uses the full Hybrid PSF and treats it as achromatic for the
 selected instrument mode. Choose a point source or a Sérsic profile with
-half-light radius (Rₑ), Sérsic index, axis ratio (minor to major), and position
-angle in degrees east of north. An axis ratio of 1 gives a circular profile.
-The line flux is integrated over the full source. The **Line center** field
+half-light radius (Rₑ) in arcseconds, Sérsic index, axis ratio (minor to major),
+and position angle in degrees east of north. An axis ratio of 1 gives a
+circular profile.
+The line flux is integrated over the main source. The **Line center** field
 and the PSF tab's **Wavelength** slider set the same science wavelength.
 Choose Sérsic with Rotation to apply CubeSim's arctangent disk rotation
 model. The rotation row sets maximum intrinsic speed, turnover radius, and
 inclination. The existing PA gives the receding major axis. The line center
 sets the systemic wavelength, and dispersion sets the local line width.
-For Sérsic sources, Calculate displays the intrinsic and PSF-convolved CubeSim
-profiles at the same angular zoom as the PSF. Choose an IFU scale and a
-resolving power. The ETC defaults to
+Both Sérsic models offer **Add clumps**. Each unresolved clump has an
+`(x, y)` offset along the IFU axes from the core, a velocity offset from the
+galaxy’s systemic velocity, its own intrinsic dispersion, and an integrated
+line flux added to the main source flux.
+
+Calculate displays CubeSim's convolved source across the selected IFU field,
+including the extrapolated PSF halo when available. For Sérsic sources,
+Calculate also displays the intrinsic profile. With clumps, both previews use
+the same asinh stretch, with a transition at 10% of the smooth Sérsic
+component's intrinsic peak. The Zoom control sets
+the PSF panel's field of view. Choose an IFU scale
+and a resolving power. The ETC defaults to
 the lowest available power and selects the band that leaves the most room
 on both sides of the line. The ETC uses the available airmass closest to
 the secant of the selected zenith angle.
@@ -122,28 +132,40 @@ calculation. Moving the spectral window also updates the IFU map. Double-click
 either aperture to recenter it. With the aperture focused, the arrow keys
 move it and Home recenters it.
 
-Download Data Cube saves a ZIP containing CubeSim's native full-band
-`calculation.fits` and `mock.fits`. The latter contains the same
+**Download Cube** in the ETC summary saves `data.zip` with CubeSim's native full-band
+`signals.fits` and `mock.fits`. The latter contains the same
 sky-subtracted realization used by the viewer. The server keeps the four
 most recently used calculations available for up to 30 minutes of
 inactivity. Each download gets its own temporary files, which the server
 removes when the transfer ends.
 
-The IFU map uses the selected spectral channels. It can show S/N, summed
-target electrons, or a noisy sky-subtracted observation in electrons.
-Each view keeps its color scale as the spectral aperture moves. Its upper
-limit is the highest spaxel value across the full cube in windows matching
+The summary's **S/N**, **Signal**, and **Mock** buttons switch the IFU map
+and spectrum together. The IFU map uses the selected spectral channels.
+It shows S/N, summed target electrons, or a noisy sky-subtracted observation
+in electrons.
+Each view keeps its color scale as the spectral aperture moves. The Signal
+map uses the highest spaxel value across the full cube in windows matching
 the aperture's spectral width.
 The spectrum uses the selected spatial aperture and shades the extraction
-channels. Each view keeps its vertical scale as the spatial aperture moves,
-using limits from every placement of that aperture across the full cube.
-Its views show S/N, the expected target, sky, thermal and dark
-current signals in electrons per channel, or the mock observation alongside
-the expected target. Signal uses a log scale spanning up to six decades.
-Both Mock plots use linear scales. The Mock map extends one median
-background RMS below zero, evaluated over the same windows.
-The spectrum marks zero with a dashed line. Both plots share the same
-sky-subtracted realization until the next calculation.
+channels. Its **Window width** slider defaults to ±3 observed FWHM around
+the line and adjusts the wavelength range without recalculating the exposure.
+The width includes the intrinsic dispersion and instrument resolution, with
+extra room for projected rotation. Each view keeps its vertical scale as the
+spatial aperture moves, using limits from every placement of that aperture
+across the full cube.
+Its views show S/N, signal and noise, or the mock observation alongside
+the expected target. Signal shows the expected target counts and the target,
+sky, thermal, dark and read RMS noise per channel. The noise curves include
+the variance from sky subtraction and combine in quadrature to give the
+denominator of S/N in each channel. The log scale spans up to six decades.
+The S/N map and spectrum share a fixed range from zero to the highest S/N
+in either plot across the cube.
+The Mock map and spectrum share fixed limits. The lower limit is three times
+the median background RMS below zero, and the upper limit covers the highest
+value in either plot across the cube. The map offers Linear, Sqrt, and Asinh
+stretches. Linear is the default, and Asinh uses one RMS as its transition
+scale. The spectrum uses a linear scale and marks zero with a dashed line.
+Both plots share the same sky-subtracted realization until the next calculation.
 
 Enter the frame duration and number of target frames to calculate S/N.
 Choose AB (one target and one sky frame), ABA (two target and one sky frame),
@@ -185,12 +207,15 @@ reach the same worker because the worker holds the calculation in memory.
   east of north. They default to 1 and 0 degrees.
   Rotating Sérsic sources also require `maximum_velocity_kms`,
   `turnover_radius_mas`, and `inclination_deg` in [0, 90).
+  Both Sérsic models accept a `clumps` array with `x_arcsec`, `y_arcsec`,
+  `velocity_kms`, `dispersion_kms`, and `line_flux` in erg s⁻¹ cm⁻²
+  for each clump.
   Pass a numeric
   `resolving_power` to select the band automatically and set `nodding` to AB,
   ABA or ABBA. It returns aperture S/N,
   target and sky counts, integration times, and the data for the map and
-  spectrum. Sérsic results also include the intrinsic and convolved images
-  in `source_previews`.
+  spectrum. The `source_previews` object contains the convolved image and,
+  for Sérsic sources, the intrinsic image.
   Optional `aperture_origin` gives the top-left spatial spaxel as a zero-based
   `[x, y]` pair in display coordinates. `aperture_channel_start` gives the
   zero-based index of the first selected detector channel.

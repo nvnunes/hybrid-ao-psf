@@ -162,11 +162,11 @@
               </select>
             </label>
             <fieldset class="etc-field-grid etc-sersic-settings" id="hv-etc-sersic-settings" aria-label="Sérsic profile" hidden disabled>
-              <label title="Half-light radius"><span>R<sub>e</sub> (mas)</span>
-                <input id="hv-etc-half-light-radius" type="number" min="0" step="any" value="100" aria-label="Half-light radius in milliarcseconds" required>
+              <label title="Half-light radius"><span>R<sub>e</sub> (arcsec)</span>
+                <input id="hv-etc-half-light-radius" type="number" min="0" step="any" value="0.35" aria-label="Half-light radius in arcseconds" required>
               </label>
               <label>Sérsic index
-                <input id="hv-etc-sersic-index" class="number-stepper" type="number" min="0.1" step="0.1" value="1.0" required>
+                <input id="hv-etc-sersic-index" class="number-stepper" type="number" min="0.1" step="0.1" value="1.5" required>
               </label>
               <label title="Minor-to-major axis ratio">Axis ratio
                 <input id="hv-etc-axis-ratio" class="number-stepper" type="number" min="0.1" max="1" step="0.1" value="0.6" required>
@@ -180,7 +180,7 @@
                 <span>Line center <span class="etc-field-unit">µm</span></span>
                 <input id="hv-etc-line-center" type="number" step="0.01" value="2.20" required disabled>
               </label>
-              <label title="Total integrated line flux">
+              <label title="Integrated line flux of the main source">
                 <span>Line flux <span class="etc-field-unit">10⁻¹⁷ erg s⁻¹ cm⁻²</span></span>
                 <input id="hv-etc-flux" type="number" min="0" step="any" value="10.00" required>
               </label>
@@ -200,6 +200,37 @@
                 <input id="hv-etc-inclination" type="number" min="0" max="90" step="any" value="53" aria-label="Disk inclination in degrees" required>
               </label>
             </fieldset>
+            <div id="hv-etc-clumps" hidden>
+              <div class="guide-heading">
+                <label class="etc-clump-toggle"><input id="hv-etc-clumps-enabled" type="checkbox" aria-controls="hv-etc-clump-fields"> Add clumps</label>
+                <button class="guide-button add-guide" id="hv-etc-add-clump" type="button" aria-label="Add clump" hidden>+</button>
+              </div>
+              <fieldset class="etc-clump-fields" id="hv-etc-clump-fields" aria-label="Clumps" hidden disabled>
+                <table class="position-table clump-table" aria-label="Clump offsets and emission lines">
+                  <thead>
+                    <tr>
+                      <th scope="col">x (″)</th>
+                      <th scope="col">y (″)</th>
+                      <th scope="col" title="Velocity relative to the galaxy’s systemic velocity">Δv<br>km/s</th>
+                      <th scope="col" title="Intrinsic velocity dispersion">σ<br>km/s</th>
+                      <th scope="col" title="Integrated line flux in 10⁻¹⁷ erg s⁻¹ cm⁻²">Flux<br>10⁻¹⁷</th>
+                      <th scope="col" class="remove-column" aria-label="Remove clump"></th>
+                    </tr>
+                  </thead>
+                  <tbody id="hv-etc-clump-rows"></tbody>
+                </table>
+              </fieldset>
+              <template id="hv-etc-clump-template">
+                <tr>
+                  <td><input name="x_arcsec" aria-label="Clump x offset in arcseconds" type="number" step="any" value="0.15" required></td>
+                  <td><input name="y_arcsec" aria-label="Clump y offset in arcseconds" type="number" step="any" value="0" required></td>
+                  <td><input name="velocity_kms" aria-label="Clump velocity offset from systemic in kilometers per second" type="number" step="any" value="0" required></td>
+                  <td><input name="dispersion_kms" aria-label="Clump velocity dispersion in kilometers per second" type="number" min="0" step="any" value="25" required></td>
+                  <td><input name="line_flux" aria-label="Clump line flux in units of 10 to the minus 17 ergs per second per square centimeter" type="number" min="0" step="any" value="2.00" required></td>
+                  <td><button class="guide-button remove-guide" type="button" aria-label="Remove clump">×</button></td>
+                </tr>
+              </template>
+            </div>
           </div>
         </section>
         <section class="input-section" aria-labelledby="hv-etc-instrument-heading">
@@ -216,7 +247,7 @@
           <div class="etc-controls">
             <div class="etc-field-grid etc-exposure-fields">
               <label><span>Exp. Time <span class="etc-field-unit">(s)</span></span><input id="hv-etc-frame" type="number" min="0" step="any" value="600" required></label>
-              <label>Target Exp.<input id="hv-etc-frames" class="number-stepper" aria-label="Number of target exposures" title="Number of target exposures" type="number" min="1" step="1" value="4" required></label>
+              <label>Target Exp.<input id="hv-etc-frames" class="number-stepper" aria-label="Number of target exposures" title="Number of target exposures" type="number" min="1" step="1" value="30" required></label>
               <label>Nodding<select id="hv-etc-nodding">
                 <option value="AB">AB</option>
                 <option value="ABA">ABA</option>
@@ -382,13 +413,13 @@
               <canvas id="hv-etc-source-preview" role="img" aria-label="Intrinsic Sérsic line emission" hidden></canvas>
               <span class="etc-source-hint" id="hv-etc-source-hint" hidden></span>
             </div>
-            <div class="image-axis etc-psf-axis"><span></span><span>0</span><span></span></div>
+            <div class="image-axis" id="hv-etc-source-axis"><span></span><span>0</span><span></span></div>
           </figure>
           <span class="operator" aria-label="Convolved with">∗</span>
           <figure class="panel">
             <figcaption>PSF</figcaption>
             <div class="psf-image"><canvas id="hv-etc-psf" role="img" aria-label="Full science PSF" hidden></canvas></div>
-            <div class="image-axis etc-psf-axis"><span></span><span>0</span><span></span></div>
+            <div class="image-axis" id="hv-etc-psf-axis"><span></span><span>0</span><span></span></div>
           </figure>
           <span class="operator" aria-label="Equals">=</span>
           <figure class="panel">
@@ -397,16 +428,27 @@
               <canvas id="hv-etc-convolved" role="img" aria-label="Point source convolved with the full science PSF" hidden></canvas>
               <span class="etc-source-hint" hidden></span>
             </div>
-            <div class="image-axis etc-psf-axis"><span></span><span>0</span><span></span></div>
+            <div class="image-axis" id="hv-etc-convolved-axis"><span></span><span>0</span><span></span></div>
           </figure>
         </div>
         <div class="etc-output">
         <div id="hv-etc-results" hidden inert>
-          <dl class="etc-summary">
-            <div><dt>Aperture S/N</dt><dd id="hv-etc-result-snr"></dd></div>
-            <div><dt>On source</dt><dd id="hv-etc-result-target"></dd></div>
-            <div><dt>Total integration</dt><dd id="hv-etc-result-total"></dd></div>
-          </dl>
+          <div class="etc-summary" role="group" aria-label="ETC summary">
+            <dl class="etc-summary-stats">
+              <div><dt>On source</dt><dd id="hv-etc-result-target"></dd></div>
+              <div><dt>Total integration</dt><dd id="hv-etc-result-total"></dd></div>
+              <div><dt>Aperture S/N</dt><dd id="hv-etc-result-snr"></dd></div>
+            </dl>
+            <div class="etc-summary-actions">
+              <div class="plot-view" id="hv-etc-plot-view" role="group" aria-label="IFU and spectrum view">
+                <button type="button" data-view="snr" aria-pressed="true" aria-controls="hv-etc-map hv-etc-spectrum">S/N</button>
+                <button type="button" data-view="signal" aria-pressed="false" aria-controls="hv-etc-map hv-etc-spectrum">Signal</button>
+                <button type="button" data-view="observation" aria-pressed="false" aria-controls="hv-etc-map hv-etc-spectrum">Mock</button>
+              </div>
+              <button class="reset-button etc-download" type="button" id="hv-etc-download" disabled>Download Cube</button>
+            </div>
+            <p id="hv-etc-download-status" class="status etc-download-status" role="status"></p>
+          </div>
           <div class="etc-plots">
             <figure class="panel etc-ifu-field">
               <figcaption>IFU Field</figcaption>
@@ -429,14 +471,10 @@
                 <span id="hv-etc-map-x-center"></span>
                 <span id="hv-etc-map-x-end"></span>
               </div>
-              <div class="plot-view ifu-view" role="group" aria-label="IFU field view">
-                <button id="hv-etc-field-snr" type="button" aria-pressed="true" aria-controls="hv-etc-map">S/N</button>
-                <button id="hv-etc-field-signal" type="button" aria-pressed="false" aria-controls="hv-etc-map">Signal</button>
-                <button id="hv-etc-field-observation" type="button" aria-pressed="false" aria-controls="hv-etc-map">Mock</button>
-              </div>
-              <div class="etc-download">
-                <button class="reset-button" type="button" id="hv-etc-download" disabled>Download Data Cube</button>
-                <p id="hv-etc-download-status" class="status" role="status"></p>
+              <div class="plot-view ifu-stretches" id="hv-etc-mock-stretches" role="group" aria-label="Mock IFU stretch" hidden>
+                <button type="button" data-stretch="linear" aria-pressed="true" aria-controls="hv-etc-map">Linear</button>
+                <button type="button" data-stretch="sqrt" aria-pressed="false" aria-controls="hv-etc-map">Sqrt</button>
+                <button type="button" data-stretch="asinh" aria-pressed="false" aria-controls="hv-etc-map">Asinh</button>
               </div>
             </figure>
             <figure class="panel etc-spectrum-panel" id="hv-etc-spectrum-panel">
@@ -452,7 +490,9 @@
                   <path class="etc-spectrum-line" data-series="sky" hidden/>
                   <path class="etc-spectrum-line" data-series="thermal" hidden/>
                   <path class="etc-spectrum-line" data-series="dark" hidden/>
+                  <path class="etc-spectrum-line" data-series="read" hidden/>
                   <path class="etc-spectrum-line" data-series="observation" hidden/>
+                  <path class="etc-spectrum-line" data-series="target-noise" hidden/>
                   <path class="etc-spectrum-line" data-series="target" hidden/>
                   <path class="etc-spectrum-line" data-series="snr"/>
                 </g>
@@ -464,19 +504,22 @@
                   <span id="hv-etc-spectrum-end"></span>
                 </div>
               </div>
-              <div class="etc-spectrum-controls">
-                <div class="etc-spectrum-legend" id="hv-etc-spectrum-legend" hidden>
-                  <span data-series="target">Target</span>
+              <div class="etc-spectrum-legend" id="hv-etc-spectrum-legend" hidden>
+                <span data-series="target">Target</span>
+                <span class="etc-noise-legend" id="hv-etc-noise-legend" role="group" aria-label="Noise" hidden>
+                  <span aria-hidden="true">Noise:</span>
+                  <span data-series="target-noise">Target</span>
                   <span data-series="sky">Sky</span>
                   <span data-series="thermal">Thermal</span>
                   <span data-series="dark">Dark</span>
-                  <span data-series="observation">Mock</span>
-                </div>
-                <div class="plot-view spectrum-view" role="group" aria-label="Aperture spectrum view">
-                  <button id="hv-etc-spectrum-snr" type="button" aria-pressed="true" aria-controls="hv-etc-spectrum">S/N</button>
-                  <button id="hv-etc-spectrum-signal" type="button" aria-pressed="false" aria-controls="hv-etc-spectrum">Signal</button>
-                  <button id="hv-etc-spectrum-observation" type="button" aria-pressed="false" aria-controls="hv-etc-spectrum">Mock</button>
-                </div>
+                  <span data-series="read">Read</span>
+                </span>
+                <span data-series="observation">Mock Observation</span>
+              </div>
+              <div class="etc-spectrum-width">
+                <label for="hv-etc-spectrum-width">Window width</label>
+                <input id="hv-etc-spectrum-width" type="range" min="1" step="0.5" value="3" aria-controls="hv-etc-spectrum">
+                <output id="hv-etc-spectrum-width-value" for="hv-etc-spectrum-width">±3 FWHM</output>
               </div>
             </figure>
           </div>
