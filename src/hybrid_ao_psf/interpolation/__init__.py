@@ -11,19 +11,21 @@ from ..contracts import (
     PsfMetricPrediction,
 )
 from ._core import zenith_angle_to_airmass
+from ._psf_base import BasePsfInterpolator
 from .psf import (
     PsfComparisonSummary,
-    PsfInterpolator,
     PsfPrediction,
     PsfSamples,
+    ScienceHoPsfInterpolator,
     build_psf_interpolator,
     compare_psf_interpolator,
     load_psf_interpolator,
     save_psf_interpolator,
 )
 from .psf_metrics import (
+    BasePsfMetricInterpolator,
+    NgsHoPsfMetricInterpolator,
     PsfMetricComparisonSummary,
-    PsfMetricInterpolator,
     PsfMetricSamples,
     build_psf_metric_interpolator,
     build_psf_metric_interpolator_from_psfs,
@@ -36,8 +38,9 @@ from .psf_metrics import (
 # Keep canonical exports in scientific workflow order.
 __all__ = [  # noqa: RUF022
     # PSF images
+    "BasePsfInterpolator",
     "PsfSamples",
-    "PsfInterpolator",
+    "ScienceHoPsfInterpolator",
     "PsfPrediction",
     "build_psf_interpolator",
     "PsfComparisonSummary",
@@ -46,7 +49,8 @@ __all__ = [  # noqa: RUF022
     "load_psf_interpolator",
     # PSF metrics
     "PsfMetricSamples",
-    "PsfMetricInterpolator",
+    "BasePsfMetricInterpolator",
+    "NgsHoPsfMetricInterpolator",
     "PsfMetricPrediction",
     "build_psf_metric_interpolator_from_psfs",
     "measure_psf_metrics",

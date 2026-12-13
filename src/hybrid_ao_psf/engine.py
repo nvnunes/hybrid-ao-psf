@@ -569,8 +569,8 @@ def simulate(
             effective photon rates or magnitudes for MASTSEL, and magnitudes
             in the saved convention for precomputed inputs. Analytical
             inputs accept magnitudes or incident photon counts per frame.
-        science_psfs: Supply a provider here for a single observation when the
-            model has no bound science source.
+        science_psfs: Science PSF provider for this observation. When omitted,
+            use the model's default science source.
         lo_model: Configured `MastselPsfModel` or `AOCorePsfModel`, including its NGS
             provider and photometry settings.
         diagnostics: Optional data to retain. Use "none", "validation" or "debug".
@@ -633,7 +633,8 @@ def simulate_batch(
     guide stars. Optionally give one duration vector per observation for
     sampling uncertainty. Results retain request and position order. Science
     sources, diagnostics and optional outputs follow the single-observation
-    contract. Supply a common detector grid, pupil and full-plane flux at
+    contract. An explicit `science_psfs` applies to the whole batch.
+    Supply a common detector grid, pupil and full-plane flux at
     each wavelength.
     Fitted debug output adds a diagnostic lookup per distinct asterism.
     Override the 4 GB buffer budget with a positive integer

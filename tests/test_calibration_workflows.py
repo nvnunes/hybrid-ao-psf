@@ -139,9 +139,9 @@ def pipeline(tmp_path_factory, request):
             f"{family}_model": tmp_path / family / "model.json"
             for family in ("reconstructor", "covariance", "coma", "sensing")
         },
-        science_psf=tmp_path / "unused-science.pkl",
-        ngs_psf=tmp_path / "spots.pkl",
-        ngs_metrics=tmp_path / "unused-metrics.pkl",
+        science_psf=tmp_path / "unused-science.h5",
+        ngs_psf=tmp_path / "spots.h5",
+        ngs_metrics=tmp_path / "unused-metrics.h5",
         covariance=CovarianceCalibrationSettings(feedback=(0.5, 1, 1.5)),
         coma=ComaCalibrationSettings(samples=32, noise_draws=16),
         sensing=SensingCalibrationSettings(

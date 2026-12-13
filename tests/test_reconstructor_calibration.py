@@ -61,9 +61,9 @@ def calibration(tmp_path):
         coma_model=tmp_path / "coma/model.json",
         sensing_model=tmp_path / "sensing/model.json",
         reconstructor_model=tmp_path / "reconstructor/model.json",
-        science_psf=tmp_path / "absent/science.pkl",
-        ngs_psf=tmp_path / "absent/ngs.pkl",
-        ngs_metrics=tmp_path / "absent/metrics.pkl",
+        science_psf=tmp_path / "absent/science.h5",
+        ngs_psf=tmp_path / "absent/ngs.h5",
+        ngs_metrics=tmp_path / "absent/metrics.h5",
         dtype=np.float64,
     )
     return SyntheticCalibration(config)

@@ -56,9 +56,9 @@ Physical values use Astropy quantities. Public requests and results are
 immutable typed objects. Observation requests retain supplied physical units
 and floating precision; conversion belongs to model preparation, before which
 no output-precision rounding is applied. A simulation call accepts an observation request
-and a low-order model. The model holds the science PSF provider across observations
-and evaluates it once at the requested field positions. A single-observation caller
-can also supply the science source directly to an unbound model in `simulate()`.
+and a low-order model. The model holds the default science PSF provider across
+observations. It evaluates the provider selected for the call at the requested
+field positions. An explicit `science_psfs` argument takes precedence for that call.
 
 The science provider owns its PSF pixel scale and metadata. The engine uses
 that scale for blur and preserves it in the result; it does not relabel or
@@ -70,8 +70,11 @@ The public contract names are `HybridRequest`, `PsfProvider`,
 `PsfMetricProvider`, `HybridResult`, and `HybridDiagnostics`. The `LowOrderModel`
 enum identifies the model in configuration and results. `LowOrderDistribution`
 records the applied centred Gaussian mixture in angular x/y coordinates. Provider
-predictions use `PsfPrediction` and `PsfMetricPrediction`. `PsfInterpolator`
-and `PsfMetricInterpolator` evaluate interpolation files. `PsfLibrary`
+predictions use `PsfPrediction` and `PsfMetricPrediction`.
+`BasePsfInterpolator` adds a versioned `/interpolation` group to the HDF5 PSF
+library. Concrete image interpolators own their method-specific fitted data
+and evaluation. `BasePsfMetricInterpolator` owns metric storage, and
+`NgsHoPsfMetricInterpolator` evaluates the fitted metrics. `PsfLibrary`
 reads exact images from Hybrid's HDF5 library, and `PsfFileProvider` reads
 existing images using a caller-supplied reader returning `PsfSamples`.
 The provider owns file access and coordinate selection. The stateless engine
@@ -185,21 +188,14 @@ assign celestial north or east to either Cartesian axis.
 Interpolator files use project-owned schema identities and explicit versions.
 Standalone HDF5 results use the shared AO Core format.
 
-PSF image interpolation files use the identity
-`hybrid_ao_psf_science_ho_psf_interpolator`. Version 3 stores a SciPy regular-grid
-evaluator. Version 4 stores the RBF method, coordinate scaling, source pixels
-and the fitted weight evaluator. The loader restores the evaluator for reuse.
-Image pixels use float32 by default and support explicit float64. The RBF
-weights and image sums use float64 arithmetic. Loading preserves stored pixel
-precision by default. PSF metric files use version 4 with identity
-`hybrid_ao_psf_ngs_ho_metric_interpolator` and may contain ready-to-evaluate
-SciPy RBF objects. Pickle-owned classes use stable `hybrid_ao_psf` module paths.
-Both pickle inputs must be trusted, and file writers use atomic replacement.
-Both formats store `grid_precision` alongside the interpolation data. Metric
-files use the current format with the selected `interpolation_type` and
-interpolation data. Metric builders
-select linear interpolation for complete rectangular field grids and a fixed
-scaled RBF for scattered samples; callers do not configure numerical methods.
+PSF image interpolators use the HDF5 PSF library schema and add a versioned
+`/interpolation` group. It records the method, grid and prepared numerical
+weights. PSF metric interpolators use a separate HDF5 schema that stores the
+axes, units, and metric arrays or fitted spline coefficients. Both files
+store `grid_precision` and preserve the stored precision on load by default.
+Spatial spline weights and image sums use float64 arithmetic. Both methods
+use a zero-smoothing thin-plate spline over the field and linear airmass
+interpolation. Science images are then interpolated in log OTF.
 
 New files respect the process umask, and replacements preserve the
 destination's existing mode.

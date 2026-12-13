@@ -49,8 +49,8 @@ def test_real_mastsel_engine_matches_retained_hybrid_golden(tmp_path: Path) -> N
     pytest.importorskip("mastsel")
     products = tmp_path / "products"
     products.mkdir()
-    science_path = products / "science.pkl"
-    ngs_path = products / "ngs-metrics.pkl"
+    science_path = products / "science.h5"
+    ngs_path = products / "ngs-metrics.h5"
     save_psf_interpolator(
         build_psf_interpolator(
             PsfSamples(
@@ -269,8 +269,8 @@ def _reference_ini() -> str:
         "Azimuth": str(SCIENCE_Y_ARCSEC.tolist()),
     }
     config["hybrid"] = {
-        "science_psf_file": "products/science.pkl",
-        "ngs_metric_file": "products/ngs-metrics.pkl",
+        "science_psf_file": "products/science.h5",
+        "ngs_metric_file": "products/ngs-metrics.h5",
         "ngs_flux_photon_per_s": "[7.744945e7, 7.744945e7, 7.744945e7]",
         "non_psd_policy": "error",
     }

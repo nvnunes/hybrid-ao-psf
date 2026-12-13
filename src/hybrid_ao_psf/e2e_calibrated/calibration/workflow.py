@@ -60,6 +60,12 @@ class _CalibrationWorkflow:
             raise TypeError("configuration must be E2ECalibrationConfiguration")
         self._configuration = configuration
 
+    def _load_sensing_psf_source(self, path: Path):
+        """Open the configured image source for live sensing measurements."""
+        from ...psf_library import _load_psf_source
+
+        return _load_psf_source(path, dtype=self.configuration.dtype)
+
     @property
     def configuration(self) -> E2ECalibrationConfiguration:
         """Return immutable shared paths/effective controls; outputs may not exist."""
@@ -700,7 +706,6 @@ class E2ECalibration(_CalibrationWorkflow, ABC):
         import numpy as np
 
         from ..._units import _angle, _quantity
-        from ...interpolation import load_psf_interpolator
 
         zenith_angle = _angle(zenith_angle, dtype=self.configuration.dtype)
         positions = _quantity(
@@ -727,7 +732,7 @@ class E2ECalibration(_CalibrationWorkflow, ABC):
             raise ValueError(
                 "[inputs] requires NGSPSFPath for live sensing measurements."
             )
-        provider = load_psf_interpolator(ngs_psf_path, dtype=self.configuration.dtype)
+        provider = self._load_sensing_psf_source(ngs_psf_path)
         photometry = self.photometry(zenith_angle)
         previous = None
         prediction = None

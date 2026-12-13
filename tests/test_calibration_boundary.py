@@ -46,7 +46,7 @@ def ini(tmp_path, extra=""):
             f"{name}_model = products/{name}/model.json\n"
             for name in ("covariance", "coma", "sensing", "reconstructor")
         )
-        + "science_psf = missing/science.pkl\nngs_psf = missing/ngs.pkl\nngs_metrics = missing/metrics.pkl\n"
+        + "science_psf = missing/science.h5\nngs_psf = missing/ngs.h5\nngs_metrics = missing/metrics.h5\n"
         + extra
     )
     return path

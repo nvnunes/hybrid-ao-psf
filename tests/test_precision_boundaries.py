@@ -53,7 +53,7 @@ def test_ngs_original_zenith_queries_survive_precision_loading(angles, tmp_path)
         ),
         dtype=np.float32,
     )
-    path = tmp_path / "metrics.pkl"
+    path = tmp_path / "metrics.h5"
     save_psf_metric_interpolator(source, path)
     for model in (source, load_psf_metric_interpolator(path, dtype=np.float64)):
         result = model.evaluate(

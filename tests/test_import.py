@@ -161,11 +161,12 @@ def test_psf_validation_is_internal_and_comparison_remains_public() -> None:
         assert callable(surface.compare_psf_metric_interpolator)
 
 
-def test_interpolation_exports_only_generic_psf_names() -> None:
+def test_interpolation_exports_the_production_providers() -> None:
     for surface in (hybrid_ao_psf, interpolation):
-        assert not any(
-            name.startswith(("ScienceHo", "NgsHo")) for name in surface.__all__
-        )
+        assert "ScienceHoPsfInterpolator" in surface.__all__
+        assert "NgsHoPsfMetricInterpolator" in surface.__all__
+        assert "PsfInterpolator" not in surface.__all__
+        assert "PsfMetricInterpolator" not in surface.__all__
         assert not hasattr(surface, "SciencePsfProvider")
         assert not hasattr(surface, "NgsMetricProvider")
 

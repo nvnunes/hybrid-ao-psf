@@ -28,6 +28,7 @@ from .._validation import validate_psf_dtype
 from ..config import HybridConfiguration
 from ..contracts import (
     LowOrderModel,
+    PsfMetricProvider,
     _freeze_input_files,
 )
 from ..e2e_calibrated.prediction import (
@@ -48,7 +49,7 @@ from ..fitted.reconstructor import (
     load_reconstructor_calibration,
 )
 from ..fitted.sensing import SensingModel, load_sensing_calibration
-from ..interpolation import PsfMetricInterpolator, load_psf_metric_interpolator
+from ..interpolation import BasePsfMetricInterpolator, load_psf_metric_interpolator
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -66,7 +67,7 @@ class PrecomputedInputs:
     coma: ComaResponseModel | GriddedComaResponse
     sensing: SensingModel
     reconstructor: ReconstructorNoiseModel
-    ngs_metrics: PsfMetricInterpolator
+    ngs_metrics: PsfMetricProvider
     noise_model: str | None = None
     fourier_tables: FittedFourierTables | None = None
     _input_files: Mapping[str, str] = field(default_factory=dict, repr=False)
@@ -79,6 +80,7 @@ class PrecomputedInputs:
         *,
         dtype: DTypeLike,
         eager: bool = False,
+        ngs_metrics_loader=None,
     ) -> PrecomputedInputs:
         """Open the fitted products and optionally preload their Fourier coefficients."""
         if configuration.calibrated_inputs is None:
@@ -89,6 +91,7 @@ class PrecomputedInputs:
             configuration.atmosphere,
             configuration.noise_model,
             eager=eager,
+            ngs_metrics_loader=ngs_metrics_loader,
         )
 
     def __post_init__(self):
@@ -101,25 +104,22 @@ class PrecomputedInputs:
             object.__setattr__(self, "noise_model", default)
         if self.noise_model == "fourier" and self.fourier_tables is None:
             raise ValueError("Precomputed Fourier blur requires fitted Fourier tables.")
+        if not isinstance(self.ngs_metrics, PsfMetricProvider):
+            raise TypeError("ngs_metrics must implement PsfMetricProvider.")
+        if isinstance(self.ngs_metrics, BasePsfMetricInterpolator):
+            object.__setattr__(self, "ngs_metrics", self.ngs_metrics._with_dtype(dtype))
         for name, cls in (
             ("covariance", CovarianceFunctions),
             ("coma", (ComaResponseModel, GriddedComaResponse)),
             ("sensing", SensingModel),
             ("reconstructor", ReconstructorNoiseModel),
-            ("ngs_metrics", PsfMetricInterpolator),
         ):
             value = getattr(self, name)
             if not isinstance(value, cls):
                 raise TypeError(f"invalid fitted {name} product")
             if isinstance(value, CovarianceFunctions) and value.dtype == dtype:
                 continue
-            object.__setattr__(
-                self,
-                name,
-                value._with_dtype(dtype)
-                if isinstance(value, PsfMetricInterpolator)
-                else value.prepare(dtype=dtype),
-            )
+            object.__setattr__(self, name, value.prepare(dtype=dtype))
         covariance_controller = self.covariance.controller
         sensing_controller = self.sensing.controller
         if self.covariance.coma_components != 2 * self.coma.num_orders:
@@ -140,6 +140,20 @@ class PrecomputedInputs:
         object.__setattr__(self, "_input_files", _freeze_input_files(self._input_files))
         object.__setattr__(
             self, "_product_fingerprints", MappingProxyType(dict(self._product_fingerprints)),
+        )
+
+    def _with_ngs_metrics(self, provider: PsfMetricProvider) -> PrecomputedInputs:
+        """Retain the configured provider for a matching fit or replace it."""
+        matches_fit = getattr(self.ngs_metrics, "_matches_fit", None)
+        if matches_fit is not None and matches_fit(provider):
+            return self
+        input_files = dict(self._input_files)
+        fingerprints = dict(self._product_fingerprints)
+        input_files.pop("ngs_metrics", None)
+        fingerprints.pop("ngs_metrics", None)
+        return replace(
+            self, ngs_metrics=provider, _input_files=input_files,
+            _product_fingerprints=fingerprints,
         )
 
     @property
@@ -169,7 +183,7 @@ class PrecomputedInputs:
 
     @cached_property
     def _fourier_centroid_error_fingerprint(self):
-        if self.noise_model != "fourier" or not self._product_fingerprints:
+        if self.noise_model != "fourier" or "ngs_metrics" not in self._product_fingerprints:
             return None
         try:
             digest = _digest(self.fourier_tables.path)
@@ -250,6 +264,8 @@ class _FittedLoLookup:
             x=positions[:, 0],
             y=positions[:, 1],
         )
+        if metrics.dtype != self.products.dtype:
+            metrics = replace(metrics, dtype=self.products.dtype)
         if self.debug:
             self.metrics = metrics
         return NgsHoMetrics(ee=metrics.ee, fwhm=metrics.fwhm)
@@ -399,7 +415,7 @@ def _evaluate_filtered_covariances(
 
 
 def _load_fitted_products(
-    config, dtype, atmosphere, noise_model, *, eager: bool
+    config, dtype, atmosphere, noise_model, *, eager: bool, ngs_metrics_loader=None,
 ) -> PrecomputedInputs:
     """Construct the provider from resolved paths and verify its fitted files."""
     ngs_metrics_path = config.ngs_metrics
@@ -426,12 +442,16 @@ def _load_fitted_products(
     calibrated_atmosphere = covariance.atmosphere
     if atmosphere is not None and calibrated_atmosphere is not None:
         _check_atmosphere(atmosphere, calibrated_atmosphere)
+    metrics = (
+        load_psf_metric_interpolator(ngs_metrics_path) if ngs_metrics_loader is None
+        else ngs_metrics_loader(ngs_metrics_path, dtype=dtype)
+    )
     inputs = PrecomputedInputs(
         covariance=covariance,
         coma=load_coma_calibration(paths["coma"]),
         sensing=load_sensing_calibration(paths["sensing"]),
         reconstructor=load_reconstructor_calibration(paths["reconstructor"]),
-        ngs_metrics=load_psf_metric_interpolator(ngs_metrics_path),
+        ngs_metrics=metrics,
         dtype=dtype,
         noise_model=noise_model,
         fourier_tables=fourier_tables,

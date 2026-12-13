@@ -142,12 +142,14 @@ from .fitted.sensing import (
 )
 from .fitted.sensing_response import SensingPrediction, SensingResponseModel
 from .interpolation import (
+    BasePsfInterpolator,
+    BasePsfMetricInterpolator,
+    NgsHoPsfMetricInterpolator,
     PsfComparisonSummary,
-    PsfInterpolator,
     PsfMetricComparisonSummary,
-    PsfMetricInterpolator,
     PsfMetricSamples,
     PsfSamples,
+    ScienceHoPsfInterpolator,
     build_psf_interpolator,
     build_psf_metric_interpolator,
     build_psf_metric_interpolator_from_psfs,
@@ -206,8 +208,9 @@ __all__ = [  # noqa: RUF022
     "diagnostic_values",
     "load_result",
     # PSF images
+    "BasePsfInterpolator",
     "PsfSamples",
-    "PsfInterpolator",
+    "ScienceHoPsfInterpolator",
     "PsfPrediction",
     "build_psf_interpolator",
     "PsfComparisonSummary",
@@ -216,7 +219,8 @@ __all__ = [  # noqa: RUF022
     "load_psf_interpolator",
     # PSF metrics
     "PsfMetricSamples",
-    "PsfMetricInterpolator",
+    "BasePsfMetricInterpolator",
+    "NgsHoPsfMetricInterpolator",
     "PsfMetricPrediction",
     "build_psf_metric_interpolator_from_psfs",
     "measure_psf_metrics",

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
@@ -18,7 +18,6 @@ from .contracts import (
     PsfPrediction,
     PsfProvider,
 )
-from .interpolation import PsfInterpolator
 from .psf_files import PsfFileProvider
 from .psf_library import PsfLibrary, _load_psf_source
 
@@ -65,7 +64,8 @@ class BaseModel:
 
     @classmethod
     def _configured_science_psfs(
-        cls, configuration: HybridConfiguration, dtype: DTypeLike
+        cls, configuration: HybridConfiguration, dtype: DTypeLike,
+        *, loader: Callable[..., PsfProvider] | None = None,
     ) -> PsfProvider | None:
         """Bind the science provider selected by the configuration."""
         if configuration.p3_ini is not None:
@@ -74,10 +74,12 @@ class BaseModel:
             return P3SciencePsfs(configuration.p3_ini, configuration.source, dtype)
         if configuration.science_psf_file is None:
             return None
+        if loader is not None:
+            return loader(configuration.science_psf_file, dtype=dtype)
         return cls.load_science_psfs(configuration.science_psf_file, dtype)
 
     @staticmethod
-    def load_science_psfs(path: Path, dtype: DTypeLike) -> PsfInterpolator | PsfLibrary:
+    def load_science_psfs(path: Path, dtype: DTypeLike) -> PsfLibrary:
         """Open a science PSF library or interpolator at the specified precision."""
         return _load_psf_source(path, dtype=dtype)
 
@@ -157,13 +159,11 @@ class BaseModel:
         """Evaluate science images once in observation order and precision."""
         if provider is None:
             provider = self.science_psfs
-        elif self.science_psfs is not None:
-            raise ValueError("Supply science_psfs on the model or in simulate(), only once.")
         if provider is None:
             raise ValueError("Science PSFs are required for simulation.")
         if not isinstance(provider, PsfProvider):
             raise TypeError("science_psfs must implement PsfProvider.")
-        if isinstance(provider, (PsfInterpolator, PsfFileProvider, PsfLibrary)) and provider.dtype != self.dtype:
+        if isinstance(provider, (PsfFileProvider, PsfLibrary)) and provider.dtype != self.dtype:
             provider = provider._with_dtype(self.dtype)
         science = provider.evaluate(
             zenith_angle=request.zenith_angle,

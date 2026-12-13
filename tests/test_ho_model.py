@@ -87,7 +87,7 @@ def physical_model(tmp_path, monkeypatch):
         tel_pupil=pupil * u.one,
     )
     provider = build_psf_interpolator(samples, dtype=np.float64)
-    path = tmp_path / "ngs.pkl"
+    path = tmp_path / "ngs.h5"
     save_psf_interpolator(provider, path)
     physical = Configuration(
         coma_grid_width=32,
@@ -336,7 +336,7 @@ def test_guide_lookup_identity_tracks_psf_file_contents(physical_model):
     assert other_lookup.cache_identity == first.cache_identity
 
     source = configuration.ngs_psf_file
-    copy_path = source.with_name("copy.pkl")
+    copy_path = source.with_name("copy.h5")
     copy_path.write_bytes(source.read_bytes())
     copied = AnalyticalInputs(replace(configuration, ngs_psf_file=copy_path), dtype=np.float64)
     assert copied.bind_ngs_ho(zenith, diameter=diameter).cache_identity == first.cache_identity
@@ -563,8 +563,8 @@ ComaFrequencyCutoff = 1.2
 TiltFFTSize = 256
 
 [hybrid]
-ScienceHOPSFPath = ngs.pkl
-NGSHOPSFPath = ngs.pkl
+ScienceHOPSFPath = ngs.h5
+NGSHOPSFPath = ngs.h5
 Precision = float32
 """)
     ini.write_text(
@@ -758,7 +758,7 @@ def test_standalone_uses_psf_libraries_for_both_image_sources(physical_ini, tmp_
                 tel_diameter=source.metadata.tel_diameter,
                 tel_pupil=source.metadata.tel_pupil,
             ),
-            tmp_path / f"{role}.h5",
+            tmp_path / f"{role}-library.h5",
         )
     expected = run_configuration(
         physical_ini,
@@ -769,8 +769,8 @@ def test_standalone_uses_psf_libraries_for_both_image_sources(physical_ini, tmp_
     )
     physical_ini.write_text(
         physical_ini.read_text()
-        .replace("ScienceHOPSFPath = ngs.pkl", "ScienceHOPSFPath = science.h5")
-        .replace("NGSHOPSFPath = ngs.pkl", "NGSHOPSFPath = ngs.h5")
+        .replace("ScienceHOPSFPath = ngs.h5", "ScienceHOPSFPath = science-library.h5")
+        .replace("NGSHOPSFPath = ngs.h5", "NGSHOPSFPath = ngs-library.h5")
     )
     libraries = load_configuration(physical_ini, lo_model="analytical", dtype=np.float64)
     libraries.validate_prediction_inputs()
@@ -792,14 +792,14 @@ def test_standalone_uses_psf_libraries_for_both_image_sources(physical_ini, tmp_
     np.testing.assert_array_equal(load_result(result_file).psfs, result.psfs)
     with h5py.File(result_file) as saved:
         assert saved["simulation/science_ho_psf_library_path"].asstr()[()] == str(
-            tmp_path / "science.h5"
+            tmp_path / "science-library.h5"
         )
         assert saved["simulation/ngs_ho_psf_library_path"].asstr()[()] == str(
-            tmp_path / "ngs.h5"
+            tmp_path / "ngs-library.h5"
         )
 
     inputs = AnalyticalInputs(libraries, dtype=np.float64)
-    source = tmp_path / "ngs.h5"
+    source = tmp_path / "ngs-library.h5"
     replacement = tmp_path / "replacement.h5"
     replacement.write_bytes(source.read_bytes())
     replacement.replace(source)
@@ -1207,7 +1207,7 @@ def test_model_only_loader_requires_native_independent_input_files(physical_ini)
     from ao_core.io.ini import parse_ini
 
     parser = parse_ini(physical_ini.read_text())
-    parser["hybrid"]["NGSHOPSFPath"] = "missing-ngs.pkl"
+    parser["hybrid"]["NGSHOPSFPath"] = "missing-ngs.h5"
     with physical_ini.open("w") as stream:
         parser.write(stream)
     with pytest.raises(FileNotFoundError, match="NGSHOPSFPath"):

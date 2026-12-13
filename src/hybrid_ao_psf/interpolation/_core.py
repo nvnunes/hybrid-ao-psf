@@ -2,23 +2,19 @@
 
 from __future__ import annotations
 
-import pickle
 from collections.abc import Mapping
 from copy import deepcopy
-from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
 import numpy as np
 from astropy import units as u
+from scipy._lib._array_api import array_namespace
 from scipy.interpolate import RBFInterpolator
 
-from .._io import atomic_output_path
 from .._units import quantity_value
 
 _RBF_KERNEL = "thin_plate_spline"
-DEFAULT_RBF_SMOOTHING = 0.05
-_RBF_POLYNOMIAL_DEGREE = 1
 _AXIS_ATOL = 1.0e-10
 
 
@@ -36,17 +32,83 @@ class _ReadOnlyRbfInterpolator:
     def __call__(self, coordinates: np.ndarray) -> np.ndarray:
         return self.__interpolator(coordinates)
 
+    def _matches_fit(self, other: _ReadOnlyRbfInterpolator) -> bool:
+        lhs, rhs = self.__interpolator, other.__interpolator
+        return (
+            lhs.kernel == rhs.kernel and lhs.epsilon == rhs.epsilon
+            and lhs.neighbors is None and rhs.neighbors is None
+            and lhs.d_shape == rhs.d_shape and lhs.d_dtype == rhs.d_dtype
+            and all(np.array_equal(getattr(lhs, key), getattr(rhs, key)) for key in (
+                "y", "powers", "_shift", "_scale", "_coeffs",
+            ))
+        )
+
     def __setattr__(self, name: str, value: object) -> None:
         raise AttributeError(
             f"{type(self).__name__} is read-only; cannot set {name!r}."
         )
 
-    def __getstate__(self) -> RBFInterpolator:
+    def _copy_fit(self) -> RBFInterpolator:
         return deepcopy(self.__interpolator)
 
-    def __setstate__(self, interpolator: RBFInterpolator) -> None:
-        object.__setattr__(self, "_ReadOnlyRbfInterpolator__interpolator", interpolator)
-        _make_object_arrays_read_only(self.__interpolator)
+
+def write_fitted_rbf(group, fit: _ReadOnlyRbfInterpolator) -> None:
+    """Store the prepared spline's numeric state for evaluation without fitting."""
+    rbf = fit._copy_fit()
+    if rbf.kernel != _RBF_KERNEL or rbf.neighbors is not None:
+        raise ValueError("Only global thin-plate splines can be stored.")
+    group.attrs["epsilon"] = rbf.epsilon
+    group.attrs["output_shape"] = rbf.d_shape
+    for key, values in (
+        ("nodes", rbf.y),
+        ("samples", rbf.d),
+        ("smoothing", rbf.smoothing),
+        ("powers", rbf.powers),
+        ("shift", rbf._shift),
+        ("scale", rbf._scale),
+        ("coefficients", rbf._coeffs),
+    ):
+        group.create_dataset(key, data=values)
+
+
+def read_fitted_rbf(group) -> _ReadOnlyRbfInterpolator:
+    """Bind stored coefficients to the same SciPy evaluation used when fitting."""
+    nodes = group["nodes"][...]
+    samples = group["samples"][...]
+    powers = group["powers"][...]
+    shift = group["shift"][...]
+    scale = group["scale"][...]
+    coefficients = np.asfortranarray(group["coefficients"][...])
+    smoothing = group["smoothing"][...]
+    output_shape = tuple(int(item) for item in group.attrs["output_shape"])
+    epsilon = float(group.attrs["epsilon"])
+    if nodes.ndim != 2 or not all(nodes.shape):
+        raise ValueError("Invalid spline node array.")
+    count, dimensions = nodes.shape
+    if (
+        powers.ndim != 2 or powers.shape[1] != dimensions
+        or not np.issubdtype(powers.dtype, np.integer) or np.any(powers < 0)
+        or shift.shape != (dimensions,) or scale.shape != shift.shape
+        or samples.shape != (count, int(np.prod(output_shape)))
+        or coefficients.shape != (count + len(powers), samples.shape[1])
+        or smoothing.shape != (count,) or np.any(smoothing < 0)
+        or np.any(scale <= 0) or not np.isfinite(epsilon) or epsilon <= 0
+        or any(not np.all(np.isfinite(values)) for values in (
+            nodes, samples, shift, scale, coefficients, smoothing,
+        ))
+    ):
+        raise ValueError("Invalid fitted thin-plate spline arrays.")
+
+    # SciPy's public constructor fits new coefficients. Restore its fitted
+    # numerical inputs here and leave interpolation arithmetic to SciPy.
+    rbf = RBFInterpolator.__new__(RBFInterpolator)
+    rbf.y, rbf.d, rbf.powers = nodes, samples, powers
+    rbf._shift, rbf._scale, rbf._coeffs = shift, scale, coefficients
+    rbf.d_shape, rbf.d_dtype = output_shape, np.float64
+    rbf.smoothing, rbf.epsilon = smoothing, epsilon
+    rbf.kernel, rbf.neighbors = _RBF_KERNEL, None
+    rbf._xp = array_namespace(nodes)
+    return _ReadOnlyRbfInterpolator(rbf)
 
 
 def _make_object_arrays_read_only(value: object) -> None:
@@ -108,18 +170,6 @@ def cast_interpolator_value(value: Any, dtype: np.dtype) -> Any:
         }
     if isinstance(value, tuple):
         return tuple(cast_interpolator_value(item, dtype) for item in value)
-    return value
-
-
-def to_file_containers(value: Any) -> Any:
-    """Convert protected mappings to ordinary containers for saving.
-
-    Arrays and fitted evaluators are unchanged; this does not make data writable.
-    """
-    if isinstance(value, Mapping):
-        return {str(name): to_file_containers(item) for name, item in value.items()}
-    if isinstance(value, tuple):
-        return tuple(to_file_containers(item) for item in value)
     return value
 
 
@@ -211,60 +261,6 @@ def field_coordinates(x: Any, y: Any) -> np.ndarray:
     return np.column_stack([x, y])
 
 
-def rectangular_field_axes(
-    x: Any, y: Any, *, label: str
-) -> tuple[np.ndarray, np.ndarray]:
-    """Return sorted rectangular field axes after validating a complete field grid."""
-
-    coordinates = field_coordinates(x, y)
-    x_axis = unique_sorted(coordinates[:, 0], label="x")
-    y_axis = unique_sorted(coordinates[:, 1], label="y")
-    if coordinates.shape[0] != x_axis.size * y_axis.size:
-        raise ValueError(
-            f"{label} must form a complete rectangular x x y field grid; "
-            f"got {coordinates.shape[0]} points for {x_axis.size} x {y_axis.size} axes."
-        )
-    seen: set[tuple[int, int]] = set()
-    for x_value, y_value in coordinates:
-        ix = axis_index(x_axis, float(x_value), label="x")
-        iy = axis_index(y_axis, float(y_value), label="y")
-        key = (iy, ix)
-        if key in seen:
-            raise ValueError(
-                f"Duplicate {label} field point at x={x_value}, y={y_value}."
-            )
-        seen.add(key)
-    return x_axis, y_axis
-
-
-def grid_field_values(
-    x: Any,
-    y: Any,
-    values: Any,
-    x_axis: np.ndarray,
-    y_axis: np.ndarray,
-    *,
-    label: str,
-    dtype: Any,
-) -> np.ndarray:
-    """Place point-indexed values into a rectangular ``(y, x, ...)`` grid."""
-
-    coordinates = field_coordinates(x, y)
-    values = np.asarray(values, dtype=dtype)
-    if values.shape[0] != coordinates.shape[0]:
-        raise ValueError(
-            f"{label} values must have leading dimension {coordinates.shape[0]}; got {values.shape[0]}."
-        )
-    grid = np.full((y_axis.size, x_axis.size, *values.shape[1:]), np.nan, dtype=dtype)
-    for point_index, (x_value, y_value) in enumerate(coordinates):
-        ix = axis_index(x_axis, float(x_value), label="x")
-        iy = axis_index(y_axis, float(y_value), label="y")
-        grid[iy, ix] = values[point_index]
-    if not np.all(np.isfinite(grid)):
-        raise ValueError(f"{label} field grid is incomplete.")
-    return grid
-
-
 def validate_rectangular_field_coordinates(
     x_axis: Any,
     y_axis: Any,
@@ -288,91 +284,6 @@ def validate_rectangular_field_coordinates(
         raise ValueError(
             f"requested y coordinate is outside {label} y range [{y_axis[0]}, {y_axis[-1]}]."
         )
-
-
-def clip_rectangular_field_coordinates(
-    x_axis: Any, y_axis: Any, coordinates: np.ndarray
-) -> np.ndarray:
-    """Clip requested coordinates to the rectangular field bounds."""
-
-    clipped = np.asarray(coordinates, dtype=float).copy()
-    x_axis = require_finite_vector(x_axis, label="x_axis")
-    y_axis = require_finite_vector(y_axis, label="y_axis")
-    clipped[:, 0] = np.clip(clipped[:, 0], x_axis[0], x_axis[-1])
-    clipped[:, 1] = np.clip(clipped[:, 1], y_axis[0], y_axis[-1])
-    return clipped
-
-
-def fit_scaled_rbfs(
-    coordinates: np.ndarray,
-    values_by_name: Mapping[str, np.ndarray],
-    *,
-    smoothing: float,
-) -> dict[str, Any]:
-    """Fit scaled RBF evaluators and return their private interpolation data."""
-
-    dtype = np.asarray(next(iter(values_by_name.values()))).dtype
-    coordinates = np.asarray(coordinates, dtype=dtype)
-    if coordinates.ndim != 2 or coordinates.shape[0] == 0:
-        raise ValueError("coordinates must be a non-empty 2-D array.")
-    if not np.all(np.isfinite(coordinates)):
-        raise ValueError("coordinates must contain only finite values.")
-
-    coordinate_mean = np.nanmean(coordinates, axis=0)
-    coordinate_scale = np.nanstd(coordinates, axis=0)
-    varying_axes = coordinate_scale > 0.0
-    if not np.any(varying_axes):
-        raise ValueError("At least one interpolation coordinate dimension must vary.")
-
-    varying_coordinates = coordinates[:, varying_axes]
-    varying_mean = coordinate_mean[varying_axes]
-    varying_scale = coordinate_scale[varying_axes]
-    scaled_coordinates = (varying_coordinates - varying_mean) / varying_scale
-
-    evaluators: dict[str, _ReadOnlyRbfInterpolator] = {}
-    for name, values in values_by_name.items():
-        values = np.asarray(values, dtype=dtype)
-        if values.shape[0] != coordinates.shape[0]:
-            raise ValueError(
-                f"{name} has leading dimension {values.shape[0]}; expected {coordinates.shape[0]}."
-            )
-        if not np.all(np.isfinite(values)):
-            raise ValueError(f"{name} contains non-finite values.")
-        evaluators[str(name)] = _ReadOnlyRbfInterpolator(
-            RBFInterpolator(
-                scaled_coordinates,
-                values,
-                kernel=_RBF_KERNEL,
-                smoothing=smoothing,
-                degree=_RBF_POLYNOMIAL_DEGREE,
-            )
-        )
-
-    return {
-        "coordinate_mean": coordinate_mean,
-        "coordinate_scale": coordinate_scale,
-        "varying_axes": varying_axes,
-        "evaluators": evaluators,
-    }
-
-
-def evaluate_scaled_rbfs(
-    interpolation_data: Mapping[str, Any], coordinates: np.ndarray
-) -> dict[str, np.ndarray]:
-    """Evaluate the scaled RBFs using their private interpolation data."""
-
-    dtype = np.asarray(interpolation_data["coordinate_mean"]).dtype
-    coordinates = np.asarray(coordinates, dtype=dtype)
-    varying_axes = np.asarray(interpolation_data["varying_axes"], dtype=bool)
-    coordinate_mean = np.asarray(interpolation_data["coordinate_mean"], dtype=dtype)
-    coordinate_scale = np.asarray(interpolation_data["coordinate_scale"], dtype=dtype)
-    scaled = (
-        coordinates[:, varying_axes] - coordinate_mean[varying_axes]
-    ) / coordinate_scale[varying_axes]
-    return {
-        name: np.asarray(interpolator(scaled), dtype=dtype)
-        for name, interpolator in dict(interpolation_data["evaluators"]).items()
-    }
 
 
 def unique_sorted(values: np.ndarray, *, label: str) -> np.ndarray:
@@ -434,54 +345,3 @@ def interpolation_axis_weights(
         return [(upper, 1.0)]
     weight = float((value - axis[lower]) / (axis[upper] - axis[lower]))
     return [(lower, 1.0 - weight), (upper, weight)]
-
-
-def save_file_contents(
-    file_contents: Mapping[str, Any], path: Path, *, overwrite: bool
-) -> None:
-    """Save file contents to a pickle, replacing the destination atomically."""
-
-    path = Path(path)
-    if path.exists() and not overwrite:
-        raise FileExistsError(f"Refusing to overwrite existing file: {path}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with (
-        atomic_output_path(path) as temporary_path,
-        temporary_path.open("wb") as handle,
-    ):
-        pickle.dump(
-            to_file_containers(file_contents),
-            handle,
-            protocol=pickle.HIGHEST_PROTOCOL,
-        )
-
-
-def load_file_contents(path: Path) -> dict[str, Any]:
-    """Load the contents of a trusted pickle and require a dictionary."""
-
-    with Path(path).open("rb") as handle:
-        file_contents = pickle.load(handle)
-    if not isinstance(file_contents, dict):
-        raise TypeError(
-            f"{path} does not contain a Hybrid AO PSF interpolation dictionary."
-        )
-    return file_contents
-
-
-def validate_file_format(
-    file_contents: Mapping[str, Any], *, kind: str, versions: tuple[int, ...]
-) -> None:
-    """Check the saved file type and supported format versions."""
-
-    if file_contents.get("kind") != kind:
-        raise ValueError(f"Unsupported file kind: {file_contents.get('kind')!r}.")
-    if file_contents.get("version") not in versions:
-        raise ValueError(f"Unsupported file version: {file_contents.get('version')!r}.")
-
-
-def file_grid_precision(file_contents: Mapping[str, Any]) -> str:
-    """Read the required coordinate precision from a current interpolator file."""
-    grid_precision = file_contents.get("grid_precision")
-    if not isinstance(grid_precision, str):
-        raise TypeError("Interpolator file requires a grid_precision string.")
-    return grid_precision

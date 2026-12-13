@@ -1,19 +1,18 @@
 from __future__ import annotations
 
-import pickle
 from dataclasses import replace
 from pathlib import Path
 
+import h5py
 import numpy as np
 import pytest
 from astropy import units as u
 
 from hybrid_ao_psf import PsfMetricProvider, PsfProvider
 from hybrid_ao_psf.interpolation import (
-    PsfMetricInterpolator,
+    NgsHoPsfMetricInterpolator,
     PsfMetricSamples,
     PsfSamples,
-    _core,
     build_psf_interpolator,
     build_psf_metric_interpolator,
     build_psf_metric_interpolator_from_psfs,
@@ -23,12 +22,10 @@ from hybrid_ao_psf.interpolation import (
     load_psf_metric_interpolator,
     measure_psf_metrics,
     psf,
-    psf_metrics,
     save_psf_interpolator,
     save_psf_metric_interpolator,
     zenith_angle_to_airmass,
 )
-from hybrid_ao_psf.interpolation._core import grid_field_values, rectangular_field_axes
 
 
 def test_loaded_provider_contracts_are_read_only() -> None:
@@ -39,11 +36,11 @@ def test_loaded_provider_contracts_are_read_only() -> None:
     assert isinstance(ngs, PsfMetricProvider)
     assert not hasattr(ngs, "model")
     assert not hasattr(ngs, "interpolation_data")
-    assert "_interpolation_data" not in repr(ngs)
+    assert "metric_grid" not in repr(ngs)
     assert not science.psf_grid.flags.writeable
     assert not science.x.value.flags.writeable
     with pytest.raises(TypeError):
-        ngs._interpolation_data["changed"] = True
+        ngs.metric_grid["changed"] = True
 
 
 @pytest.mark.parametrize("stage", ["built", "loaded_float64", "loaded"])
@@ -51,8 +48,8 @@ def test_provider_storage_cannot_be_changed_via_public_views(stage, tmp_path):
     images = build_psf_interpolator(_science_samples())
     metrics = build_psf_metric_interpolator(_ngs_metric_samples())
     if stage in ("loaded", "loaded_float64"):
-        image_path = tmp_path / "images.pkl"
-        metric_path = tmp_path / "metrics.pkl"
+        image_path = tmp_path / "images.h5"
+        metric_path = tmp_path / "metrics.h5"
         save_psf_interpolator(images, image_path)
         save_psf_metric_interpolator(metrics, metric_path)
         dtype = np.float64 if stage == "loaded_float64" else None
@@ -66,7 +63,7 @@ def test_provider_storage_cannot_be_changed_via_public_views(stage, tmp_path):
         images.psf_grid,
         images.pixel_scale_grid.value,
         metrics.x.value,
-        metrics._interpolation_data["metric_grids"]["ee"].value,
+        metrics.metric_grid["ee"].value,
     )
     for array in exposed:
         while isinstance(array, np.ndarray):
@@ -75,9 +72,9 @@ def test_provider_storage_cannot_be_changed_via_public_views(stage, tmp_path):
             array = array.base
 
     images.pixel_scale_grid._set_unit(u.arcsec)
-    metrics._interpolation_data["metric_grids"]["ee"]._set_unit(u.mas)
+    metrics.metric_grid["ee"]._set_unit(u.mas)
     assert images.pixel_scale_grid.unit == u.mas
-    assert metrics._interpolation_data["metric_grids"]["ee"].unit == u.one
+    assert metrics.metric_grid["ee"].unit == u.one
     np.testing.assert_array_equal(
         images.evaluate(wavelength=1 * u.um, **coordinates).psfs, expected_images
     )
@@ -106,7 +103,7 @@ def test_rbf_provider_protects_fitted_scipy_state() -> None:
     ngs = build_psf_metric_interpolator(
         _scattered_ngs_metric_samples(),
     )
-    model = ngs._interpolation_data["evaluators"]["ee"]
+    model = ngs._spline
     prediction = ngs.evaluate(
         zenith_angle=20.0 * u.deg,
         x=np.asarray([-1.0]) * u.arcsec,
@@ -122,42 +119,42 @@ def test_rbf_provider_protects_fitted_scipy_state() -> None:
 def test_failed_ngs_file_overwrite_preserves_existing_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    path = tmp_path / "ngs.pkl"
+    path = tmp_path / "ngs.h5"
     path.write_bytes(b"existing file")
     interpolator = build_psf_metric_interpolator(_ngs_metric_samples())
 
-    def fail_dump(*_: object, **__: object) -> None:
+    def fail_write(*_: object, **__: object) -> None:
         raise RuntimeError("write failed")
 
-    monkeypatch.setattr(_core.pickle, "dump", fail_dump)
+    monkeypatch.setattr(h5py.Group, "create_dataset", fail_write)
     with pytest.raises(RuntimeError, match="write failed"):
         save_psf_metric_interpolator(interpolator, path, overwrite=True)
 
     assert path.read_bytes() == b"existing file"
-    assert list(tmp_path.glob(".ngs.pkl.*.tmp")) == []
+    assert list(tmp_path.glob(".ngs.h5.*.tmp")) == []
 
 
 def test_failed_science_file_overwrite_preserves_existing_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    path = tmp_path / "science.pkl"
+    path = tmp_path / "science.h5"
     path.write_bytes(b"existing file")
     interpolator = build_psf_interpolator(_science_samples())
 
     def fail_write(*_: object, **__: object) -> None:
         raise RuntimeError("write failed")
 
-    monkeypatch.setattr(_core.pickle, "dump", fail_write)
+    monkeypatch.setattr(h5py.Group, "create_dataset", fail_write)
     with pytest.raises(RuntimeError, match="write failed"):
         save_psf_interpolator(interpolator, path, overwrite=True)
 
     assert path.read_bytes() == b"existing file"
-    assert list(tmp_path.glob(".science.pkl.*.tmp")) == []
+    assert list(tmp_path.glob(".science.h5.*.tmp")) == []
 
 
 def test_psf_interpolator_round_trips_and_compares_samples(tmp_path) -> None:
     interpolator = build_psf_interpolator(_science_samples(), full_flux=2.5)
-    path = tmp_path / "science.pkl"
+    path = tmp_path / "science.h5"
 
     save_psf_interpolator(interpolator, path)
     loaded = load_psf_interpolator(path)
@@ -170,7 +167,7 @@ def test_psf_interpolator_round_trips_and_compares_samples(tmp_path) -> None:
     )
     expected_flux = np.sum(_science_samples().psfs[0], axis=(-2, -1))
 
-    assert loaded.coordinate_order == ("airmass", "wavelength", "y", "x")
+    assert loaded.coordinate_order == ("airmass", "wavelength", "field")
     assert prediction.full_flux == 2.5
     np.testing.assert_allclose(
         np.sum(prediction.psfs, axis=(-2, -1)), expected_flux, rtol=1.0e-6
@@ -188,44 +185,26 @@ def test_psf_interpolator_round_trips_and_compares_samples(tmp_path) -> None:
 
 
 def test_psf_interpolator_defaults_full_flux_only_when_metadata_is_absent(tmp_path):
-    path = tmp_path / "science.pkl"
+    path = tmp_path / "science.h5"
     save_psf_interpolator(build_psf_interpolator(_science_samples()), path)
-    with path.open("rb") as file:
-        contents = pickle.load(file)
-    assert contents["metadata"].pop("full_flux") == 1.0
-    with path.open("wb") as file:
-        pickle.dump(contents, file)
+    with h5py.File(path, "r+") as file:
+        assert file.attrs["full_flux"] == 1.0
+        del file.attrs["full_flux"]
     assert load_psf_interpolator(path).full_flux == 1.0
 
-    contents["metadata"]["full_flux"] = 0.0
-    with path.open("wb") as file:
-        pickle.dump(contents, file)
+    with h5py.File(path, "r+") as file:
+        file.attrs["full_flux"] = 0.0
     with pytest.raises(ValueError, match="full_flux"):
         load_psf_interpolator(path)
 
 
-def test_psf_pickle_rejects_old_file_version(tmp_path: Path) -> None:
-    path = tmp_path / "science.pkl"
+def test_hdf5_psf_interpolator_rejects_other_library_version(tmp_path: Path) -> None:
+    path = tmp_path / "science.h5"
     save_psf_interpolator(build_psf_interpolator(_science_samples()), path)
-    with path.open("rb") as handle:
-        file_contents = pickle.load(handle)
-    file_contents["version"] = 1
-    with path.open("wb") as handle:
-        pickle.dump(file_contents, handle)
-
-    with pytest.raises(ValueError, match="Unsupported file version"):
+    with h5py.File(path, "r+") as file:
+        file.attrs["version"] = 2
+    with pytest.raises(ValueError, match="Unsupported PSF library kind or version"):
         load_psf_interpolator(path)
-
-
-def test_science_pickle_does_not_reference_scipy_private_array_adapter(
-    tmp_path: Path,
-) -> None:
-    path = tmp_path / "science.pkl"
-    save_psf_interpolator(build_psf_interpolator(_science_samples()), path)
-    with path.open("rb") as handle:
-        file_contents = pickle.load(handle)
-
-    assert file_contents["model"]["prepared_psf_interpolator"]._asarray is np.asarray
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -234,7 +213,7 @@ def test_psf_evaluator_is_built_once_and_reused(tmp_path, monkeypatch, dtype, st
     samples = _science_samples()
     interpolator = build_psf_interpolator(samples, dtype=dtype)
     if stage != "built":
-        path = tmp_path / "science.pkl"
+        path = tmp_path / "science.h5"
         save_psf_interpolator(interpolator, path)
         if stage == "converted":
             dtype = np.float64 if dtype == np.float32 else np.float32
@@ -246,46 +225,24 @@ def test_psf_evaluator_is_built_once_and_reused(tmp_path, monkeypatch, dtype, st
         "x": samples.x,
         "y": samples.y,
     }
-    # A fresh evaluator uses the same stored coordinate precision without caching.
-    build_evaluator = psf._build_evaluator
-    fresh_evaluator = build_evaluator(interpolator)
-    physical_values = psf._physical_coordinate_values(
-        interpolator,
-        zenith_angle=coordinates["zenith_angle"],
-        wavelength=coordinates["wavelength"],
-    )
-    field_points = np.column_stack(
-        [samples.x.to_value(u.arcsec), samples.y.to_value(u.arcsec)]
-    )
-    points = psf._evaluation_points(interpolator, physical_values, field_points)
-    expected = np.asarray(fresh_evaluator(points), dtype=dtype).reshape(
-        samples.x.size, *interpolator.psf_shape
-    )
-    calls = 0
 
-    def observed_build(provider):
-        nonlocal calls
-        calls += 1
-        return build_evaluator(provider)
+    def fail_fit(*args):
+        pytest.fail("A built or loaded interpolator must reuse its spline.")
 
-    monkeypatch.setattr(psf, "_build_evaluator", observed_build)
+    monkeypatch.setattr(psf, "fit_spatial_spline", fail_fit)
     first = interpolator.evaluate(**coordinates)
-    evaluator = interpolator._get_evaluator()
     second = interpolator.evaluate(**coordinates)
-
-    assert calls == (0 if stage == "loaded" else 1)
-    assert interpolator._get_evaluator() is evaluator
     assert first.psfs.dtype == np.dtype(dtype)
-    np.testing.assert_array_equal(first.psfs, expected)
+    np.testing.assert_array_equal(first.psfs, samples.psfs[0].astype(dtype))
     np.testing.assert_array_equal(first.psfs, second.psfs)
 
 
-def test_psf_interpolator_uses_rectangular_grid() -> None:
-    interpolator = build_psf_interpolator(_science_samples())
-
-    assert interpolator.psf_grid.shape == (2, 2, 2, 2, 9, 9)
-    np.testing.assert_allclose(interpolator.x, np.asarray([-1.0, 1.0]) * u.arcsec)
-    np.testing.assert_allclose(interpolator.y, np.asarray([-1.0, 1.0]) * u.arcsec)
+def test_psf_interpolator_preserves_paired_field_samples() -> None:
+    samples = _science_samples()
+    interpolator = build_psf_interpolator(samples)
+    assert interpolator.psf_grid.shape == (2, 2, 4, 9, 9)
+    np.testing.assert_array_equal(interpolator.x, samples.x)
+    np.testing.assert_array_equal(interpolator.y, samples.y)
 
 
 def test_science_field_coordinates_preserve_directional_psf_pixels() -> None:
@@ -316,29 +273,6 @@ def test_science_field_coordinates_preserve_directional_psf_pixels() -> None:
     np.testing.assert_array_equal(prediction.psfs, psfs[[0, 3]])
     assert prediction.psfs[0, 3, 5] > prediction.psfs[0, 5, 3]
     assert prediction.psfs[1, 5, 3] > prediction.psfs[1, 3, 5]
-
-
-def test_rectangular_field_helpers_fill_values_in_y_x_order() -> None:
-    x = np.asarray([1.0, -1.0, 1.0, -1.0])
-    y = np.asarray([1.0, -1.0, -1.0, 1.0])
-    values = np.asarray([4.0, 1.0, 2.0, 3.0])
-
-    x_axis, y_axis = rectangular_field_axes(
-        x * u.arcsec, y * u.arcsec, label="test samples"
-    )
-    grid = grid_field_values(
-        x * u.arcsec,
-        y * u.arcsec,
-        values,
-        x_axis,
-        y_axis,
-        label="test samples",
-        dtype=float,
-    )
-
-    np.testing.assert_allclose(x_axis, np.asarray([-1.0, 1.0]))
-    np.testing.assert_allclose(y_axis, np.asarray([-1.0, 1.0]))
-    np.testing.assert_allclose(grid, np.asarray([[1.0, 2.0], [3.0, 4.0]]))
 
 
 def test_psf_interpolator_interpolates_wavelength_zenith_and_pixel_scale() -> None:
@@ -381,7 +315,7 @@ def test_psf_field_only_file_omits_physical_coordinates(tmp_path) -> None:
     )
 
     interpolator = build_psf_interpolator(samples)
-    path = tmp_path / "science-field.pkl"
+    path = tmp_path / "science-field.h5"
     save_psf_interpolator(interpolator, path)
     loaded = load_psf_interpolator(path)
     comparison = compare_psf_interpolator(loaded, samples)
@@ -390,8 +324,8 @@ def test_psf_field_only_file_omits_physical_coordinates(tmp_path) -> None:
         y=np.asarray([0.0]) * u.arcsec,
     )
 
-    assert loaded.coordinate_order == ("y", "x")
-    assert loaded.psf_grid.shape == (2, 2, 9, 9)
+    assert loaded.coordinate_order == ("field",)
+    assert loaded.psf_grid.shape == (4, 9, 9)
     assert prediction.metadata.wavelength.to_value(u.um) == pytest.approx(1.0)
     assert prediction.pixel_scale.to_value(u.mas) == pytest.approx(4.0)
     assert comparison.num_cubes == 1
@@ -418,7 +352,7 @@ def test_psf_supports_single_physical_axes() -> None:
     )
     wavelength_file = build_psf_interpolator(wavelength_samples)
 
-    assert wavelength_file.coordinate_order == ("wavelength", "y", "x")
+    assert wavelength_file.coordinate_order == ("wavelength", "field")
     prediction = wavelength_file.evaluate(
         wavelength=1.5 * u.um,
         x=np.asarray([0.0]) * u.arcsec,
@@ -438,7 +372,7 @@ def test_psf_supports_single_physical_axes() -> None:
     )
     airmass_file = build_psf_interpolator(airmass_samples)
 
-    assert airmass_file.coordinate_order == ("airmass", "y", "x")
+    assert airmass_file.coordinate_order == ("airmass", "field")
     with pytest.raises(ValueError, match="zenith_angle is required"):
         airmass_file.evaluate(
             x=np.asarray([0.0]) * u.arcsec,
@@ -570,13 +504,13 @@ def test_psf_interpolator_rejects_malformed_grids() -> None:
             )
         )
 
-    with pytest.raises(ValueError, match="complete rectangular"):
+    with pytest.raises(ValueError, match="Duplicate PSF field points"):
         build_psf_interpolator(
             PsfSamples(
                 zenith_angle=samples.zenith_angle,
                 wavelength=samples.wavelength,
-                x=samples.x[:-1],
-                y=samples.y[:-1],
+                x=samples.x[[0, 1, 0]],
+                y=samples.y[[0, 1, 0]],
                 psfs=samples.psfs[:, :-1],
                 pixel_scale=samples.pixel_scale,
                 tel_diameter=samples.tel_diameter,
@@ -587,35 +521,17 @@ def test_psf_interpolator_rejects_malformed_grids() -> None:
 
 def test_image_grid_precision_round_trip_and_required_field(tmp_path) -> None:
     provider = build_psf_interpolator(_science_samples())
-    path = tmp_path / "interpolator.pkl"
+    path = tmp_path / "interpolator.h5"
     save_psf_interpolator(provider, path)
     provider = load_psf_interpolator(path, dtype=np.float64)
     save_psf_interpolator(provider, path, overwrite=True)
     restored = load_psf_interpolator(path)
     assert restored.dtype == np.dtype(np.float64)
     assert restored.grid_precision == np.dtype(np.float32)
-    with path.open("rb") as handle:
-        file_contents = pickle.load(handle)
-    assert file_contents["grid_precision"] == "float32"
-    assert "builder" not in file_contents
-    assert "provenance" not in file_contents["metadata"]
-    assert "meta" not in file_contents["metadata"]
-    del file_contents["grid_precision"]
-    with path.open("wb") as handle:
-        pickle.dump(file_contents, handle)
-    with pytest.raises(TypeError, match="grid_precision string"):
-        load_psf_interpolator(path)
-
-
-def test_image_interpolator_rejects_version_two(tmp_path) -> None:
-    path = tmp_path / "interpolator.pkl"
-    save_psf_interpolator(build_psf_interpolator(_science_samples()), path)
-    with path.open("rb") as handle:
-        file_contents = pickle.load(handle)
-    file_contents["version"] = 2
-    with path.open("wb") as handle:
-        pickle.dump(file_contents, handle)
-    with pytest.raises(ValueError, match="Unsupported file version: 2"):
+    with h5py.File(path, "r+") as file:
+        assert file.attrs["grid_precision"] == "float32"
+        del file.attrs["grid_precision"]
+    with pytest.raises(ValueError, match="grid_precision"):
         load_psf_interpolator(path)
 
 
@@ -625,7 +541,7 @@ def test_psf_metric_interpolator_round_trips_and_compares_samples(tmp_path) -> N
         samples,
         dtype=np.float64,
     )
-    path = tmp_path / "ngs.pkl"
+    path = tmp_path / "ngs.h5"
 
     save_psf_metric_interpolator(interpolator, path)
     loaded = load_psf_metric_interpolator(path)
@@ -636,7 +552,7 @@ def test_psf_metric_interpolator_round_trips_and_compares_samples(tmp_path) -> N
         y=np.tile(samples.y, samples.zenith_angle.size),
     )
 
-    assert loaded.interpolation_type == "rbf"
+    assert isinstance(loaded, NgsHoPsfMetricInterpolator)
     assert set(loaded.metric_names) == {"ee", "fwhm", "sr"}
     assert comparison.metric_max_abs_error["ee"].to_value(u.one) == pytest.approx(
         0.0, abs=1.0e-8
@@ -653,8 +569,8 @@ def test_psf_metric_interpolator_round_trips_and_compares_samples(tmp_path) -> N
 def test_psf_metric_interpolator_uses_regular_grid_by_default() -> None:
     interpolator = build_psf_metric_interpolator(_ngs_metric_samples())
 
-    assert interpolator.interpolation_type == "regular_grid"
-    assert set(interpolator._interpolation_data["metric_grids"]) == {"ee", "fwhm", "sr"}
+    assert isinstance(interpolator, NgsHoPsfMetricInterpolator)
+    assert set(interpolator.metric_grid) == {"ee", "fwhm", "sr"}
 
 
 def test_psf_metric_regular_grid_round_trips_compares_and_interpolates(
@@ -662,7 +578,7 @@ def test_psf_metric_regular_grid_round_trips_compares_and_interpolates(
 ) -> None:
     samples = _ngs_metric_samples()
     interpolator = build_psf_metric_interpolator(samples, dtype=np.float64)
-    path = tmp_path / "ngs-grid.pkl"
+    path = tmp_path / "ngs-grid.h5"
 
     save_psf_metric_interpolator(interpolator, path)
     loaded = load_psf_metric_interpolator(path)
@@ -673,7 +589,7 @@ def test_psf_metric_regular_grid_round_trips_compares_and_interpolates(
         y=np.asarray([0.0]) * u.arcsec,
     )
 
-    assert loaded.interpolation_type == "regular_grid"
+    assert isinstance(loaded, NgsHoPsfMetricInterpolator)
     assert comparison.metric_max_abs_error["ee"].to_value(u.one) == pytest.approx(
         0.0, abs=1.0e-12
     )
@@ -712,8 +628,8 @@ def test_psf_metric_field_only_regular_grid_and_rbf_omit_zenith() -> None:
         dtype=np.float64,
     )
 
-    assert regular.coordinate_order == ("y", "x")
-    assert rbf.coordinate_order == ("x", "y")
+    assert regular.coordinate_order == ("field",)
+    assert rbf.coordinate_order == ("field",)
     assert "wavelength" not in regular.coordinate_order
     assert "wavelength" not in rbf.coordinate_order
     regular_prediction = regular.evaluate(
@@ -742,8 +658,8 @@ def test_psf_metric_varying_airmass_requires_zenith() -> None:
         _scattered_ngs_metric_samples(),
     )
 
-    assert regular.coordinate_order == ("airmass", "y", "x")
-    assert rbf.coordinate_order == ("airmass", "x", "y")
+    assert regular.coordinate_order == ("airmass", "field")
+    assert rbf.coordinate_order == ("airmass", "field")
     with pytest.raises(ValueError, match="zenith_angle is required"):
         regular.evaluate(
             x=np.asarray([0.0]) * u.arcsec,
@@ -898,9 +814,11 @@ def test_psf_metric_selection_accepts_scattered_points_and_rejects_duplicates() 
         fwhm=samples.fwhm[:, :-1],
         sr=samples.sr[:, :-1],
     )
-    assert build_psf_metric_interpolator(scattered).interpolation_type == "rbf"
+    assert isinstance(
+        build_psf_metric_interpolator(scattered), NgsHoPsfMetricInterpolator
+    )
 
-    with pytest.raises(ValueError, match="Duplicate PSF metric samples field point"):
+    with pytest.raises(ValueError, match="Duplicate PSF field points"):
         build_psf_metric_interpolator(
             replace(
                 samples,
@@ -910,29 +828,16 @@ def test_psf_metric_selection_accepts_scattered_points_and_rejects_duplicates() 
         )
 
 
-def test_psf_metric_interpolator_rejects_interpolation_data_metric_mismatch() -> None:
-    interpolator = build_psf_metric_interpolator(
-        _scattered_ngs_metric_samples(),
-    )
-    interpolation_data = dict(interpolator._interpolation_data)
-    evaluators = dict(interpolation_data["evaluators"])
-    del evaluators["sr"]
-    interpolation_data["evaluators"] = evaluators
-    bad = PsfMetricInterpolator(
-        coordinate_order=interpolator.coordinate_order,
-        zenith_angle_axis=interpolator.zenith_angle_axis,
-        airmass_axis=interpolator.airmass_axis,
-        x=interpolator.x,
-        y=interpolator.y,
-        metric_names=interpolator.metric_names,
-        interpolation_type=interpolator.interpolation_type,
-        _interpolation_data=interpolation_data,
-    )
-
-    with pytest.raises(
-        ValueError, match="interpolation data does not match metric_names"
-    ):
-        psf_metrics._validate_interpolator(bad)
+def test_psf_metric_interpolator_rejects_interpolation_data_metric_mismatch(
+    tmp_path,
+) -> None:
+    interpolator = build_psf_metric_interpolator(_scattered_ngs_metric_samples())
+    path = tmp_path / "missing-metric.h5"
+    interpolator.save(path)
+    with h5py.File(path, "r+") as file:
+        del file["metrics/sr"]
+    with pytest.raises(ValueError, match="must contain EE, FWHM and SR"):
+        load_psf_metric_interpolator(path)
 
 
 def test_ngs_ho_psfs_feed_metric_samples_then_metric_interpolator() -> None:
@@ -987,7 +892,7 @@ def test_ngs_metric_normalization_is_preserved_only_when_requested(
             getattr(preserved, name).value[0],
             rtol=2e-6,
         )
-    output = tmp_path / "full-flux.pkl"
+    output = tmp_path / "full-flux.h5"
     save_psf_metric_interpolator(file, output)
     loaded = load_psf_metric_interpolator(output)
     coordinates = {
@@ -1127,63 +1032,32 @@ def test_scattered_metrics_match_fixed_rbf_method_and_roundtrip(tmp_path, dtype)
     fwhm[:, -1] += 3 * u.mas
     samples = replace(samples, fwhm=fwhm)
     fitted = build_psf_metric_interpolator(samples, dtype=dtype)
-    assert fitted.interpolation_type == "rbf"
-    path = tmp_path / "scattered.pkl"
+    assert isinstance(fitted, NgsHoPsfMetricInterpolator)
+    path = tmp_path / "scattered.h5"
     save_psf_metric_interpolator(fitted, path)
     loaded = load_psf_metric_interpolator(path)
-    coordinates = np.column_stack(
-        [
-            np.repeat(
-                1
-                / np.cos(
-                    np.deg2rad(np.asarray(samples.zenith_angle.value, dtype=dtype))
-                ),
-                samples.x.size,
-            ),
-            np.tile(
-                np.asarray(samples.x.value, dtype=dtype), samples.zenith_angle.size
-            ),
-            np.tile(
-                np.asarray(samples.y.value, dtype=dtype), samples.zenith_angle.size
-            ),
-        ]
-    ).astype(dtype)
-    mean, scale = coordinates.mean(axis=0), coordinates.std(axis=0)
+    nodes = np.column_stack((loaded.x.value, loaded.y.value))
+    center, scale = nodes.mean(axis=0), nodes.std(axis=0)
     reference = RBFInterpolator(
-        (coordinates - mean) / scale,
-        np.asarray(samples.fwhm.value, dtype=dtype).ravel(),
+        (nodes - center) / scale,
+        samples.fwhm.value.astype(dtype).T,
         kernel="thin_plate_spline",
-        smoothing=0.05,
+        smoothing=0,
         degree=1,
     )
-    requested = np.asarray(
-        [[1 / np.cos(np.deg2rad(dtype(25))), 0.35, -0.2]], dtype=dtype
-    )
-    expected = reference((requested - mean) / scale)
+    low, high = reference(([[0.35, -0.2]] - center) / scale)[0]
+    masses = zenith_angle_to_airmass([20, 25, 30] * u.deg).value
+    fraction = (masses[1] - masses[0]) / (masses[2] - masses[0])
+    expected = (1 - fraction) * low + fraction * high
     for model in (fitted, loaded):
         actual = model.evaluate(
             zenith_angle=25 * u.deg, x=[0.35] * u.arcsec, y=[-0.2] * u.arcsec
         )
         np.testing.assert_allclose(actual.fwhm.value, expected, rtol=2e-6)
-    with path.open("rb") as handle:
-        file_contents = pickle.load(handle)
-    assert file_contents["version"] == 4
-    assert file_contents["interpolation_type"] == "rbf"
-    assert "interpolation_config" not in file_contents
-    assert "config" not in file_contents["model"]
-    assert set(file_contents["model"]["evaluators"]) == {"ee", "fwhm", "sr"}
-    assert "models" not in file_contents["model"]
-    assert {"coordinate_mean", "coordinate_scale", "varying_axes"} <= file_contents[
-        "model"
-    ].keys()
-    assert (
-        not {"coord_mean", "coord_scale", "active_dims"} & file_contents["model"].keys()
-    )
-
-    file_contents["model"]["models"] = file_contents["model"].pop("evaluators")
-    with path.open("wb") as handle:
-        pickle.dump(file_contents, handle)
-    with pytest.raises(ValueError, match="missing interpolation data metrics"):
+    assert fitted._matches_fit(loaded)
+    with h5py.File(path, "r+") as file:
+        file.attrs["version"] = 999
+    with pytest.raises(ValueError, match="Unsupported PSF metric kind or version"):
         load_psf_metric_interpolator(path)
 
 
@@ -1209,7 +1083,7 @@ def _scattered_ngs_metric_samples() -> PsfMetricSamples:
 @pytest.mark.parametrize("scattered", [False, True])
 def test_psf_metric_selection_rejects_duplicate_zenith_samples(scattered):
     samples = _scattered_ngs_metric_samples() if scattered else _ngs_metric_samples()
-    with pytest.raises(ValueError, match="duplicate zenith-angle samples"):
+    with pytest.raises(ValueError, match="zenith angles must be ordered and unique"):
         build_psf_metric_interpolator(replace(samples, zenith_angle=[20, 20] * u.deg))
 
 
@@ -1218,15 +1092,17 @@ def test_zero_smoothing_preserves_scattered_metric_at_sample_point(tmp_path):
     ee = samples.ee.copy()
     ee[0, -1] += 0.03 * u.one
     samples = replace(samples, ee=ee)
-    exact = build_psf_metric_interpolator(samples, dtype=np.float64, rbf_smoothing=0.0)
-    default = build_psf_metric_interpolator(samples, dtype=np.float64)
-    query = {"zenith_angle": samples.zenith_angle[0], "x": samples.x[-1], "y": samples.y[-1]}
+    exact = build_psf_metric_interpolator(samples, dtype=np.float64)
+    query = {
+        "zenith_angle": samples.zenith_angle[0],
+        "x": samples.x[-1],
+        "y": samples.y[-1],
+    }
 
-    path = tmp_path / "exact.pkl"
+    path = tmp_path / "exact.h5"
     save_psf_metric_interpolator(exact, path)
     restored = load_psf_metric_interpolator(path)
     np.testing.assert_allclose(restored.evaluate(**query).ee, ee[0, -1], atol=1e-12)
-    assert abs(default.evaluate(**query).ee - ee[0, -1]) > 1e-5 * u.one
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -1240,7 +1116,7 @@ def test_rectangular_metric_selection_is_independent_of_sample_order(reverse):
         **{name: getattr(samples, name)[:, order] for name in ("ee", "fwhm", "sr")},
     )
     model = build_psf_metric_interpolator(shuffled, dtype=np.float64)
-    assert model.interpolation_type == "regular_grid"
+    assert isinstance(model, NgsHoPsfMetricInterpolator)
     actual = model.evaluate(
         zenith_angle=20 * u.deg, x=[0.2] * u.arcsec, y=[-0.3] * u.arcsec
     )

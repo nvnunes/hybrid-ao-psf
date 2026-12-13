@@ -6,7 +6,6 @@ from copy import copy
 from dataclasses import dataclass
 from hashlib import file_digest
 
-import h5py
 import numpy as np
 from ao_core.models.atmosphere import project_atmosphere
 from ao_core.models.control import FixedGainIntegrator
@@ -37,8 +36,7 @@ from ..contracts import (
     LowOrderModel,
     PsfPrediction,
 )
-from ..interpolation import load_psf_interpolator
-from ..psf_library import PsfLibrary, _file_identity
+from ..psf_library import PsfLibrary, _file_identity, _load_psf_source
 
 
 @dataclass(frozen=True)
@@ -187,6 +185,7 @@ class AnalyticalInputs:
         configuration: HybridConfiguration,
         *,
         dtype: DTypeLike,
+        psf_loader=None,
     ):
         if not isinstance(configuration, HybridConfiguration):
             raise TypeError("configuration must be a HybridConfiguration")
@@ -214,11 +213,8 @@ class AnalyticalInputs:
         if ngs_path is not None:
             ngs_path = ngs_path.resolve()
             identity = _file_identity(ngs_path)
-            ngs_psfs = (
-                PsfLibrary(ngs_path, dtype=np.float64)
-                if h5py.is_hdf5(ngs_path)
-                else load_psf_interpolator(ngs_path, dtype=np.float64)
-            )
+            loader = _load_psf_source if psf_loader is None else psf_loader
+            ngs_psfs = loader(ngs_path, dtype=np.float64)
             with ngs_path.open("rb") as stream:
                 digest = file_digest(stream, "sha256").hexdigest()
             fingerprint = f"{_revisions.NGS_HO_LOOKUP_REVISION}:{digest}"
@@ -394,7 +390,7 @@ class AnalyticalInputs:
     def bind_ngs_ho(self, zenith_angle, *, diameter):
         if self._ngs_psfs is None:
             return None
-        if isinstance(self._ngs_psfs, PsfLibrary):
+        if isinstance(self._ngs_psfs, PsfLibrary) and self._ngs_psfs.path is not None:
             self._ngs_psfs._check_current_file()
         zenith = _angle(zenith_angle)
 

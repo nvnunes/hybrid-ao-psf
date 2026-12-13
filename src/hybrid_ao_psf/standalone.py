@@ -24,9 +24,9 @@ from .contracts import (
     LowOrderModel,
 )
 from .engine import _prepare_observation, simulate
+from .interpolation import BasePsfInterpolator
 from .mastsel.model import MastselPsfModel
 from .model import load_model
-from .psf_library import PsfLibrary
 from .result_io import _save_result
 
 
@@ -80,11 +80,11 @@ def _simulation_settings(
     if configuration.ho_model is not None:
         settings["ho_model"] = configuration.ho_model
     if configuration.science_psf_file is not None:
-        science_kind = "library" if isinstance(model.science_psfs, PsfLibrary) else "interpolator"
+        science_kind = "interpolator" if isinstance(model.science_psfs, BasePsfInterpolator) else "library"
         settings[f"science_ho_psf_{science_kind}_path"] = str(configuration.science_psf_file)
     if configuration.lo_model is LowOrderModel.ANALYTICAL:
         if configuration.ngs_psf_file is not None:
-            ngs_kind = "library" if isinstance(model.inputs._ngs_psfs, PsfLibrary) else "interpolator"
+            ngs_kind = "interpolator" if isinstance(model.inputs._ngs_psfs, BasePsfInterpolator) else "library"
             settings[f"ngs_ho_psf_{ngs_kind}_path"] = str(configuration.ngs_psf_file)
         settings["noise_model"] = configuration.noise_model
         return settings

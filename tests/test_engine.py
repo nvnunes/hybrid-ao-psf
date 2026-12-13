@@ -119,17 +119,24 @@ def _providers() -> tuple[_ScienceProvider, _NgsProvider]:
     return science, ngs
 
 
-def test_science_source_belongs_to_model_or_single_observation():
-    science, ngs = _providers()
+def test_simulate_requires_a_science_source():
+    _, ngs = _providers()
     with pytest.raises(ValueError, match="Science PSFs are required"):
         engine.simulate(_request(), lo_model=_model(ngs), diagnostics="debug")
-    with pytest.raises(ValueError, match="only once"):
-        engine.simulate(
-            _request(),
-            science,
-            lo_model=_model(ngs, science_psfs=science),
-            diagnostics="debug",
-        )
+
+
+def test_explicit_science_provider_overrides_model_default(hook_runtime):
+    science, ngs = _providers()
+    model = _model(ngs, science_psfs=science)
+    alternate_psfs = np.roll(science.prediction.psfs, 1, axis=-1)
+    alternate = _ScienceProvider(replace(science.prediction, psfs=alternate_psfs))
+    options = {"lo_model": model, "requested_outputs": ("psfs_ho",)}
+
+    overridden = engine.simulate(_request(), science_psfs=alternate, **options)
+    default = engine.simulate(_request(), **options)
+
+    np.testing.assert_array_equal(overridden.psfs_ho, alternate_psfs)
+    np.testing.assert_array_equal(default.psfs_ho, science.prediction.psfs)
 
 
 @pytest.fixture

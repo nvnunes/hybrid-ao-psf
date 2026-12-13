@@ -24,8 +24,8 @@ def _write_config(
     flux: str = "[1000, 2000]",
     hybrid_extra: str = "",
 ) -> None:
-    (path.parent / "science.pkl").touch()
-    (path.parent / "ngs.pkl").touch()
+    (path.parent / "science.h5").touch()
+    (path.parent / "ngs.h5").touch()
     path.write_text(
         f"""[telescope]
 TelescopeDiameter = 8.0
@@ -48,8 +48,8 @@ NumberLenslets = [1, 1]
 SensorFrameRate_LO = 500.0
 
 [hybrid]
-science_psf_file = science.pkl
-ngs_metric_file = ngs.pkl
+science_psf_file = science.h5
+ngs_metric_file = ngs.h5
 ngs_flux_photon_per_s = {flux}
 non_psd_policy = clip
 {hybrid_extra}
@@ -71,8 +71,8 @@ def test_infers_ho_and_lo_independently(tmp_path, science_path, bank_path, expec
     ini = tmp_path / "hybrid.ini"
     lines = ["[hybrid]", "[sources_LO]", "MagnitudeZeropoint = 1e10"]
     if science_path:
-        (tmp_path / "science.pkl").touch()
-        lines.insert(1, "ScienceHOPSFPath = science.pkl")
+        (tmp_path / "science.h5").touch()
+        lines.insert(1, "ScienceHOPSFPath = science.h5")
     if bank_path:
         lines.insert(1, "PrecomputedModelPath = fits")
     ini.write_text("\n".join(lines))
@@ -88,12 +88,12 @@ def test_infers_ho_and_lo_independently(tmp_path, science_path, bank_path, expec
 @pytest.mark.parametrize("lo_model", ["analytical", "precomputed", "mastsel"])
 def test_p3_science_selects_native_optics_independently_of_lo(tmp_path, lo_model):
     path = tmp_path / "hybrid.ini"
-    (tmp_path / "ngs.pkl").touch()
+    (tmp_path / "ngs.h5").touch()
     path.write_text(
         "[sensor_science]\nPixelScale = 7\nFieldOfView = 192\n"
         "[sources_LO]\nMagnitudeZeropoint = 1e10\n"
-        "[hybrid]\nScienceHOPSFPath = unused.pkl\n"
-        "NGSHOPSFPath = ngs.pkl\nNGSMetricsPath = ngs.pkl\n"
+        "[hybrid]\nScienceHOPSFPath = unused.h5\n"
+        "NGSHOPSFPath = ngs.h5\nNGSMetricsPath = ngs.h5\n"
         "PrecomputedModelPath = fits\n"
     )
 
@@ -143,8 +143,8 @@ def test_load_configuration_resolves_paths_and_cartesian_coordinates(
     configuration = load_configuration(path, lo_model="mastsel")
 
     assert configuration.source == path.resolve()
-    assert configuration.science_psf_file == (path.parent / "science.pkl").resolve()
-    assert configuration.ngs_metric_file == (path.parent / "ngs.pkl").resolve()
+    assert configuration.science_psf_file == (path.parent / "science.h5").resolve()
+    assert configuration.ngs_metric_file == (path.parent / "ngs.h5").resolve()
     np.testing.assert_allclose(
         configuration.request.science_positions.to_value(u.arcsec),
         [[0.0, 0.0], [0.0, 2.0]],
@@ -166,13 +166,13 @@ def test_load_configuration_resolves_paths_and_cartesian_coordinates(
 def test_library_paths_use_the_embedded_ini_directory(tmp_path):
     ini = tmp_path / "hybrid.ini"
     _write_config(ini)
-    science = tmp_path / "science.pkl"
+    science = tmp_path / "science.h5"
     source = IniSource(parser=parse_ini(ini.read_text()), path=ini)
     ini.unlink()
 
     config = load_model_configuration(source, lo_model="mastsel")
     assert config.science_psf_file == science
-    assert config.ngs_metric_file == tmp_path / "ngs.pkl"
+    assert config.ngs_metric_file == tmp_path / "ngs.h5"
     config.ngs_metric_file.unlink()
     with pytest.raises(FileNotFoundError, match="ngs_metric_file"):
         load_model_configuration(source, lo_model="mastsel")
@@ -242,8 +242,8 @@ def test_previous_interpolator_path_keys_still_load(tmp_path: Path) -> None:
     text = path.read_text().replace("science_psf_file", "science_psf_artifact")
     path.write_text(text.replace("ngs_metric_file", "ngs_metric_artifact"))
     configuration = load_configuration(path, lo_model="mastsel")
-    assert configuration.science_psf_file == (tmp_path / "science.pkl").resolve()
-    assert configuration.ngs_metric_file == (tmp_path / "ngs.pkl").resolve()
+    assert configuration.science_psf_file == (tmp_path / "science.h5").resolve()
+    assert configuration.ngs_metric_file == (tmp_path / "ngs.h5").resolve()
 
 
 @pytest.mark.parametrize(("key", "error_key"), [
@@ -255,7 +255,7 @@ def test_conflicting_interpolator_path_is_rejected(
     tmp_path: Path, key: str, error_key: str,
 ) -> None:
     path = tmp_path / "simulation.ini"
-    _write_config(path, hybrid_extra=f"{key} = other.pkl")
+    _write_config(path, hybrid_extra=f"{key} = other.h5")
     with pytest.raises(ValueError, match=rf"Conflicting hybrid\.{error_key}"):
         load_configuration(path, lo_model="mastsel")
 

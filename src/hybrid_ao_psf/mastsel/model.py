@@ -43,7 +43,7 @@ from ..contracts import (
     _positive_scalar,
     _vector_with_length,
 )
-from ..interpolation import PsfMetricInterpolator, load_psf_metric_interpolator
+from ..interpolation import BasePsfMetricInterpolator, load_psf_metric_interpolator
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -128,14 +128,18 @@ class MastselPsfModel(_PhysicalRecord, BaseModel):
         )
 
     @classmethod
-    def from_configuration(cls, configuration: HybridConfiguration, *, dtype: DTypeLike) -> MastselPsfModel:
+    def from_configuration(
+        cls, configuration: HybridConfiguration, *, dtype: DTypeLike,
+        psf_loader=None, ngs_metrics_loader=None,
+    ) -> MastselPsfModel:
         """Open the configured science and NGS libraries and retain the native base INI."""
         if configuration.ngs_metric_file is None or configuration.mastsel_ini is None:
             raise ValueError("MASTSEL configuration requires its INI and NGS metrics.")
         return cls.from_metric_file(
             mastsel_ini=configuration.mastsel_ini,
-            science_psfs=cls._configured_science_psfs(configuration, dtype),
+            science_psfs=cls._configured_science_psfs(configuration, dtype, loader=psf_loader),
             ngs_metric_file=configuration.ngs_metric_file,
+            ngs_metrics_loader=ngs_metrics_loader,
             dtype=dtype,
             non_psd_policy=configuration.non_psd_policy,
             ngs_magnitude_zeropoint=configuration.ngs_magnitude_zeropoint,
@@ -147,6 +151,7 @@ class MastselPsfModel(_PhysicalRecord, BaseModel):
         *,
         mastsel_ini: str,
         ngs_metric_file: Path,
+        ngs_metrics_loader: Callable[..., PsfMetricProvider] | None = None,
         science_psfs: PsfProvider | None = None,
         dtype: DTypeLike | None = None,
         ngs_magnitude_zeropoint: u.Quantity | None = None,
@@ -158,7 +163,8 @@ class MastselPsfModel(_PhysicalRecord, BaseModel):
         Args:
             mastsel_ini: Complete MASTSEL INI text.
             science_psfs: Optional science HO image source for simulation.
-            ngs_metric_file: Trusted file containing the NGS EE, FWHM and Strehl.
+            ngs_metric_file: File containing the NGS EE, FWHM and Strehl.
+            ngs_metrics_loader: Optional reader called with the path and dtype.
             dtype: Prediction and metric evaluation precision. Defaults to float64.
             ngs_magnitude_zeropoint: Photon flux per area and second at magnitude zero.
             non_psd_policy: Handling of materially non-PSD covariance.
@@ -169,7 +175,8 @@ class MastselPsfModel(_PhysicalRecord, BaseModel):
         """
         path = Path(ngs_metric_file).expanduser().resolve()
         dtype = validate_psf_dtype(np.float64 if dtype is None else dtype)
-        metrics = load_psf_metric_interpolator(path, dtype=dtype)
+        loader = load_psf_metric_interpolator if ngs_metrics_loader is None else ngs_metrics_loader
+        metrics = loader(path, dtype=dtype)
         return cls(
             mastsel_ini=mastsel_ini,
             ngs_metrics=metrics,
@@ -184,7 +191,7 @@ class MastselPsfModel(_PhysicalRecord, BaseModel):
     def _evaluate_ngs_metrics(self, request: HybridRequest) -> PsfMetricPrediction:
         """Evaluate the active stars in request order at the prediction precision."""
         provider = self.ngs_metrics
-        if isinstance(provider, PsfMetricInterpolator) and provider.dtype != self.dtype:
+        if isinstance(provider, BasePsfMetricInterpolator) and provider.dtype != self.dtype:
             provider = provider._with_dtype(self.dtype)
         metrics = provider.evaluate(
             zenith_angle=request.zenith_angle,

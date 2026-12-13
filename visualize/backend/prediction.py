@@ -13,12 +13,11 @@ from ao_core.io.ini import parse_ini
 from ao_core.models.lo import FourierCentroidErrorDistribution
 from ao_core.stats import compute_psf_stats
 from astropy import units as u
-
 from hybrid_ao_psf import (
     AOCorePsfModel,
+    BasePsfInterpolator,
     ComaResponseModel,
     HybridRequest,
-    PsfInterpolator,
     image_plane_gaussian_otf,
     load_model,
     load_model_configuration,
@@ -164,7 +163,7 @@ class Profile:
         model = load_model(cfg, precision="float64", loading="eager")
         science = model.science_psfs
         inputs = model.inputs
-        if not isinstance(science, PsfInterpolator):
+        if not isinstance(science, BasePsfInterpolator):
             raise TypeError("Visualize requires an interpolated science PSF source.")
         parser = parse_ini(cfg.base_config)
         telescope = parser["telescope"]

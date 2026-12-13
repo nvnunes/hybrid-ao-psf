@@ -75,10 +75,10 @@ def test_complete_blur_statistics_and_result_keep_selected_values(
         result.diagnostics.covariance.ctot,
         result.jitter,
         result.diagnostics.mastsel.ngs_flux,
-        result.metadata.pixel_scale,
         result.diagnostics.mastsel.ngs_metrics.fwhm,
     ):
         assert quantity.dtype == dtype
+    assert result.metadata.pixel_scale.dtype == np.float64
     assert result.diagnostics.psfs_ho.dtype == dtype
     if dtype == np.float64:
         assert result.diagnostics.psfs_ho[0, 4, 4] == 1.0 + 1e-8

@@ -77,7 +77,7 @@ class PsfPrediction:
             ``(N, y, x)`` order. Columns increase toward ``+x`` and rows
             toward ``+y`` in the request's Cartesian frame.
         pixel_scale: Scalar angular pixel scale shared by the returned PSFs.
-        metadata: Physical PSF metadata compatible with AO Core.
+        metadata: Physical PSF metadata in float64, compatible with AO Core.
         full_flux: Shared full-plane flux of these pixels, defaulting to 1.0
             when the provider has no recorded value.
         dtype: PSF pixel precision, float32 by default. Explicit float64 retains
@@ -99,12 +99,8 @@ class PsfPrediction:
         flux = np.sum(psfs, axis=(-2, -1), dtype=dtype)
         if np.any(flux <= 0.0):
             raise ValueError("psfs must have positive flux.")
-        pixel_scale = _positive_scalar(
-            self.pixel_scale, u.mas, "pixel_scale", dtype=dtype
-        )
-        metadata = _readonly_metadata(
-            self.metadata, num_psfs=psfs.shape[0], dtype=dtype
-        )
+        pixel_scale = _positive_scalar(self.pixel_scale, u.mas, "pixel_scale")
+        metadata = _readonly_metadata(self.metadata, num_psfs=psfs.shape[0])
         if metadata.pixel_scale.ndim != 0 or not np.isclose(
             metadata.pixel_scale.to_value(u.mas), pixel_scale.to_value(u.mas)
         ):
@@ -681,7 +677,7 @@ class HybridResult(_PhysicalRecord):
         )
         if np.any(jitter.value < 0.0):
             raise ValueError("jitter must be non-negative.")
-        metadata = _readonly_metadata(self.metadata, num_psfs=num_science, dtype=dtype)
+        metadata = _readonly_metadata(self.metadata, num_psfs=num_science)
         if self.psfs_ho is not None:
             psfs_ho = _readonly_array(self.psfs_ho, dtype=dtype, label="psfs_ho", ndim=3)
             if psfs_ho.shape != psfs.shape:
@@ -868,26 +864,24 @@ def _displacement_psd_mask(
     return _psd_valid_mask(ctot, unit=u.mas**2, tolerance=tolerance[:, None])
 
 
-def _readonly_metadata(
-    metadata: PsfMetadata, *, num_psfs: int, dtype=float
-) -> PsfMetadata:
+def _readonly_metadata(metadata: PsfMetadata, *, num_psfs: int) -> PsfMetadata:
+    """Validate the optical geometry independently of pixel precision."""
     if not isinstance(metadata, PsfMetadata):
         raise TypeError("metadata must be an ao_core.stats.PsfMetadata instance.")
     wavelength = _shared_or_vector(
-        metadata.wavelength, u.um, "metadata.wavelength", num_psfs, dtype=dtype
+        metadata.wavelength, u.um, "metadata.wavelength", num_psfs
     )
     pixel_scale = _shared_or_vector(
-        metadata.pixel_scale, u.mas, "metadata.pixel_scale", num_psfs, dtype=dtype
+        metadata.pixel_scale, u.mas, "metadata.pixel_scale", num_psfs
     )
     tel_diameter = _positive_scalar(
-        metadata.tel_diameter, u.m, "metadata.tel_diameter", dtype=dtype
+        metadata.tel_diameter, u.m, "metadata.tel_diameter"
     )
     tel_pupil = _readonly_quantity(
         metadata.tel_pupil,
         u.dimensionless_unscaled,
         "metadata.tel_pupil",
         ndim=2,
-        dtype=dtype,
     )
     if np.any(tel_pupil.value < 0.0):
         raise ValueError("metadata.tel_pupil must be non-negative.")

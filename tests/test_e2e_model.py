@@ -631,12 +631,12 @@ def test_configured_native_free_loading_and_conflicts(synthetic, tmp_path, monke
         strict=True,
     ):
         save(getattr(model.inputs, family), tmp_path / family / "model.json")
-    save_psf_metric_interpolator(model.inputs.ngs_metrics, tmp_path / "metrics.pkl")
+    save_psf_metric_interpolator(model.inputs.ngs_metrics, tmp_path / "metrics.h5")
     ini = tmp_path / "model.ini"
     ini.write_text(
         "[e2e]\nprecision = float64\n"
         + "".join(f"{f}_model = {f}/model.json\n" for f in families)
-        + "ngs_metrics = metrics.pkl\nscience_psf = missing-science.pkl\nngs_psf = missing-spots.pkl\n[native]\nsource = unavailable\n"
+        + "ngs_metrics = metrics.h5\nscience_psf = missing-science.h5\nngs_psf = missing-spots.h5\n[native]\nsource = unavailable\n"
     )
     original_import = builtins.__import__
 

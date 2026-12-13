@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import os
-import pickle
 from dataclasses import replace
 
+import h5py
 import numpy as np
 import pytest
 from astropy import units as u
-from scipy.interpolate import RegularGridInterpolator
 
 from hybrid_ao_psf import (
+    PsfLibrary,
     PsfMetricSamples,
     PsfPrediction,
     PsfSamples,
@@ -22,6 +22,7 @@ from hybrid_ao_psf import (
     load_model_configuration,
     load_psf_interpolator,
     save_psf_interpolator,
+    save_psf_library,
     save_psf_metric_interpolator,
 )
 
@@ -52,20 +53,27 @@ def _predict(provider, x, y):
 
 
 def test_new_model_reads_replaced_libraries_with_identical_file_stats(tmp_path):
-    science_path = tmp_path / "science.pkl"
-    metric_path = tmp_path / "metrics.pkl"
+    science_path = tmp_path / "science.h5"
+    metric_path = tmp_path / "metrics.h5"
     ini = tmp_path / "hybrid.ini"
-    ini.write_text("[telescope]\nTelescopeDiameter = 8.0\n[hybrid]\nscience_psf_file = science.pkl\nngs_metric_file = metrics.pkl\n")
+    ini.write_text(
+        "[telescope]\nTelescopeDiameter = 8.0\n[hybrid]\nscience_psf_file = science.h5\nngs_metric_file = metrics.h5\n"
+    )
     samples = _samples()
     query = {"zenith_angle": samples.zenith_angle, "x": samples.x, "y": samples.y}
 
     def write_libraries(scale):
         science = build_psf_interpolator(replace(samples, psfs=scale * samples.psfs))
-        metrics = build_psf_metric_interpolator(PsfMetricSamples(
-            x=samples.x, y=samples.y, zenith_angle=samples.zenith_angle,
-            ee=np.full(4, 0.4 * scale) * u.one, fwhm=np.full(4, 100) * u.mas,
-            sr=np.full(4, 0.2) * u.one,
-        ))
+        metrics = build_psf_metric_interpolator(
+            PsfMetricSamples(
+                x=samples.x,
+                y=samples.y,
+                zenith_angle=samples.zenith_angle,
+                ee=np.full(4, 0.4 * scale) * u.one,
+                fwhm=np.full(4, 100) * u.mas,
+                sr=np.full(4, 0.2) * u.one,
+            )
+        )
         save_psf_interpolator(science, science_path, overwrite=True)
         save_psf_metric_interpolator(metrics, metric_path, overwrite=True)
 
@@ -83,13 +91,15 @@ def test_new_model_reads_replaced_libraries_with_identical_file_stats(tmp_path):
     for model, scale in ((first, 1.0), (second, 0.5)):
         images = model.science_psfs.evaluate(**query, wavelength=samples.wavelength)
         np.testing.assert_allclose(images.psfs, scale * samples.psfs, rtol=1e-6)
-        np.testing.assert_allclose(model.ngs_metrics.evaluate(**query).ee.value, 0.4 * scale)
+        np.testing.assert_allclose(
+            model.ngs_metrics.evaluate(**query).ee.value, 0.4 * scale
+        )
 
 
 def test_default_precision_remains_float32(tmp_path):
     samples = _samples()
     model = build_psf_interpolator(samples)
-    path = tmp_path / "default.pkl"
+    path = tmp_path / "default.h5"
     save_psf_interpolator(model, path)
     loaded = load_psf_interpolator(path)
     prediction = _predict(loaded, samples.x.value, samples.y.value)
@@ -101,25 +111,31 @@ def test_default_precision_remains_float32(tmp_path):
 def test_float32_evaluates_endpoint_on_float64_wavelength_axis():
     samples = _samples()
     wavelengths = [0.95, 2.35] * u.um
-    cubes = replace(samples, wavelength=wavelengths, zenith_angle=[20, 20] * u.deg,
-                    psfs=np.stack([samples.psfs, samples.psfs]), pixel_scale=[5, 5] * u.mas)
+    cubes = replace(
+        samples,
+        wavelength=wavelengths,
+        zenith_angle=[20, 20] * u.deg,
+        psfs=np.stack([samples.psfs, samples.psfs]),
+        pixel_scale=[5, 5] * u.mas,
+    )
     provider = replace(build_psf_interpolator(cubes), wavelength_axis=wavelengths)
-    prediction = provider.evaluate(wavelength=wavelengths[0], zenith_angle=20 * u.deg,
-                                   x=samples.x, y=samples.y)
+    prediction = provider.evaluate(
+        wavelength=wavelengths[0], zenith_angle=20 * u.deg, x=samples.x, y=samples.y
+    )
     np.testing.assert_array_equal(prediction.psfs, samples.psfs.astype(np.float32))
 
 
 def test_float64_preserves_pixels_flux_interpolation_and_comparison(tmp_path):
     samples = _samples()
     model = build_psf_interpolator(samples, dtype=np.float64)
-    path = tmp_path / "double.pkl"
+    path = tmp_path / "double.h5"
     save_psf_interpolator(model, path)
     loaded = load_psf_interpolator(path)
     assert model.dtype == loaded.dtype == np.dtype("float64")
     assert loaded.psf_grid.dtype == np.float64
     assert not loaded.psf_grid.flags.writeable
     samples.psfs[0, 0, 0] += 1e-12
-    assert model.psf_grid[0, 0, 0, 0] != samples.psfs[0, 0, 0]
+    assert model.psf_grid[0, 0, 0] != samples.psfs[0, 0, 0]
     original = _samples()
     prediction = _predict(loaded, original.x.value, original.y.value)
     assert prediction.dtype == prediction.psfs.dtype == np.dtype("float64")
@@ -165,18 +181,12 @@ def test_unsupported_psf_precision_is_rejected(dtype):
 
 
 def test_loader_rejects_unsupported_stored_precision(tmp_path):
-    path = tmp_path / "bad-precision.pkl"
-    save_psf_interpolator(
-        build_psf_interpolator(_samples()), path
-    )
-    with path.open("rb") as stream:
-        file_contents = pickle.load(stream)
-    evaluator = file_contents["model"]["prepared_psf_interpolator"]
-    file_contents["model"]["prepared_psf_interpolator"] = RegularGridInterpolator(
-        evaluator.grid, evaluator.values.astype(np.float16), bounds_error=True
-    )
-    with path.open("wb") as stream:
-        pickle.dump(file_contents, stream)
+    path = tmp_path / "bad-precision.h5"
+    save_psf_interpolator(build_psf_interpolator(_samples()), path)
+    with h5py.File(path, "r+") as file:
+        pixels = file["psfs"][...].astype(np.float16)
+        del file["psfs"]
+        file.create_dataset("psfs", data=pixels)
     with pytest.raises(ValueError, match="float32 or float64"):
         load_psf_interpolator(path)
 
@@ -191,7 +201,7 @@ def test_float64_preserves_varying_airmass_and_wavelength_axes(tmp_path):
         zenith_angle=[20, 20, 40, 40] * u.deg,
     )
     model = build_psf_interpolator(samples, dtype="float64")
-    path = tmp_path / "physical-axes.pkl"
+    path = tmp_path / "physical-axes.h5"
     save_psf_interpolator(model, path)
     loaded = load_psf_interpolator(path)
     for plane, za, wave in zip(
@@ -209,8 +219,13 @@ def test_float64_preserves_varying_airmass_and_wavelength_axes(tmp_path):
         y=[1] * u.arcsec,
     )
     assert midpoint.psfs.dtype == np.float64
+    wavelength_weight = (805.0**-2 - 710.0**-2) / (900.0**-2 - 710.0**-2)
+    airmass_blend = (planes[:2] + planes[2:]) / 2
+    expected = (1 - wavelength_weight) * airmass_blend[
+        0
+    ] + wavelength_weight * airmass_blend[1]
     np.testing.assert_allclose(
-        midpoint.psfs[0], planes.mean((0, 1)), rtol=1e-14, atol=0
+        midpoint.psfs[0], expected.mean(axis=0), rtol=1e-14, atol=1e-17
     )
 
 
@@ -225,17 +240,23 @@ def test_physical_metadata_precision_and_metrics(tmp_path, dtype):
         tel_pupil=np.full((4, 4), 1.00000001234) * u.one,
     )
     provider = build_psf_interpolator(samples, dtype=dtype)
-    path = tmp_path / "source.pkl"
+    path = tmp_path / "source.h5"
     save_psf_interpolator(provider, path)
     provider = load_psf_interpolator(path)
     prediction = _predict(provider, [0.5], [1.25])
-    assert prediction.pixel_scale.dtype == dtype
-    assert prediction.metadata.tel_pupil.dtype == dtype
-    assert provider.pixel_scale_grid.dtype == dtype
+    library_path = tmp_path / "exact.h5"
+    save_psf_library(replace(samples, psfs=samples.psfs.astype(dtype)), library_path)
+    exact = _predict(PsfLibrary(library_path), samples.x.value, samples.y.value)
+    for result in (prediction, exact):
+        assert result.psfs.dtype == dtype
+        assert result.pixel_scale == samples.pixel_scale
+        assert result.metadata.pixel_scale == samples.pixel_scale
+        assert result.metadata.tel_diameter == samples.tel_diameter
+        assert result.metadata.wavelength == samples.wavelength
+        np.testing.assert_array_equal(result.metadata.tel_pupil, samples.tel_pupil)
+    assert provider.pixel_scale_grid.dtype == np.float64
     assert provider.grid_precision == np.dtype(dtype)
-    np.testing.assert_array_equal(
-        provider.tel_pupil.value, samples.tel_pupil.value.astype(dtype)
-    )
+    np.testing.assert_array_equal(provider.tel_pupil, samples.tel_pupil)
     metric = compute_psf_fwhm(prediction.psfs, prediction.metadata, dtype=dtype)
     assert metric.dtype == dtype
     other = np.float64 if dtype == np.float32 else np.float32
@@ -272,9 +293,10 @@ def test_ngs_metrics_precision_and_loading(tmp_path, dtype):
         zenith_angle=s.zenith_angle,
     )
     provider = build_psf_metric_interpolator_from_psfs(s, dtype=dtype)
-    path = tmp_path / "ngs.pkl"
+    path = tmp_path / "ngs.h5"
     save_psf_metric_interpolator(provider, path)
     loaded = load_psf_metric_interpolator(path)
+    assert loaded._matches_fit(provider)
     result = loaded.evaluate(
         zenith_angle=20 * u.deg, x=[0.5] * u.arcsec, y=[1] * u.arcsec
     )
@@ -295,7 +317,7 @@ def test_promoted_science_psfs_retains_physical_endpoints(tmp_path):
         zenith_angle=[20.2, 20.2, 40.3, 40.3] * u.deg,
     )
     source = build_psf_interpolator(samples, dtype=np.float32)
-    path = tmp_path / "source.pkl"
+    path = tmp_path / "source.h5"
     save_psf_interpolator(source, path)
     promoted = load_psf_interpolator(path, dtype=np.float64)
     for za, wave in zip(samples.zenith_angle, samples.wavelength, strict=True):

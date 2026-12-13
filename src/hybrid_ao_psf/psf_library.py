@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from copy import copy
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import h5py
 import numpy as np
@@ -22,17 +23,10 @@ from ._validation import (
     validate_psf_dtype,
 )
 from .contracts import PsfPrediction
-from .interpolation._core import (
-    field_coordinates,
-    require_pupil,
-)
-from .interpolation.psf import (
-    PsfInterpolator,
-    PsfSamples,
-    _validate_and_convert_psf_samples,
-    load_psf_interpolator,
-)
-from .psf_files import _coordinate_matches
+
+if TYPE_CHECKING:
+    from .interpolation.psf import PsfSamples
+
 
 _KIND = "psf-library"
 _VERSION = 1
@@ -82,9 +76,12 @@ class PsfLibrary:
     _grid_precision: np.dtype = field(init=False, repr=False)
     _tel_diameter: float = field(init=False, repr=False)
     _tel_pupil: np.ndarray = field(init=False, repr=False)
+    _full_flux: float = field(init=False, repr=False)
     _identity: tuple[int, int, int, int, int] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
+        from .interpolation._core import require_pupil
+
         path = Path(self.path).expanduser().resolve()
         identity = _file_identity(path)
         try:
@@ -117,7 +114,10 @@ class PsfLibrary:
                 diameter = require_positive_scalar(
                     library["tel_diameter"][()], label="tel_diameter"
                 )
-                pupil = require_pupil(library["tel_pupil"][...], dtype=stored_dtype)
+                full_flux = require_positive_scalar(
+                    library.attrs.get("full_flux", 1.0), label="full_flux"
+                )
+                pupil = require_pupil(library["tel_pupil"][...], dtype=np.float64)
                 if not pupil.size:
                     raise ValueError("tel_pupil must be nonempty.")
         except (KeyError, OSError, TypeError, ValueError, AttributeError) as error:
@@ -135,6 +135,7 @@ class PsfLibrary:
         object.__setattr__(self, "_grid_precision", grid_precision)
         object.__setattr__(self, "_tel_diameter", diameter)
         object.__setattr__(self, "_tel_pupil", pupil)
+        object.__setattr__(self, "_full_flux", full_flux)
         object.__setattr__(self, "_identity", identity)
 
     def _with_dtype(self, dtype: DTypeLike) -> PsfLibrary:
@@ -146,6 +147,14 @@ class PsfLibrary:
     def _check_current_file(self):
         if _file_identity(self.path) != self._identity:
             raise ValueError(f"{self.path}: PSF library changed. Open it again.")
+
+    def _read_rows(self, rows: slice | np.ndarray) -> np.ndarray:
+        """Read HDF5 image rows while checking the library's file identity."""
+        self._check_current_file()
+        with h5py.File(self.path, "r") as library:
+            images = library["psfs"][rows]
+        self._check_current_file()
+        return images
 
     def evaluate(
         self,
@@ -163,6 +172,9 @@ class PsfLibrary:
         and the precision of the request. Missing or ambiguous matches and
         mixed pixel scales in one call raise ValueError.
         """
+        from .interpolation._core import field_coordinates
+        from .psf_files import _coordinate_matches
+
         coordinates = field_coordinates(x, y)
         wave = require_positive_scalar(
             quantity_value(wavelength, u.um, label="wavelength"), label="wavelength"
@@ -193,11 +205,7 @@ class PsfLibrary:
         # HDF5 requires increasing, distinct row indices. Restore caller order
         # after reading, including any repeated requests.
         rows, order = np.unique(indices, return_inverse=True)
-        self._check_current_file()
-        with h5py.File(self.path, "r") as library:
-            images = library["psfs"][rows][order]
-        if _file_identity(self.path) != self._identity:
-            raise ValueError(f"{self.path}: PSF library changed while reading images.")
+        images = self._read_rows(rows)[order]
         pixel_scale = pixel_scales[0] * u.mas
         return PsfPrediction(
             psfs=images,
@@ -209,6 +217,7 @@ class PsfLibrary:
                 tel_pupil=self._tel_pupil * u.one,
             ),
             dtype=self.dtype,
+            full_flux=self._full_flux,
         )
 
 
@@ -248,6 +257,8 @@ def save_psf_library(
         TypeError: If an input is not PsfSamples.
         ValueError: If no images are supplied or their metadata conflict.
     """
+    from .interpolation.psf import PsfSamples, _validate_and_convert_psf_samples
+
     path = Path(path)
     if path.exists() and not overwrite:
         raise FileExistsError(f"PSF library already exists: {path}")
@@ -265,12 +276,7 @@ def save_psf_library(
             for s in sets
         )
     )
-    cubes = [
-        _validate_and_convert_psf_samples(
-            sample, dtype=dtype, coordinate_dtype=np.dtype("float64")
-        )
-        for sample in sets
-    ]
+    cubes = [_validate_and_convert_psf_samples(sample, dtype=dtype) for sample in sets]
     reference = cubes[0]
     shape = reference.psfs.shape[-2:]
     for cube in cubes:
@@ -288,17 +294,10 @@ def save_psf_library(
             raise ValueError("PSF library images and pupils must be nonempty.")
 
     lookup = np.concatenate([_sample_lookup(cube) for cube in cubes])
-    _validate_lookup(lookup)
     with atomic_output_path(path) as temporary, h5py.File(temporary, "w") as library:
-        library.attrs.update(
-            kind=_KIND, version=_VERSION, grid_precision=grid_precision.name
-        )
-        for name, values in zip(_LOOKUP_FIELDS, lookup.T, strict=True):
-            library.create_dataset(name, data=values)
-        library.create_dataset("tel_diameter", data=reference.tel_diameter.value)
-        library.create_dataset("tel_pupil", data=reference.tel_pupil.value)
-        images = library.create_dataset(
-            "psfs", (len(lookup), *shape), dtype=dtype, chunks=(1, *shape)
+        images = _create_library(
+            library, lookup, shape, dtype, grid_precision,
+            reference.tel_diameter.value, reference.tel_pupil.value,
         )
         start = 0
         for cube in cubes:
@@ -307,7 +306,31 @@ def save_psf_library(
             start += len(block)
 
 
-def _load_psf_source(path: Path, *, dtype: DTypeLike) -> PsfInterpolator | PsfLibrary:
-    if h5py.is_hdf5(path):
+def _create_library(
+    library, lookup, shape, dtype, grid_precision, tel_diameter, tel_pupil,
+    *, full_flux=1.0,
+):
+    """Write the common HDF5 layout and return the image dataset for population."""
+    _validate_lookup(lookup)
+    library.attrs.update(
+        kind=_KIND, version=_VERSION, grid_precision=grid_precision.name,
+        full_flux=full_flux,
+    )
+    for name, values in zip(_LOOKUP_FIELDS, lookup.T, strict=True):
+        library.create_dataset(name, data=values)
+    library.create_dataset("tel_diameter", data=tel_diameter)
+    library.create_dataset("tel_pupil", data=tel_pupil)
+    return library.create_dataset(
+        "psfs", (len(lookup), *shape), dtype=dtype, chunks=(1, *shape)
+    )
+
+
+def _load_psf_source(path: Path, *, dtype: DTypeLike) -> PsfLibrary:
+    from .interpolation._psf_base import BasePsfInterpolator
+    from .interpolation.psf import load_psf_interpolator
+
+    with h5py.File(path, "r") as library:
+        interpolated = BasePsfInterpolator.interpolation_group in library
+    if not interpolated:
         return PsfLibrary(path, dtype=dtype)
     return load_psf_interpolator(path, dtype=dtype)

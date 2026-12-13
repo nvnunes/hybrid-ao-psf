@@ -121,8 +121,8 @@ MagnitudeZeropoint = 1e10
 SensorFrameRate_LO = 500.0
 
 [hybrid]
-ScienceHOPSFPath = products/science.pkl
-NGSMetricsPath = products/ngs-metrics.pkl
+ScienceHOPSFPath = products/science.h5
+NGSMetricsPath = products/ngs-metrics.h5
 non_psd_policy = error
 ```
 
@@ -141,7 +141,7 @@ MASTSEL configuration. Run these commands from the repository root.
 ./examples/mastsel/run.sh
 ```
 
-The runner builds `science.pkl` and `ngs-metrics.pkl` in
+The runner builds `science.h5` and `ngs-metrics.h5` in
 `examples/mastsel/products/` and writes `examples/mastsel/results/hybrid.h5`.
 To use your own PSFs, set the
 builder's input paths in the run script to directories in the
@@ -169,8 +169,8 @@ Azimuth = [0.0, 120.0, 240.0]
 Magnitude = [15.0, 16.0, 17.0]
 
 [hybrid]
-ScienceHOPSFPath = products/science.pkl
-NGSMetricsPath = products/ngs-metrics.pkl
+ScienceHOPSFPath = products/science.h5
+NGSMetricsPath = products/ngs-metrics.h5
 PrecomputedModelPath = products/models
 ```
 
@@ -256,8 +256,8 @@ Magnitude = [12, 14]
 MagnitudeZeropoint = 1e10
 
 [hybrid]
-ScienceHOPSFPath = science.pkl
-NGSHOPSFPath = ngs.pkl
+ScienceHOPSFPath = science.h5
+NGSHOPSFPath = ngs.h5
 NoiseModel = sampled
 ```
 

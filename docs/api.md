@@ -37,8 +37,8 @@ Coordinates, Ctot axes, and PSF image orientation follow the
 
 To reuse a science HO library, supply `science_psfs` implementing `PsfProvider`
 when constructing the model and call `simulate(request, lo_model=model)` for
-each observation. For a single observation, `simulate()` can take the provider
-directly when the model has no bound science source. A `MastselPsfModel`
+each observation. To override that source for one observation, call
+`simulate(request, science_psfs=provider, lo_model=model)`. A `MastselPsfModel`
 accepts `ngs_metrics` implementing `PsfMetricProvider`. Use
 `MastselPsfModel.from_metric_file()` to have the model load a saved interpolator
 and evaluate it at each observation’s active NGS positions. These contracts
@@ -47,11 +47,11 @@ The source of the data belongs to the implementation. Both contracts expose
 `evaluate()` for requested coordinates. Build or load an interpolator, then
 evaluate it directly or pass it to `simulate()`.
 
-`PsfInterpolator` supplies interpolated images. `PsfLibrary` supplies exact
+`ScienceHoPsfInterpolator` supplies interpolated images. `PsfLibrary` supplies exact
 images from an HDF5 library. `PsfFileProvider` supplies saved images through a
 caller-supplied reader. All return `PsfPrediction` with pixel scale and physical
 metadata.
-`PsfMetricInterpolator` returns `PsfMetricPrediction`.
+`NgsHoPsfMetricInterpolator` returns `PsfMetricPrediction`.
 See [Interpolation products](interpolation.md) for building interpolators
 and reading saved PSFs.
 

@@ -1,7 +1,6 @@
 """Peer-model execution, independent Gaussian convolution and offline results."""
 
 import json
-import pickle
 import subprocess
 import sys
 from dataclasses import replace
@@ -33,6 +32,7 @@ from hybrid_ao_psf import (
     load_model,
     load_model_configuration,
     load_psf_interpolator,
+    load_psf_metric_interpolator,
     load_result,
     run_configuration,
     save_coma_calibration,
@@ -519,7 +519,7 @@ def configured(synthetic, tmp_path):
         ("reconstructor", save_reconstructor_calibration),
     ):
         save(getattr(model.inputs, name), tmp_path / "models" / f"{name}.json")
-    save_psf_metric_interpolator(model.inputs.ngs_metrics, tmp_path / "metrics.pkl")
+    save_psf_metric_interpolator(model.inputs.ngs_metrics, tmp_path / "metrics.h5")
     provider = Science(np.float64)
     image = provider.image
     xy = record.positions.value
@@ -537,7 +537,7 @@ def configured(synthetic, tmp_path):
             ),
             dtype=np.float64,
         ),
-        tmp_path / "science.pkl",
+        tmp_path / "science.h5",
     )
     ini = tmp_path / "prediction.ini"
     ini.write_text(
@@ -547,7 +547,7 @@ def configured(synthetic, tmp_path):
         "ComaModelPath = models/coma.json\n"
         "SensingModelPath = models/sensing.json\n"
         "ReconstructorModelPath = models/reconstructor.json\n"
-        "SciencePSFPath = science.pkl\nNGSMetricsPath = metrics.pkl\n"
+        "SciencePSFPath = science.h5\nNGSMetricsPath = metrics.h5\n"
         "[native]\nsource = unavailable\n"
         "[telescope]\nZenithAngle = 20\n"
         "[sources_science]\nWavelength = [1.65e-6]\nZenith = [0,1]\nAzimuth = [0,90]\n"
@@ -579,14 +579,14 @@ def test_e2e_prediction_uses_shared_science_library(configured):
     _, observation = paths_and_observation.split("[native]\n")
     observation = "[native]\n" + observation
     shared_paths = (
-        "ScienceHOPSFPath = science.pkl\n"
-        "NGSMetricsPath = metrics.pkl\n"
+        "ScienceHOPSFPath = science.h5\n"
+        "NGSMetricsPath = metrics.h5\n"
         "PrecomputedModelPath = models\n"
     )
     observation = observation.replace("[sources_LO]\n", "[sources_LO]\nMagnitudeZeropoint = 1e10\n")
     configured.write_text(settings + observation.replace(
         "[hybrid]\n",
-        "[hybrid]\n" + shared_paths + "NGSHOPSFPath = ngs.pkl\nLOActuationGain = 1.2\n",
+        "[hybrid]\n" + shared_paths + "NGSHOPSFPath = ngs.h5\nLOActuationGain = 1.2\n",
     ))
 
     batch = load_model_configuration(configured, lo_model="precomputed")
@@ -602,7 +602,7 @@ def test_e2e_prediction_uses_shared_science_library(configured):
 
 def test_e2e_prediction_rejects_mixed_path_sections(configured):
     with configured.open("a") as stream:
-        stream.write("ScienceHOPSFPath = different.pkl\n")
+        stream.write("ScienceHOPSFPath = different.h5\n")
     with pytest.raises(ValueError, match="one section for E2E prediction paths"):
         load_model_configuration(configured, lo_model="precomputed")
 
@@ -623,10 +623,10 @@ def test_precomputed_single_gaussian_debug_roundtrip(configured, tmp_path):
 
 
 def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path, monkeypatch):
-    science_path = tmp_path / "science.pkl"
+    science_path = tmp_path / "science.h5"
     science = load_psf_interpolator(science_path)
     save_psf_interpolator(
-        replace(science, psf_shape=(11, 11), psf_grid=science.psf_grid[..., 1:-1]),
+        replace(science, path=None, psf_shape=(11, 11), psf_grid=science.psf_grid[..., 1:-1]),
         science_path, overwrite=True,
     )
     gaussian = replace(load_configuration(configured, lo_model="precomputed"), noise_model="gaussian")
@@ -718,6 +718,33 @@ def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path, 
         patches.setattr(reader, "_load", unexpected)
         repeated = simulate(subset, lo_model=model)
     np.testing.assert_array_equal(loaded.psfs, result.psfs[1:2])
+
+    same_metrics = load_psf_metric_interpolator(default.ngs_metric_file)
+    same_fit = load_model(default, cache=reader, ngs_metrics=same_metrics)
+    with monkeypatch.context() as patches:
+        patches.setattr(FourierCentroidErrorDistribution, "noise_otf", unexpected)
+        np.testing.assert_array_equal(simulate(subset, lo_model=same_fit).psfs, loaded.psfs)
+
+    metric_calls = []
+    blur_calls = []
+    noise_otf = FourierCentroidErrorDistribution.noise_otf
+
+    class AlternateMetrics:
+        def evaluate(self, **coordinates):
+            metric_calls.append(coordinates)
+            return model.inputs.ngs_metrics.evaluate(**coordinates)
+
+    def record_noise_otf(*args, **kwargs):
+        blur_calls.append(True)
+        return noise_otf(*args, **kwargs)
+
+    override = load_model(default, cache=reader, ngs_metrics=AlternateMetrics())
+    with monkeypatch.context() as patches:
+        patches.setattr(FourierCentroidErrorDistribution, "noise_otf", record_noise_otf)
+        changed = simulate(subset, lo_model=override)
+        np.testing.assert_array_equal(simulate(subset, lo_model=model).psfs, loaded.psfs)
+    assert len(metric_calls) == len(blur_calls) == 1
+    np.testing.assert_array_equal(changed.psfs, loaded.psfs)
     np.testing.assert_array_equal(repeated.psfs, loaded.psfs)
     assert reader.disk_size_bytes == 0
 
@@ -757,8 +784,6 @@ def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path, 
                 if artifact.suffix == ".h5":
                     with h5py.File(artifact, "r+") as bank:
                         bank.attrs["tag"] = "changed"
-                elif artifact.suffix == ".pkl":
-                    artifact.write_bytes(pickle.dumps(pickle.loads(original), protocol=4))
                 else:
                     artifact.write_bytes(original + b"\n")
                 assert artifact.read_bytes() != original
@@ -957,7 +982,7 @@ def test_precomputed_rejects_dual_gaussian_selector(configured):
 def test_e2e_configuration_rejects_divergent_metric_paths(configured):
     config = load_model_configuration(configured, lo_model="precomputed")
     with pytest.raises(ValueError, match=r"must match calibrated_inputs\.ngs_metrics"):
-        replace(config, ngs_metric_file=config.ngs_metric_file.with_name("other.pkl"))
+        replace(config, ngs_metric_file=config.ngs_metric_file.with_name("other.h5"))
 
 
 def test_prediction_inputs_checksum_checks_calibrated_manifest_and_arrays(configured):
@@ -1065,8 +1090,8 @@ def test_standalone_and_cli_are_native_free_and_analysis_is_self_contained(
     saved = load_result(result_path)
     np.testing.assert_array_equal(direct.jitter, saved.jitter)
     expected_files = {
-        "science_ho_psf_interpolator_path": str(tmp_path / "science.pkl"),
-        "ngs_ho_metric_interpolator_path": str(tmp_path / "metrics.pkl"),
+        "science_ho_psf_interpolator_path": str(tmp_path / "science.h5"),
+        "ngs_ho_metric_interpolator_path": str(tmp_path / "metrics.h5"),
         **{
             f"{family}_model_path": str(tmp_path / "models" / f"{family}.json")
             for family in ("covariance", "coma", "sensing", "reconstructor")
@@ -1113,8 +1138,8 @@ main([sys.argv[1], '--lo-model', 'precomputed','--output',sys.argv[2],'--diagnos
     np.testing.assert_array_equal(direct.psfs, loaded.psfs)
     for path in (tmp_path / "models").glob("*.json"):
         path.unlink()
-    (tmp_path / "science.pkl").unlink()
-    (tmp_path / "metrics.pkl").unlink()
+    (tmp_path / "science.h5").unlink()
+    (tmp_path / "metrics.h5").unlink()
     np.testing.assert_array_equal(
         load_result(cli_result_path).psfs,
         loaded.psfs,
