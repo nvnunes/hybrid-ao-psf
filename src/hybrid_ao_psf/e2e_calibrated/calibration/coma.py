@@ -228,9 +228,6 @@ def build_coma_calibration(
     one scalar per order jointly and reports wavefront bootstrap and split-half
     results. Both fit the primary magnitude–airmass law. The three-order
     model tabulates this law alongside the higher-order measurements.
-    With three other planes available, the fits also check the 30-degree
-    primary response.
-    That coefficient check is diagnostic for the three-order fit.
 
     Supply at least three zenith planes with common magnitude values,
     photometry and sensing wavelength. Each plane supplies its resampling seed.
@@ -313,8 +310,7 @@ def build_coma_calibration(
         errors[..., 0] if order_resolved else errors,
         sensing_wavelength=float(first.sensing_wavelength.value),
     )
-    # The legacy law's coefficient-only threshold governs single-order fits.
-    # Joint fits retain the law's held-out residuals for response validation.
+    # For a three-order fit, retain the primary-law residual check as a diagnostic.
     if not joint["converged" if order_resolved else "accepted"]:
         raise ValueError("joint coma response law failed acceptance")
     if order_resolved:

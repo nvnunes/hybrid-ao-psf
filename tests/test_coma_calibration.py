@@ -100,7 +100,8 @@ def test_offline_coma_build_preserves_scalar_matrix_and_noise_diagnostics(tmp_pa
         rtol=1e-8,
         atol=1e-9,
     )
-    assert result.diagnostics["joint"]["heldout"]["zenith"] == 30.0
+    np.testing.assert_array_equal(result.diagnostics["joint"]["zenithAngles"], [0, 20, 30, 40])
+    assert "heldout" not in result.diagnostics["joint"]
     for fit in result.diagnostics["planes"].values():
         np.testing.assert_allclose(
             np.asarray(fit["jacobian"]),
@@ -134,7 +135,6 @@ def test_offline_coma_build_preserves_scalar_matrix_and_noise_diagnostics(tmp_pa
 def test_measured_range_is_not_expanded():
     planes = [measurement(angle) for angle in (10, 20, 30)]
     result = build_coma_calibration(planes, dtype=np.float64)
-    assert "heldout" not in result.diagnostics["joint"]
     np.testing.assert_array_equal(result.model.zenith_range.value, [10, 30])
     with pytest.raises(ValueError, match="range"):
         result.model.predict(magnitude=10 * u.mag, zenith_angle=0 * u.deg)

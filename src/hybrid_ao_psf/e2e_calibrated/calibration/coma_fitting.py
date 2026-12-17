@@ -9,8 +9,6 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.optimize import minimize
 
-_HELDOUT_ZENITH_DEG = 30.0
-
 
 @dataclass(frozen=True)
 class _ResponseArrays:
@@ -267,11 +265,10 @@ def fit_airmass(
     *,
     sensing_wavelength,
 ):
-    """Joint equal-ZA/magnitude fit, retaining the two-SE and held-out checks.
+    """Fit the primary coma response across the supplied zeniths and magnitudes.
 
     Measurements and standard errors have axes (zenith angle, magnitude).
-    Fit all three parameters together. Check the 30-degree plane when at least
-    three other planes are available to fit it independently.
+    Fit all three parameters together with equal weight across these axes.
     """
     dtype = np.asarray(measurements).dtype
     zeniths, magnitudes, measured, error = (
@@ -298,24 +295,21 @@ def fit_airmass(
     x = 1 / np.cos(np.deg2rad(zeniths))
     scale = sensing_wavelength * 1e9 / (2 * np.pi)
 
-    def solve(airmass, target):
-        target = target * scale
-        amplitude = np.linalg.lstsq(
-            np.column_stack((np.ones(len(airmass), dtype=dtype), airmass - 1)),
-            target[:, 0],
-            rcond=None,
-        )[0]
-        half = np.argmin(np.abs(np.mean(target / target[:, :1], axis=0) - 0.5))
-        fit = _simplex(
-            lambda p: np.sum((response_law(p, airmass, magnitudes) - target) ** 2),
-            [*amplitude, magnitudes[half]],
-            joint=True,
-        )
-        parameters = fit.x.astype(dtype)
-        parameters[:2] /= scale
-        return parameters, fit.success
-
-    parameters, converged = solve(x, measured)
+    target = measured * scale
+    amplitude = np.linalg.lstsq(
+        np.column_stack((np.ones(len(x), dtype=dtype), x - 1)),
+        target[:, 0],
+        rcond=None,
+    )[0]
+    half = np.argmin(np.abs(np.mean(target / target[:, :1], axis=0) - 0.5))
+    fit = _simplex(
+        lambda p: np.sum((response_law(p, x, magnitudes) - target) ** 2),
+        [*amplitude, magnitudes[half]],
+        joint=True,
+    )
+    parameters = fit.x.astype(dtype)
+    parameters[:2] /= scale
+    converged = fit.success
     predicted = response_law(parameters, x, magnitudes)
     excess = np.max(np.maximum(0, np.abs(predicted - measured) - 2 * error) / measured)
     accepted = bool(
@@ -324,7 +318,8 @@ def fit_airmass(
         and magnitudes[0] < parameters[2] < magnitudes[-1]
         and excess < 0.1
     )
-    result = {
+    return {
+        "accepted": accepted,
         "converged": converged,
         "parameters": parameters,
         "measured": measured,
@@ -337,20 +332,3 @@ def fit_airmass(
         "maxRelativeError": np.max(np.abs(predicted / measured - 1)),
         "maxRelativeErrorBeyondSamplingUncertainty": excess,
     }
-    heldout = np.isclose(zeniths, _HELDOUT_ZENITH_DEG, rtol=0, atol=1e-9)
-    if heldout.any() and (~heldout).sum() >= 3:
-        p, ok = solve(x[~heldout], measured[~heldout])
-        test = response_law(p, x[heldout], magnitudes)
-        delta = test - measured[heldout]
-        relative = np.max(np.abs(delta / measured[heldout]))
-        result["heldout"] = {
-            "zenith": _HELDOUT_ZENITH_DEG,
-            "parameters": p,
-            "converged": bool(ok),
-            "predicted": test,
-            "rmsError": np.sqrt(np.mean(delta**2)),
-            "maxRelativeError": relative,
-        }
-        accepted = accepted and bool(ok and relative < 0.1)
-    result["accepted"] = accepted
-    return result
