@@ -25,13 +25,13 @@ _AXIS_NAMES = ("zenith_deg", "x_arcsec", "y_arcsec", "magnitude")
 _SCHEMA = "hybrid-ao-psf-fitted-fourier"
 
 
-def _packed_centroid_table(samples, frequency_band):
+def _packed_centroid_table(samples, frequency_band, frequency_spacing):
     """Tabulate dimensionless centroid pairs on the shared fitted frequency grid."""
     table = CentroidErrorFourierTable.from_samples(
         samples * u.mas,
         fft_side=1024,
         frequency_band=frequency_band / u.mas,
-        frequency_spacing=FOURIER_FREQUENCY_SPACING / u.mas,
+        frequency_spacing=frequency_spacing / u.mas,
     )
     return table.coefficients[len(table.coefficients) // 2 :].astype(np.complex64)
 

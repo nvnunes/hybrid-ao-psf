@@ -30,6 +30,7 @@ def _calibration(
     dtype=np.float64,
     block_draws=4,
     asterism_counts=None,
+    fourier_frequency_spacing=0.05,
 ) -> TelemetryCalibration:
     return TelemetryCalibration(
         E2ECalibrationConfiguration(
@@ -39,6 +40,7 @@ def _calibration(
             coma_model="coma/model.json",
             sensing_model="sensing/model.json",
             sensing=SensingCalibrationSettings(block_draws=block_draws),
+            fourier_frequency_spacing=fourier_frequency_spacing,
             dtype=dtype,
         ),
         reconstructor_path=directory / "centroid-noise.h5",
@@ -155,7 +157,8 @@ def test_sensing_infers_draws_and_orders_shifts_from_the_file(tmp_path, wide):
     np.testing.assert_array_equal(measurement.samples.shifted.value[:, 0], ordered)
 
 
-def test_calibrated_fourier_blends_normalized_tables_on_the_output_grid(tmp_path):
+@pytest.mark.parametrize(("spacing", "shape"), [(0.05, (2, 74, 147)), (0.10, (2, 39, 77))])
+def test_calibrated_fourier_blends_normalized_tables_on_the_output_grid(tmp_path, spacing, shape):
     rng = np.random.default_rng(22)
     shifts = np.concatenate([
         [[r, 0], [-r, 0], [0, r], [0, -r]] for r in (10, 20, 30, 40, 50, 70)
@@ -175,7 +178,7 @@ def test_calibrated_fourier_blends_normalized_tables_on_the_output_grid(tmp_path
         coma_path=tmp_path / "coma.h5",
         sensing_path=path,
     )
-    calibration = _calibration(tmp_path, [plane])
+    calibration = _calibration(tmp_path, [plane], fourier_frequency_spacing=spacing)
     band = 3.5
     native = fit_calibrated_fourier(calibration, tmp_path / "native", field=[-12, 12], frequency_band=band)
     coarse = fit_calibrated_fourier(calibration, tmp_path / "coarse", field=[0], frequency_band=band)
@@ -183,12 +186,21 @@ def test_calibrated_fourier_blends_normalized_tables_on_the_output_grid(tmp_path
         expected = reference["coefficients"][:, 0, :, :, 0].astype(np.complex128).mean(axis=(1, 2))
         actual = fitted["coefficients"][:, 0, 0, 0, 0]
         assert reference.attrs["frequency_band"] == fitted.attrs["frequency_band"] == band
-        assert actual.shape == (2, 74, 147)
+        assert reference.attrs["frequency_spacing"] == fitted.attrs["frequency_spacing"] == spacing
+        assert actual.shape == shape
         assert not np.array_equal(expected[0], expected[1])
         np.testing.assert_array_equal(actual, expected.astype(np.complex64))
 
 
-def test_ini_loader_discovers_matching_zenith_files_and_optional_pupil(tmp_path):
+def test_ini_loader_discovers_matching_zenith_files_and_optional_pupil(tmp_path, monkeypatch):
+    from hybrid_ao_psf.e2e_calibrated.calibration import covariance_joint_fit
+
+    fits = []
+
+    def record_fit(planes, controller, **options):
+        fits.append((planes, options))
+
+    monkeypatch.setattr(covariance_joint_fit, "fit_covariance_planes", record_fit)
     telemetry_dir = tmp_path / "captures"
     telemetry_dir.mkdir()
     for name in ("reconstructor.h5", "covariance-za22.5.h5", "sensing-za22.5.h5"):
@@ -216,9 +228,32 @@ def test_ini_loader_discovers_matching_zenith_files_and_optional_pupil(tmp_path)
         "LoopGain_LO = 0.3\n"
         "LoopDelaySteps_LO = 2\n"
         "SensorFrameRate_LO = 500\n"
+        "[covariance]\n"
+        "Feedback = (0.1, 0.5)\n"
+        "FieldArcsec = (-12, 0, 12)\n"
+        "SeparationArcsec = (-24, -12, 0, 12, 24)\n"
+        "DiscardFrames = 285\n"
+        "MaximumIterations = 250\n"
+        "RelativeGap = 0.02\n"
+        "ComaRankCutoff = 1e-6\n"
+        "[fourier]\n"
+        "FrequencySpacing = 0.10\n"
     )
 
     calibration = load_telemetry_calibration(ini, telemetry_dir, dtype=np.float64)
+    calibration.fit_covariance(checkpoints=tmp_path)
+    calibration.fit_covariance(checkpoints=tmp_path, discard=0)
+    assert fits[0][0] == {22.5: telemetry_dir / "covariance-za22.5.h5"}
+    assert fits[0][1]["field"] == (-12, 0, 12)
+    assert fits[0][1]["separation"] == (-24, -12, 0, 12, 24)
+    assert fits[0][1]["feedback"] == (0.1, 0.5)
+    assert fits[0][1]["discard"] == 285
+    solver = fits[0][1]["solver"]
+    assert solver.maximum_iterations == 250
+    assert solver.relative_gap == 0.02
+    assert solver.coma_rank_cutoff == 1e-6
+    assert calibration.configuration.fourier_frequency_spacing == 0.10
+    assert fits[1][1]["discard"] == 0
     assert calibration.configuration.coma_model is None
     assert calibration.configuration.dtype == np.dtype("float64")
     [measurement] = calibration.measure_coma()

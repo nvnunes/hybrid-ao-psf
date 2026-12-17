@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Mapping
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 
@@ -108,6 +108,15 @@ class CovarianceCalibrationMeasurements(_PhysicalRecord):
             raise TypeError("typed controller and covariance settings required")
         object.__setattr__(
             self, "controller", _controller_at_precision(self.controller, self.dtype)
+        )
+        # Retain only the controls applied to these measured covariances.
+        settings = self.settings
+        object.__setattr__(
+            self, "settings", CovarianceCalibrationSettings(
+                feedback=settings.feedback,
+                settling_tolerance=settings.settling_tolerance,
+                maximum_discard=settings.maximum_discard,
+            ),
         )
         _count(self.frames, "frames", 3)
         _count(self.realizations, "realizations")
@@ -482,7 +491,9 @@ def save_covariance_measurements(
         "zenith_angle_deg": float(measurements.zenith_angle.value),
         "controller": controller_header(measurements.controller),
         "settings": {
-            **asdict(measurements.settings),
+            "feedback": measurements.settings.feedback,
+            "settling_tolerance": measurements.settings.settling_tolerance,
+            "maximum_discard": measurements.settings.maximum_discard,
             "bootstrap_draws": bootstrap.get("bootstrap_samples", BOOTSTRAP_DRAWS),
             "seed": bootstrap.get("bootstrap_seed", BOOTSTRAP_SEED),
         },

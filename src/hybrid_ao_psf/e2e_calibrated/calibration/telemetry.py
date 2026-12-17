@@ -258,17 +258,19 @@ class TelemetryCalibration(_CalibrationWorkflow):
     def fit_covariance(
         self,
         *,
-        field: ArrayLike,
-        separation: ArrayLike,
-        feedback: ArrayLike,
-        discard: int,
         checkpoints: str | Path,
+        field: ArrayLike | None = None,
+        separation: ArrayLike | None = None,
+        feedback: ArrayLike | None = None,
+        discard: int | None = None,
     ) -> CovarianceCalibrationResult:
         """Fit jointly positive semidefinite blocks with stationary tilt.
 
         Read the configured covariance telemetry one realization at a time.
         The pooled tilt variances at zero separation remain fixed. Each
         zenith plane resumes its latest matching checkpoint when present.
+        The solver controls and omitted fit arguments come from the loaded
+        covariance configuration.
 
         Args:
             field: Uniform Cartesian field knots in arcseconds for both axes.
@@ -283,15 +285,26 @@ class TelemetryCalibration(_CalibrationWorkflow):
         """
         from .covariance_joint_fit import fit_covariance_planes
 
+        settings = self.configuration.covariance
+        field = settings.field_arcsec if field is None else field
+        separation = settings.separation_arcsec if separation is None else separation
+        discard = settings.discard_frames if discard is None else discard
+        if field is None or separation is None or discard is None:
+            raise ValueError(
+                "Supply field, separation and discard or configure "
+                "FieldArcsec, SeparationArcsec and DiscardFrames in [covariance]."
+            )
+
         return fit_covariance_planes(
             {angle: plane.covariance_path for angle, plane in self._planes.items()},
             replace(self._controller, dtype=np.float64),
             atmosphere=self.configuration.atmosphere,
             field=field,
             separation=separation,
-            feedback=feedback,
+            feedback=settings.feedback if feedback is None else feedback,
             discard=discard,
             checkpoints=checkpoints,
+            solver=settings,
         )
 
     def measure_covariance(self) -> Iterator[CovarianceCalibrationMeasurements]:

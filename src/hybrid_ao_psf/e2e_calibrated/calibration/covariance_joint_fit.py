@@ -20,14 +20,12 @@ from ...fitted.covariance_grid import (
     normalize_feedback,
     rectangular_mapping,
 )
+from .config import CovarianceCalibrationSettings
 from .covariance import CovarianceCalibrationResult
 from .covariance_statistics import HistoryArrays, features
 from .covariance_validation import joint_query_check
 
-MAX_ITERATIONS = 500
 CHECKPOINT_INTERVAL = 100
-RELATIVE_GAP = 0.10
-COMA_RANK_CUTOFF = 1e-8
 SOLVER_CONTEXT = "solver-context.npz"
 
 
@@ -186,6 +184,7 @@ def _joint_fit(
     *,
     resume,
     input_identity,
+    solver,
 ):
     """Fit a joint PSD on the rectangular field grid with stationary tilt blocks.
 
@@ -236,7 +235,7 @@ def _joint_fit(
                 "Joint covariance requires finite, positive channel variances"
             )
         values, basis = eigh(coma, driver="evd", check_finite=False)
-        keep = values > COMA_RANK_CUTOFF * values[-1]
+        keep = values > solver.coma_rank_cutoff * values[-1]
         basis = basis[:, keep]
         cross_reduced = cross @ basis
         omitted_loss = 0.5 * np.sum(values[~keep] ** 2) + np.sum(
@@ -300,7 +299,7 @@ def _joint_fit(
     history = []
     if resume is not None:
         dual, accelerated, step, history = _load_checkpoint(resume, identity, target)
-        if history[-1]["iteration"] > MAX_ITERATIONS:
+        if history[-1]["iteration"] > solver.maximum_iterations:
             raise ValueError("iteration limit is below the saved checkpoint")
         print(f"Resuming from iteration {history[-1]['iteration']}", flush=True)
     previous = (
@@ -339,8 +338,8 @@ def _joint_fit(
         }
 
     fitted = None
-    if previous["relative_gap"] > RELATIVE_GAP:
-        for iteration in range(previous["iteration"] + 1, MAX_ITERATIONS + 1):
+    if previous["relative_gap"] > solver.relative_gap:
+        for iteration in range(previous["iteration"] + 1, solver.maximum_iterations + 1):
             trial = accelerated - (target + project(accelerated))
             strengths, modes = eigh(trial, driver="evd", check_finite=False)
             first_positive = np.searchsorted(strengths, 0, side="right")
@@ -350,7 +349,7 @@ def _joint_fit(
             next_step = (1 + np.sqrt(1 + 4 * step**2)) / 2
             accelerated = next_dual + (step - 1) / next_step * (next_dual - dual)
             dual, step = next_dual, next_step
-            if iteration != 1 and iteration != MAX_ITERATIONS and iteration % 5:
+            if iteration != 1 and iteration != solver.maximum_iterations and iteration % 5:
                 continue
             fitted, certificate = certify(dual)
             gap, floor = certificate["relative_gap"], certificate["variance_increment"]
@@ -359,11 +358,11 @@ def _joint_fit(
                     iteration=iteration, seconds=time.monotonic() - start, **certificate
                 )
             )
-            converged = gap <= RELATIVE_GAP
+            converged = gap <= solver.relative_gap
             if (
                 iteration % CHECKPOINT_INTERVAL == 0
                 or converged
-                or iteration == MAX_ITERATIONS
+                or iteration == solver.maximum_iterations
             ):
                 path = output / f"solver-checkpoint-{iteration:04d}.npz"
                 _save_solver_archive(
@@ -448,7 +447,8 @@ def _tables(joint, stationary, n, feedback, separation):
 
 
 def fit_covariance_planes(
-    planes, controller, *, atmosphere, field, separation, feedback, discard, checkpoints
+    planes, controller, *, atmosphere, field, separation, feedback, discard, checkpoints,
+    solver: CovarianceCalibrationSettings | None = None,
 ):
     """Fit the retained HDF5 planes and assemble the packed covariance model."""
     axis = np.asarray(field, dtype=np.float64)
@@ -473,6 +473,16 @@ def fit_covariance_planes(
     settings = FilterSettings(
         tuple(feedback), controller.gain, controller.delay, discard
     )
+    defaults = CovarianceCalibrationSettings()
+    solver = defaults if solver is None else solver
+    solver_controls = {
+        name: getattr(solver, name)
+        for name in ("maximum_iterations", "relative_gap", "coma_rank_cutoff")
+    }
+    # Checkpoints created before the INI controls used these exact solver values.
+    original_controls = {"maximum_iterations": 500, "relative_gap": 0.10, "coma_rank_cutoff": 1e-8}
+    overrides = solver_controls if solver_controls != original_controls else {}
+    input_settings = json.dumps(settings.record() | overrides, sort_keys=True)
     field_points_xy = _field_points(axis, axis)
     channels = 2 * (1 + len(feedback))
     diagnostics = {}
@@ -481,14 +491,18 @@ def fit_covariance_planes(
         for angle, path in sorted(planes.items()):
             directory = Path(checkpoints) / f"za{angle:g}"
             directory.mkdir(parents=True, exist_ok=True)
-            resume = max(directory.glob("solver-checkpoint-*.npz"), default=None)
+            resume = max(
+                directory.glob("solver-checkpoint-*.npz"),
+                key=lambda path: int(path.stem.removeprefix("solver-checkpoint-")),
+                default=None,
+            )
             with path.open("rb") as source:
                 digest = hashlib.file_digest(source, "sha256").hexdigest()
             identity = _solver_identity(
                 field_points_xy,
                 separation,
                 feedback,
-                np.array([digest, json.dumps(settings.record(), sort_keys=True)]),
+                np.array([digest, input_settings]),
             )
             print(f"Fitting covariance at ZA{angle:g}", flush=True)
             if resume is None:
@@ -508,6 +522,7 @@ def fit_covariance_planes(
                 directory,
                 resume=resume,
                 input_identity=identity,
+                solver=solver,
             )
             del joint
             if prior is None:
@@ -539,6 +554,7 @@ def fit_covariance_planes(
     return CovarianceCalibrationResult(
         model=model,
         diagnostics={
+            "solver": solver_controls,
             "joint_fit": diagnostics,
             "joint_query": joint_query_check(model._interpolator),
         },

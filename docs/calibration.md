@@ -229,6 +229,16 @@ NoiseFrames = 2048
 DiscardFrames = 384
 ```
 
+For the joint covariance fit, set `FieldArcsec`, `SeparationArcsec` and
+`DiscardFrames` in `[covariance]`. The Cartesian field knots use uniform
+spacing. The signed separation knots are symmetric about zero and include
+all differences between field knots. `DiscardFrames` is the fixed number of
+initial saved telemetry frames the fit omits. `MaximumIterations`,
+`RelativeGap` and `ComaRankCutoff` set the iteration limit, relative
+optimality gap and relative coma eigenvalue cutoff. Their defaults are
+500, 0.10 and 1e-8. Explicit arguments to
+`TelemetryCalibration.fit_covariance()` override the INI values.
+
 Each calibration family has its own section. For HDF5 noise simulation,
 set `OneNGSAsterisms`,
 `TwoNGSAsterisms`, and `ThreeNGSAsterisms` in `[sensing]`. The fit requires
@@ -381,7 +391,9 @@ Use `fit_calibrated_fourier()` with the reader returned by
 `load_telemetry_calibration()`, one Cartesian field axis in arcseconds,
 and the normalized coverage per frequency axis as `frequency_band`.
 The builder uses the retained paired sensing draws, the configured spot
-offsets and the shared Precomputed Fourier grid. It writes `fourier.h5`
+offsets and the shared Precomputed Fourier grid. Set `FrequencySpacing`
+in `[fourier]` to control the normalized grid spacing in inverse mas.
+The default is 0.05. The builder writes `fourier.h5`
 alongside the sensing manifest. The field axis may be coarser than the
 captured grid. [Precomputed prediction](e2e-model.md)
 

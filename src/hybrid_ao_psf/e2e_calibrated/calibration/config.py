@@ -9,7 +9,7 @@ from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 
 import numpy as np
-from ao_core.io.ini import read_ini
+from ao_core.io.ini import read_ini, read_ini_scalar
 from ao_core.models.config import AtmosphereConfig
 from astropy import units as u
 from numpy.typing import DTypeLike
@@ -22,23 +22,36 @@ from ..._sensing_offsets import (
 from ..._units import _quantity
 from ..._validation import validate_psf_dtype
 from ...fitted.contracts import _count
+from ...fitted.fourier import FOURIER_FREQUENCY_SPACING
 from ...fitted.paths import _MODEL_PATHS, _read_path_section
 from .contracts import _PhysicalRecord
 
 
 @dataclass(frozen=True, kw_only=True)
 class CovarianceCalibrationSettings:
-    """Scalar interpolator controls; fixed controller settings come from the adapter.
+    """Covariance grid and frame selection controls for calibration.
 
     Attributes:
         feedback: Increasing positive dimensionless scalar feedback grid points.
         settling_tolerance: Positive bound on retained initial-state propagation.
-        maximum_discard: Maximum saved-frame settling cut to consider.
+        maximum_discard: Maximum cut considered when estimating a settled window.
+        field_arcsec: Optional Cartesian field knots for the joint fit.
+        separation_arcsec: Optional signed separation knots for the joint fit.
+        discard_frames: Optional fixed saved-frame discard for the joint fit.
+        maximum_iterations: Iteration limit for the joint covariance solver.
+        relative_gap: Target relative optimality gap for the joint solver.
+        coma_rank_cutoff: Eigenvalue cutoff relative to the largest coma eigenvalue.
     """
 
     feedback: tuple[float, ...] = tuple(n / 10 for n in range(2, 21))
     settling_tolerance: float = 1e-8
     maximum_discard: int = 500
+    field_arcsec: tuple[float, ...] | None = None
+    separation_arcsec: tuple[float, ...] | None = None
+    discard_frames: int | None = None
+    maximum_iterations: int = 500
+    relative_gap: float = 0.10
+    coma_rank_cutoff: float = 1e-8
 
     def __post_init__(self):
         values = np.asarray(self.feedback)
@@ -58,6 +71,28 @@ class CovarianceCalibrationSettings:
         ):
             raise ValueError("settling_tolerance must lie in (0,1)")
         _count(self.maximum_discard, "maximum_discard")
+        for name in ("field_arcsec", "separation_arcsec"):
+            axis = getattr(self, name)
+            if axis is None:
+                continue
+            values = np.asarray(axis)
+            if (
+                values.ndim != 1
+                or len(values) < 2
+                or values.dtype.kind not in "fiu"
+                or not np.isfinite(values).all()
+                or np.any(np.diff(values.astype(float)) <= 0)
+            ):
+                raise ValueError(f"{name} must contain at least two finite, increasing values")
+            object.__setattr__(self, name, tuple(map(float, values)))
+        if self.discard_frames is not None:
+            _count(self.discard_frames, "discard_frames", 0)
+        _count(self.maximum_iterations, "maximum_iterations")
+        for name in ("relative_gap", "coma_rank_cutoff"):
+            value = getattr(self, name)
+            if not np.isfinite(value) or not 0 < value < 1:
+                raise ValueError(f"{name} must lie in (0, 1)")
+            object.__setattr__(self, name, float(value))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -194,6 +229,8 @@ class E2ECalibrationConfiguration:
         sensing_displacement_sets: Signed-axis amplitudes in mas for separate
             one- and multi-NGS fits, from the same INI keys as Analytical.
         reconstructor: Effective prior controls.
+        fourier_frequency_spacing: Normalized frequency spacing in inverse mas
+            for fitted Fourier tables.
 
     Paths are resolved relative to the INI, without opening them. Loading this
     configuration does not imply that calibration or source products exist.
@@ -223,8 +260,11 @@ class E2ECalibrationConfiguration:
     reconstructor: ReconstructorCalibrationSettings = field(
         default_factory=ReconstructorCalibrationSettings
     )
+    fourier_frequency_spacing: float = FOURIER_FREQUENCY_SPACING
 
     def __post_init__(self):
+        if not np.isfinite(self.fourier_frequency_spacing) or self.fourier_frequency_spacing <= 0:
+            raise ValueError("[fourier] FrequencySpacing must be positive and finite.")
         object.__setattr__(self, "dtype", validate_psf_dtype(self.dtype))
         object.__setattr__(self, "source", Path(self.source).expanduser().resolve())
         for name in _MODEL_KEYS + _PROVIDER_KEYS:
@@ -421,6 +461,14 @@ def _read_e2e_calibration_configuration(
                 else:
                     raise TypeError(f"Invalid [{section}] {key}: {raw}") from None
         values[family] = cls(**kwargs)
+    if parser.has_section("fourier"):
+        fourier = parser["fourier"]
+        if unknown := fourier.keys() - {"FrequencySpacing"}:
+            raise ValueError(f"Unknown keys in [fourier]: {sorted(unknown)}")
+        if "FrequencySpacing" in fourier:
+            values["fourier_frequency_spacing"] = read_ini_scalar(
+                fourier, "FrequencySpacing", label="[fourier] FrequencySpacing"
+            )
     atmosphere = AtmosphereConfig.from_ini(parser)
     return E2ECalibrationConfiguration(
         source=source,

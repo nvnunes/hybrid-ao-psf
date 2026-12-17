@@ -9,7 +9,6 @@ from astropy import units as u
 from numpy.typing import ArrayLike
 
 from ...fitted.fourier import (
-    FOURIER_FREQUENCY_SPACING,
     FOURIER_TABLE_FILE,
     _packed_centroid_table,
     save_fourier_tables,
@@ -37,7 +36,7 @@ def _normalized_draws(item, selection):
     return np.concatenate((np.repeat(white[:zero], repeats, axis=0), white[zero:]))
 
 
-def _plane_tables(calibration, plane, sensing_axes, field, frequency_band):
+def _plane_tables(calibration, plane, sensing_axes, field, frequency_band, frequency_spacing):
     x, y, magnitudes = sensing_axes
     corners = {
         (i, j): rectangular_neighbors((xx, yy), (x, y))
@@ -59,7 +58,7 @@ def _plane_tables(calibration, plane, sensing_axes, field, frequency_band):
         im = magnitude_indices[item.magnitude.to_value(u.mag)]
         for family, selection in enumerate(selections):
             tables[family, position, im] = _packed_centroid_table(
-                _normalized_draws(item, selection), frequency_band,
+                _normalized_draws(item, selection), frequency_band, frequency_spacing,
             )
 
     for (i, j), neighbors in corners.items():
@@ -87,8 +86,9 @@ def fit_calibrated_fourier(
 
     Returns:
         Path to the fitted bank. Sensing telemetry is processed one zenith
-        plane at a time. Shifted draw counts must be divisible by unshifted
-        counts when a family includes the unshifted spot.
+        plane at a time using the configured frequency spacing. Shifted draw
+        counts must be divisible by unshifted counts when a family includes
+        the unshifted spot.
     """
     field = np.asarray(field, dtype=np.float64)
     planes = sorted(calibration._planes.items())
@@ -100,14 +100,17 @@ def fit_calibrated_fourier(
         plane_axes = _sensing_axes(plane)
         if not all(np.array_equal(ref, axis) for ref, axis in zip(sensing_axes, plane_axes, strict=True)):
             raise ValueError("Fourier fitting requires matching sensing axes across zenith planes.")
+    spacing = calibration.configuration.fourier_frequency_spacing
     tables = (
         ((family, iz, ix, iy, im), packed)
         for iz, (_, plane) in enumerate(planes)
-        for (family, ix, iy, im), packed in _plane_tables(calibration, plane, sensing_axes, field, frequency_band)
+        for (family, ix, iy, im), packed in _plane_tables(
+            calibration, plane, sensing_axes, field, frequency_band, spacing,
+        )
     )
     path = Path(output) / FOURIER_TABLE_FILE
     save_fourier_tables(
         path, (angles, field, field, sensing_axes[2]),
-        FOURIER_FREQUENCY_SPACING, frequency_band, tables,
+        spacing, frequency_band, tables,
     )
     return path
