@@ -219,7 +219,7 @@ controls. `load_telemetry_calibration()` also reads the physical settings
 and discovers the files in the supplied telemetry directory.
 
 ```ini
-[covariance]
+[covariance.calibrated]
 Feedback = [0.2, 0.5, 1.0, 1.5, 2.0]
 
 [sensing]
@@ -229,15 +229,24 @@ NoiseFrames = 2048
 DiscardFrames = 384
 ```
 
-For the joint covariance fit, set `FieldArcsec`, `SeparationArcsec` and
-`DiscardFrames` in `[covariance]`. The Cartesian field knots use uniform
+For the field-pair covariance fit, set `FieldArcsec`, `SeparationArcsec` and
+`DiscardFrames` in `[covariance.calibrated]`. The Cartesian field knots use uniform
 spacing. The signed separation knots are symmetric about zero and include
 all differences between field knots. `DiscardFrames` is the fixed number of
-initial saved telemetry frames the fit omits. `MaximumIterations`,
+initial saved telemetry frames the fit omits. Set it to zero to use all
+saved frames. `MaximumIterations`,
 `RelativeGap` and `ComaRankCutoff` set the iteration limit, relative
 optimality gap and relative coma eigenvalue cutoff. Their defaults are
 500, 0.10 and 1e-8. Explicit arguments to
 `TelemetryCalibration.fit_covariance()` override the INI values.
+
+The calibrated fit pools tilt-only targets by signed separation, keeps
+coma-related targets by field-point pair, and fits the joint covariance
+with fixed tilt variances. Version 6 covariance products use unsmoothed
+thin-plate field weights and linear interpolation in feedback and airmass.
+Analytical sampling selects `[covariance.analytical]`. Both readers fall
+back to `[covariance]` for existing configurations. A telemetry fit using
+that legacy section retains the stationary-tilt fit.
 
 Each calibration family has its own section. For HDF5 noise simulation,
 set `OneNGSAsterisms`,

@@ -15,6 +15,7 @@ from numpy.typing import ArrayLike, DTypeLike, NDArray
 from scipy.interpolate import RegularGridInterpolator
 
 from .._validation import coarsest_precision, validate_psf_dtype
+from ..interpolation._spatial import fit_spatial_spline, spatial_weights
 from ._atmosphere import (
     _atmosphere_from_header,
     _atmosphere_header,
@@ -53,11 +54,12 @@ def _readonly(value, dtype=None):
 class _CovarianceInterpolator:
     """Private canonical-unit evaluator used by numerical diagnostics and queries."""
 
-    def __init__(self, arrays, grid_precision, coma_components, *, packed):
+    def __init__(self, arrays, grid_precision, coma_components, *, packed, field_interpolation):
         self.grid_precision = grid_precision
         self.dtype = arrays["C_t_t"].dtype
         self.coma_components = coma_components
         self.packed = packed
+        self.field_interpolation = field_interpolation
         self.arrays = {
             name: _readonly(value) for name, value in arrays.items() if name not in FUNCTIONS
         }
@@ -67,6 +69,12 @@ class _CovarianceInterpolator:
         self.strengths = self.arrays["strengths"]
         self._packed_grids = {}
         self._interpolators = {}
+        if field_interpolation == "thin-plate":
+            mask = self.arrays["measured_mask"]
+            ix, iy = np.nonzero(mask)
+            order = np.argsort(self.arrays["source_mapping"][mask])
+            self._field_nodes = np.column_stack((self.x[ix], self.y[iy]))[order]
+            self._field_spline = fit_spatial_spline(self._field_nodes)
         for name in FUNCTIONS:
             axes = self._axes(name)
             values = arrays[name]
@@ -175,9 +183,24 @@ class _CovarianceInterpolator:
                 *[x.reshape(-1) for x in args],
             ]
         )
-        result = np.asarray(
-            self._interpolators[name](points), dtype=self.dtype
-        ).reshape(*za.shape, *component_shape(name, self.coma_components))
+        if self.field_interpolation == "thin-plate":
+            coordinates = np.concatenate((points[:, 1:3], points[:, 3:5]))
+            unique, inverse = np.unique(coordinates, return_inverse=True, axis=0)
+            tolerance = 2 * np.finfo(self.grid_precision).eps * max(
+                1.0, float(np.max(np.abs(self._field_nodes)))
+            )
+            field_weights = spatial_weights(
+                self._field_nodes, self._field_spline, unique, tolerance=tolerance
+            )
+            left_weights, right_weights = np.split(field_weights[inverse.reshape(-1)], 2)
+            raw = self._packed_grids[name].evaluate_field_pairs(
+                self.arrays[name], points, left_weights, right_weights
+            )
+        else:
+            raw = self._interpolators[name](points)
+        result = np.asarray(raw, dtype=self.dtype).reshape(
+            *za.shape, *component_shape(name, self.coma_components)
+        )
         scaling = 1
         if left:
             scaling = args[feedback_start]
@@ -218,8 +241,9 @@ class CovarianceFunctions:
     feedback strengths, with a physical zenith angle. Outputs have shape
     ``(..., 2, 2)`` for tilt axes. A coma axis has two components for primary
     coma or six in order ``(3x, 3y, 5x, 5y, 7x, 7y)``. Queries stay within
-    the calibrated domain. Feedback normalization is undone after rectangular
-    interpolation in airmass.
+    the calibrated domain. Feedback normalization is undone after interpolation.
+    Calibrated field-pair products use unsmoothed thin-plate spatial weights
+    and linear interpolation in airmass and normalized feedback.
     """
 
     _interpolator: _CovarianceInterpolator
@@ -238,12 +262,14 @@ class CovarianceFunctions:
     def from_samples(
         cls, *, zenith, positions, feedback, planes, controller, discard,
         grid_precision=None, atmosphere=None, separation=None,
+        field_interpolation="linear",
     ) -> CovarianceFunctions:
         """Fit covariance planes in canonical units on shared physical coordinates.
 
         Each plane maps the six covariance names to values in field, feedback,
         then component order. With separation axes, stationary blocks use
         Cartesian separation in arcseconds and the coma blocks use field pairs.
+        Thin-plate interpolation uses measured field positions for all blocks.
         """
         zenith = np.asarray(zenith)
         names = FUNCTIONS if separation is None else FUNCTIONS.keys() - _STATIONARY
@@ -271,7 +297,7 @@ class CovarianceFunctions:
         arrays.update(zenith_deg=zenith, airmass=1 / np.cos(np.deg2rad(zenith)))
         return cls._from_arrays(
             arrays, controller, discard, arrays["C_t_t"].dtype, grid_precision,
-            atmosphere=atmosphere,
+            atmosphere=atmosphere, field_interpolation=field_interpolation,
         )
 
     @classmethod
@@ -285,6 +311,7 @@ class CovarianceFunctions:
         *,
         atmosphere: AtmosphereConfig | None = None,
         packed_coma_components: int | None = None,
+        field_interpolation: str = "linear",
     ) -> CovarianceFunctions:
         """Validate and own a rectangular interpolator for build, load, and preparation.
 
@@ -307,6 +334,7 @@ class CovarianceFunctions:
             atmosphere: Complete nominal zenith profile, if recorded.
             packed_coma_components: Coma axis size for an owned packed array bank.
                 Omit for dense tables.
+            field_interpolation: Linear rectangular or thin-plate field-pair weights.
 
         Returns:
             A provider with read-only array copies and interpolators at the
@@ -318,6 +346,10 @@ class CovarianceFunctions:
         """
         dtype = validate_psf_dtype(arrays["C_t_t"].dtype)
         separation = set(arrays).intersection(_SEPARATION_AXES)
+        if field_interpolation not in ("linear", "thin-plate") or (
+            field_interpolation == "thin-plate" and separation
+        ):
+            raise ValueError("Invalid spatial interpolation for covariance axes")
         if (separation and separation != set(_SEPARATION_AXES)) or (set(arrays) - separation != set(FUNCTIONS) | {
             "x_arcsec",
             "y_arcsec",
@@ -381,12 +413,24 @@ class CovarianceFunctions:
         if coma_axis not in ((2,), (6,)):
             raise ValueError("covariance tables require 2 or 6 coma components")
         (coma_components,) = coma_axis
+        if field_interpolation == "thin-plate" and not packed:
+            packed_arrays = dict(arrays)
+            for name, (left, right, _) in FUNCTIONS.items():
+                axes = [arrays["airmass"], arrays["x_arcsec"], arrays["y_arcsec"],
+                        arrays["x_arcsec"], arrays["y_arcsec"]] + [b] * (left + right)
+                grid = PackedCovarianceGrid(name, axes, mapping, coma_components)
+                packed_arrays[name] = grid.pack(arrays[name], mask)
+            arrays = packed_arrays
+            packed = True
         result = object.__new__(cls)
         object.__setattr__(result, "_grid_precision", grid_precision)
         object.__setattr__(
             result,
             "_interpolator",
-            _CovarianceInterpolator(arrays, grid_precision, coma_components, packed=packed),
+            _CovarianceInterpolator(
+                arrays, grid_precision, coma_components, packed=packed,
+                field_interpolation=field_interpolation,
+            ),
         )
         object.__setattr__(
             result, "_controller", _controller_at_precision(controller, dtype)
@@ -491,6 +535,7 @@ class CovarianceFunctions:
             self.grid_precision,
             atmosphere=self.atmosphere,
             packed_coma_components=self.coma_components if self._interpolator.packed else None,
+            field_interpolation=self._interpolator.field_interpolation,
         )
 
     def _evaluate(self, name, coordinates, zenith_angle):
@@ -735,9 +780,13 @@ def save_covariance_calibration(
     }
     if model.atmosphere is not None:
         metadata["atmosphere"] = _atmosphere_header(model.atmosphere)
+    version = 5 if _SEPARATION_AXES[0] in model._interpolator.arrays else 4
+    if model._interpolator.field_interpolation == "thin-plate":
+        metadata["field_interpolation"] = "thin-plate"
+        version = 6
     save_product(
         path, _KIND, metadata, model._interpolator.pack(), diagnostics=diagnostics,
-        version=5 if _SEPARATION_AXES[0] in model._interpolator.arrays else 4,
+        version=version,
     )
 
 
@@ -757,7 +806,7 @@ def load_covariance_calibration(path: str | Path) -> CovarianceFunctions:
     header, arrays = load_product(path, _KIND)
     if arrays is None:
         raise ValueError("covariance product requires an array file")
-    packed = header["version"] in (4, 5)
+    packed = header["version"] in (4, 5, 6)
     if (header["version"] == 5) != all(key in arrays for key in _SEPARATION_AXES):
         raise ValueError("covariance axes disagree with product version")
     expected = {
@@ -772,6 +821,12 @@ def load_covariance_calibration(path: str | Path) -> CovarianceFunctions:
     }
     if packed:
         expected.add("coma_components")
+    method = "linear"
+    if header["version"] == 6:
+        expected.add("field_interpolation")
+        method = header.get("field_interpolation")
+        if method != "thin-plate":
+            raise ValueError("Version 6 covariance products require thin-plate field interpolation")
     if (
         (set(header) - {"precision", "producer_precision", "grid_precision", "atmosphere"})
         != expected
@@ -804,4 +859,5 @@ def load_covariance_calibration(path: str | Path) -> CovarianceFunctions:
         header.get("grid_precision"),
         atmosphere=_atmosphere_from_header(header["atmosphere"]) if "atmosphere" in header else None,
         packed_coma_components=components if packed else None,
+        field_interpolation=method,
     )

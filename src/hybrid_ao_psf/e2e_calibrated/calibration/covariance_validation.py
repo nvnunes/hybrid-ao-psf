@@ -450,7 +450,7 @@ def joint_query_check(model) -> dict:
         )
         for f, g, h in [(0.18, 0.64, 0.1), (0.53, 0.39, 0.45), (0.86, 0.13, 0.9)]
     ]
-    coma_components = model.arrays["C_Tc_Tc"].shape[-1]
+    coma_components = model.coma_components
     boundaries = (0, 2, 4, 4 + coma_components)
     width = boundaries[-1]
     matrix = np.empty((len(queries) * width, len(queries) * width), dtype=model.dtype)

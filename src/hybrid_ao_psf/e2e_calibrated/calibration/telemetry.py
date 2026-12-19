@@ -264,7 +264,7 @@ class TelemetryCalibration(_CalibrationWorkflow):
         feedback: ArrayLike | None = None,
         discard: int | None = None,
     ) -> CovarianceCalibrationResult:
-        """Fit jointly positive semidefinite blocks with stationary tilt.
+        """Fit jointly positive semidefinite blocks from saved telemetry.
 
         Read the configured covariance telemetry one realization at a time.
         The pooled tilt variances at zero separation remain fixed. Each
@@ -305,6 +305,7 @@ class TelemetryCalibration(_CalibrationWorkflow):
             discard=discard,
             checkpoints=checkpoints,
             solver=settings,
+            field_pairs=self.configuration.covariance_field_pairs,
         )
 
     def measure_covariance(self) -> Iterator[CovarianceCalibrationMeasurements]:

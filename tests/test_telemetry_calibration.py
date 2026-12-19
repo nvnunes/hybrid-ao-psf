@@ -15,6 +15,7 @@ from hybrid_ao_psf import (
     TelemetryCalibration,
     ZenithTelemetry,
     fit_calibrated_fourier,
+    load_e2e_calibration_configuration,
     load_reconstructor_measurements,
     load_sensing_measurements,
     load_telemetry_calibration,
@@ -269,6 +270,29 @@ def test_ini_loader_discovers_matching_zenith_files_and_optional_pupil(tmp_path,
     (telemetry_dir / "sensing-za22.5.h5").unlink()
     with pytest.raises(ValueError, match="zenith angles must match"):
         load_telemetry_calibration(ini, telemetry_dir)
+
+
+def test_covariance_configuration_selects_the_requested_family(tmp_path):
+    ini = tmp_path / "hybrid.ini"
+    legacy = "[covariance]\nFeedback = (0.1, 0.8)\nDiscardFrames = 285\n"
+    calibrated = "[covariance.calibrated]\nFeedback = (0.08, 0.94)\nDiscardFrames = 0\n"
+    analytical = "[covariance.analytical]\nFeedback = (0.08, 1.4)\n"
+    ini.write_text(legacy + calibrated)
+    assert load_e2e_calibration_configuration(ini).covariance.discard_frames == 0
+    analytical_fallback = load_e2e_calibration_configuration(
+        ini, covariance_family="analytical"
+    ).covariance
+    assert analytical_fallback.feedback == (0.1, 0.8)
+
+    ini.write_text(legacy + calibrated + analytical)
+    calibrated_settings = load_e2e_calibration_configuration(ini).covariance
+    analytical_settings = load_e2e_calibration_configuration(
+        ini, covariance_family="analytical"
+    ).covariance
+    assert calibrated_settings.feedback == (0.08, 0.94)
+    assert calibrated_settings.discard_frames == 0
+    assert analytical_settings.feedback == (0.08, 1.4)
+    assert analytical_settings.discard_frames is None
 
 
 @pytest.mark.parametrize(

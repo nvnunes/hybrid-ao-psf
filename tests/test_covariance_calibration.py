@@ -3,12 +3,14 @@
 import json
 from dataclasses import replace
 
+import h5py
 import numpy as np
 import pytest
 from ao_core.models.atmosphere import project_atmosphere
 from ao_core.models.config import AtmosphereConfig
 from ao_core.models.control import FixedGainIntegrator as SharedFixedGainIntegrator
 from astropy import units as u
+from scipy.interpolate import RBFInterpolator
 
 from hybrid_ao_psf import (
     CovarianceCalibrationSettings,
@@ -22,6 +24,9 @@ from hybrid_ao_psf import (
     save_calibration_data,
     save_covariance_calibration,
     save_covariance_measurements,
+)
+from hybrid_ao_psf.e2e_calibrated.calibration.covariance_joint_fit import (
+    fit_covariance_planes,
 )
 from hybrid_ao_psf.fitted.covariance_packing import PackedCovarianceGrid
 
@@ -320,3 +325,63 @@ def test_order_resolved_covariances_match_independent_recurrence_and_round_trip(
     x, y = record.positions[[0, -1]].T
     actual = model.C_Tc_Tc(x[0], y[0], x[1], y[1], 0.5, 1.5, zenith_angle=record.zenith_angle)
     np.testing.assert_allclose(actual.value, expected["C_Tc_Tc"][0, -1, 0, -1], rtol=1e-11)
+
+
+def test_calibrated_field_pair_fit_and_interpolation_round_trip(tmp_path):
+    planes = {}
+    for za in (0, 40):
+        record = telemetry(zenith=za)
+        planes[za] = tmp_path / f"covariance-za{za}.h5"
+        with h5py.File(planes[za], "w") as saved:
+            saved["positions"] = record.positions.value
+            saved["tilt"] = record.tilt.value
+            saved["coma"] = np.concatenate(
+                (record.coma.value, record.coma.value**2, record.coma.value**3), axis=-1
+            )
+    controller = FixedGainIntegrator(gain=0.3, delay=2, frame_rate=500 * u.Hz, dtype=np.float64)
+    settings = {
+        "atmosphere": None,
+        "field": (-1, 0, 1),
+        "separation": (-2, -1, 0, 1, 2),
+        "feedback": (0.5, 1.0),
+        "discard": 0,
+        "checkpoints": tmp_path / "checkpoints",
+        "field_pairs": True,
+    }
+    result = fit_covariance_planes(planes, controller, **settings)
+    assert result.diagnostics["joint_query"]["joint_correlation_min_eigenvalue"] >= -1e-12
+    assert all(
+        diagnostics["max_relative_zero_variance_error"] < 1e-12
+        for diagnostics in result.diagnostics["joint_fit"].values()
+    )
+    model_path = tmp_path / "covariance.json"
+    save_covariance_calibration(result.model, model_path)
+    assert json.loads(model_path.read_text())["version"] == 6
+    loaded = load_covariance_calibration(model_path)
+    resumed = fit_covariance_planes(planes, controller, **settings).model
+
+    nodes = np.array([(x, y) for x in (-1, 0, 1) for y in (-1, 0, 1)])[1:]
+    table = loaded.normalized_tables["C_Tt_Tc"].value.reshape(2, 9, 9, 2, 2, 2, 6)[:, 1:, 1:]
+    model = loaded._interpolator
+    left, right = nodes[0], nodes[-1]
+    np.testing.assert_allclose(
+        model.C_Tt_Tc(*left, *right, 0.5, 1.0, zenith_deg=0), table[0, 0, -1, 0, 1] / 0.5,
+        rtol=1e-13,
+    )
+    locations = np.array([[-0.4, 0.1], [0.2, -0.3]])
+    center, scale = nodes.mean(axis=0), nodes.std(axis=0)
+    spline = RBFInterpolator(
+        (nodes - center) / scale, np.eye(len(nodes)),
+        kernel="thin_plate_spline", smoothing=0, degree=1,
+    )
+    w1, w2 = spline((locations - center) / scale)
+    za_weight = (1 / np.cos(np.deg2rad(20)) - 1) / (1 / np.cos(np.deg2rad(40)) - 1)
+    expected = np.einsum(
+        "z,i,j,a,b,zijabkl->kl",
+        [1 - za_weight, za_weight], w1, w2, [0.5, 0.5], [0.25, 0.75], table,
+    ) / (0.75 * 0.875)
+    for candidate in (result.model, loaded, resumed):
+        actual = candidate._interpolator.C_Tt_Tc(
+            *locations.ravel(), 0.75, 0.875, zenith_deg=20
+        )
+        np.testing.assert_allclose(actual, expected, rtol=1e-11, atol=1e-11)

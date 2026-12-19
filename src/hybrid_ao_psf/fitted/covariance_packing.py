@@ -15,6 +15,19 @@ def _triangle_index(size, row, column):
     return first * (2 * size - first + 1) // 2 + second - first
 
 
+def _linear_nodes(axis, coordinate):
+    """Return the lower and upper knots and their interpolation weights."""
+    if len(axis) == 1:
+        return ((np.zeros(len(coordinate), dtype=np.intp), np.ones(len(coordinate))),)
+    lower = np.clip(
+        np.searchsorted(axis, coordinate, side="right") - 1, 0, len(axis) - 2
+    )
+    fraction = (coordinate - axis[lower]) / (axis[lower + 1] - axis[lower])
+    if np.all((fraction == 0.0) | (fraction == 1.0)):
+        return ((lower + (fraction == 1.0), np.ones(len(coordinate))),)
+    return (lower, 1 - fraction), (lower + 1, fraction)
+
+
 class PackedCovarianceGrid:
     """Map each interpolation corner to measured field, feedback and component indices."""
 
@@ -87,6 +100,40 @@ class PackedCovarianceGrid:
                 self._values(packed, plane[:, None, None], row, column)
                 * weight[:, None, None]
             )
+        return result
+
+    def evaluate_field_pairs(self, packed, points, left_weights, right_weights):
+        """Apply spline field weights and linear airmass and feedback weights."""
+        count = left_weights.shape[1]
+        left_lattice = np.arange(count)[:, None] * self.left_strengths
+        right_lattice = np.arange(count)[:, None] * self.right_strengths
+        left_components = np.arange(self.left_components)
+        right_components = np.arange(self.right_components)
+        airmass_nodes = _linear_nodes(self.axes[0], points[:, 0])
+        constant = ((np.zeros(len(points), dtype=np.intp), np.ones(len(points))),)
+        left_nodes = _linear_nodes(self.axes[5], points[:, 5]) if self.left_filtered else constant
+        right_nodes = _linear_nodes(self.axes[-1], points[:, -1]) if self.right_filtered else constant
+        result = np.zeros((len(points), self.left_components, self.right_components))
+        for (plane, wa), (left, wl), (right, wr) in product(airmass_nodes, left_nodes, right_nodes):
+            weights = wa * wl * wr
+            active = np.flatnonzero(weights)
+            keys, groups = np.unique(
+                np.column_stack((plane[active], left[active], right[active])),
+                return_inverse=True,
+                axis=0,
+            )
+            groups = groups.reshape(-1)
+            for group, (z, b1, b2) in enumerate(keys):
+                queries = active[groups == group]
+                support1 = np.flatnonzero(np.any(left_weights[queries] != 0, axis=0))
+                support2 = np.flatnonzero(np.any(right_weights[queries] != 0, axis=0))
+                row = (left_lattice[support1] + b1) * self.left_components + left_components
+                col = (right_lattice[support2] + b2) * self.right_components + right_components
+                table = self._values(packed, z, row[:, None, :, None], col[None, :, None, :])
+                projected = np.einsum("qi,ijab->qjab", left_weights[np.ix_(queries, support1)], table)
+                result[queries] += weights[queries, None, None] * np.einsum(
+                    "qj,qjab->qab", right_weights[np.ix_(queries, support2)], projected
+                )
         return result
 
     def pack(self, dense, measured_mask):

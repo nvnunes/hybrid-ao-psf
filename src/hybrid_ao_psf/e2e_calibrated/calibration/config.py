@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from configparser import ConfigParser
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 from ao_core.io.ini import read_ini, read_ini_scalar
@@ -224,6 +225,7 @@ class E2ECalibrationConfiguration:
         ngs_metrics: NGS HO metric interpolator path for calibrated prediction.
         atmosphere: Nominal zenith atmosphere represented by the covariance histories.
         covariance: Effective common interpolator controls.
+        covariance_field_pairs: Use the calibrated field-pair fit and spatial spline.
         coma: Effective response controls.
         sensing: Effective fixed-spot/simulation controls.
         sensing_displacement_sets: Signed-axis amplitudes in mas for separate
@@ -250,6 +252,7 @@ class E2ECalibrationConfiguration:
     covariance: CovarianceCalibrationSettings = field(
         default_factory=CovarianceCalibrationSettings
     )
+    covariance_field_pairs: bool = False
     coma: ComaCalibrationSettings = field(default_factory=ComaCalibrationSettings)
     sensing: SensingCalibrationSettings = field(
         default_factory=SensingCalibrationSettings
@@ -355,7 +358,11 @@ def _ini_key(name: str) -> str:
     )
 
 
-def load_e2e_calibration_configuration(path: str | Path) -> E2ECalibrationConfiguration:
+def load_e2e_calibration_configuration(
+    path: str | Path,
+    *,
+    covariance_family: Literal["calibrated", "analytical"] = "calibrated",
+) -> E2ECalibrationConfiguration:
     """Read model paths, precision and calibration settings from one INI.
 
     Resolve provider paths in [inputs] relative to the INI. Existing native
@@ -373,6 +380,8 @@ def load_e2e_calibration_configuration(path: str | Path) -> E2ECalibrationConfig
 
     Args:
         path: Shared calibration INI. Relative file paths resolve from its directory.
+        covariance_family: Select the corresponding `[covariance.<family>]`
+            section when present. Otherwise use the legacy covariance section.
 
     Returns:
         Effective settings and resolved file paths for calibration.
@@ -382,11 +391,16 @@ def load_e2e_calibration_configuration(path: str | Path) -> E2ECalibrationConfig
         ValueError: If required keys are missing or owned settings are invalid.
     """
     source, parser = read_ini(path)
-    return _read_e2e_calibration_configuration(parser, source)
+    return _read_e2e_calibration_configuration(
+        parser, source, covariance_family=covariance_family
+    )
 
 
 def _read_e2e_calibration_configuration(
-    parser: ConfigParser, source: Path
+    parser: ConfigParser,
+    source: Path,
+    *,
+    covariance_family: Literal["calibrated", "analytical"] = "calibrated",
 ) -> E2ECalibrationConfiguration:
     """Read calibration values and resolve paths from an already parsed INI."""
     unknown_sections = {
@@ -396,6 +410,8 @@ def _read_e2e_calibration_configuration(
         raise ValueError(f"Unknown calibration sections: {sorted(unknown_sections)}")
     if parser.defaults():
         raise ValueError("[DEFAULT] values are not supported in the shared E2E INI")
+    if covariance_family not in ("calibrated", "analytical"):
+        raise ValueError(f"Unknown covariance family: {covariance_family}")
     combined = parser.has_section("e2e")
     if combined and any(name in parser for name in ("inputs", "outputs", "settings")):
         raise ValueError("Use either [e2e] or separate [inputs] and [outputs].")
@@ -431,14 +447,18 @@ def _read_e2e_calibration_configuration(
             raise ValueError(f"Unknown keys in [settings]: {sorted(unknown)}")
         values["dtype"] = validate_psf_dtype(settings.get("Precision", "float32"))
     for family, cls in _SETTINGS.items():
-        section = f"calibration.{family}" if combined else family
+        legacy_keys = combined
+        section = f"calibration.{family}" if legacy_keys else family
+        if family == "covariance" and parser.has_section(f"covariance.{covariance_family}"):
+            section = f"covariance.{covariance_family}"
+            legacy_keys = False
         raw_values = dict(parser[section]) if parser.has_section(section) else {}
         if section == "sensing":
             # The calibration recipe selects the asterisms for the blur fit.
             for key in _SENSING_ASTERISM_COUNT_KEYS:
                 raw_values.pop(key, None)
         field_names = {
-            field.name if combined else _ini_key(field.name): field.name
+            field.name if legacy_keys else _ini_key(field.name): field.name
             for field in fields(cls)
         }
         unknown = raw_values.keys() - field_names.keys()
@@ -450,7 +470,7 @@ def _read_e2e_calibration_configuration(
             default = getattr(cls(), name)
             if isinstance(default, u.Quantity):
                 kwargs[name] = (
-                    u.Quantity(raw) if combined else float(raw) * default.unit
+                    u.Quantity(raw) if legacy_keys else float(raw) * default.unit
                 )
                 continue
             try:
@@ -473,6 +493,10 @@ def _read_e2e_calibration_configuration(
     return E2ECalibrationConfiguration(
         source=source,
         atmosphere=atmosphere,
+        covariance_field_pairs=(
+            covariance_family == "calibrated"
+            and parser.has_section("covariance.calibrated")
+        ),
         sensing_displacement_sets=_read_sensing_displacement_sets(
             parser["hybrid"] if parser.has_section("hybrid") else {}
         ),
