@@ -223,6 +223,10 @@ and discovers the files in the supplied telemetry directory.
 Feedback = [0.2, 0.5, 1.0, 1.5, 2.0]
 
 [sensing]
+Draws = 256
+GainDisplacementMas = 20
+VarianceDisplacementMas = 10
+FourierDisplacementMas = 10
 BlockDraws = 64
 NoiseRealizations = 4
 NoiseFrames = 2048
@@ -253,8 +257,9 @@ set `OneNGSAsterisms`,
 `TwoNGSAsterisms`, and `ThreeNGSAsterisms` in `[sensing]`. The fit requires
 single- and multi-NGS cases.
 
-For live spot acquisition, put `NGSPSFPath` in `[inputs]` and give the
-imposed `Displacement` in mas in `[sensing]`. Reconstructor grid point counts
+For live spot acquisition, put `NGSPSFPath` in `[inputs]`. In `[sensing]`,
+set `Draws` for both the zero shift and each signed shift. Each configured
+amplitude is measured along both axes. Reconstructor grid point counts
 control native acquisition. Native workflows can also use a combined INI with
 `[e2e]` and `[calibration.<family>]`. Downstream adapters validate their own
 sections and supply their fixed controller and photometry. `CalibrationPhotometry`
@@ -377,13 +382,11 @@ Call `statistics()` on a saved sensing measurement to inspect the local gain
 matrix and zero-offset noise covariance. Pass `amplitude` if the measurement
 contains several signed amplitudes.
 
-With one shift amplitude, `build_sensing_response()` can fit the local gain
-and zero-offset variance for all asterisms. With a wider capture it fits
-separate responses for one and multiple NGS. The default sets are zero and
-±10, ±30, ±50 and ±70 mas for one NGS, and ±20 and ±40 mas for multiple NGS.
-Pass `displacement_sets` to use different measured sets. The gain is the scalar
-slope fitted across the selected offsets. Centre each offset's draws on their
-own mean and average their per-axis variances with equal weight per offset.
+The configured sensing fit uses the same recipe for all NGS counts. It
+fits a scalar gain through zero at `GainDisplacementMas` and estimates
+variance at `VarianceDisplacementMas`. The variance fit centres each
+offset’s draws on their own mean and averages the per-axis variances with
+equal weight per offset.
 
 The builder streams the gain and log-variance tables. Pass
 `magnitude_intervals` to declare nonuniform magnitude intervals. Interpolation
@@ -400,7 +403,7 @@ Use `fit_calibrated_fourier()` with the reader returned by
 `load_telemetry_calibration()`, one Cartesian field axis in arcseconds,
 and the normalized coverage per frequency axis as `frequency_band`.
 The builder uses the retained paired sensing draws, the configured spot
-offsets and the shared Precomputed Fourier grid. Set `FrequencySpacing`
+`FourierDisplacementMas` offsets and the shared Precomputed Fourier grid. Set `FrequencySpacing`
 in `[fourier]` to control the normalized grid spacing in inverse mas.
 The default is 0.05. The builder writes `fourier.h5`
 alongside the sensing manifest. The field axis may be coarser than the

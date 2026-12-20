@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -11,7 +12,7 @@ from ao_core.models.control import FixedGainIntegrator
 from astropy import units as u
 
 from ...fitted.contracts import CalibrationPhotometry
-from .config import E2ECalibrationConfiguration, SensingCalibrationSettings
+from .config import E2ECalibrationConfiguration
 from .contracts import (
     ComaWavefronts,
     ComaWfsMeasurements,
@@ -287,15 +288,9 @@ class _CalibrationWorkflow:
             requests,
             covariance,
             reconstructor,
-            settings=self._sensing_simulation_settings(response),
+            settings=self.configuration.sensing,
             dtype=self.configuration.dtype,
         )
-
-    def _sensing_simulation_settings(
-        self, response: SensingResponseResult
-    ) -> SensingCalibrationSettings:
-        """Use the configured native acquisition settings to check retained samples."""
-        return self.configuration.sensing
 
     def save_sensing(
         self,
@@ -644,8 +639,8 @@ class E2ECalibration(_CalibrationWorkflow, ABC):
         settings = self.configuration.sensing
         if sampling is None:
             sampling = SensingWfsSampling(
-                zero_draws=settings.zero_draws,
-                gain_draws=settings.gain_draws,
+                zero_draws=settings.draws,
+                gain_draws=settings.draws,
                 block_draws=settings.block_draws,
                 seed=settings.seed,
             )
@@ -724,8 +719,8 @@ class E2ECalibration(_CalibrationWorkflow, ABC):
         if wavelength.value <= 0:
             raise ValueError("wavelength must be positive")
         settings = self.configuration.sensing
-        if not settings.displacement.isscalar:
-            raise ValueError("live sensing acquisition requires one shift amplitude")
+        amplitudes = settings.capture_amplitudes_mas * u.mas
+        directions = np.array([[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]])
         seeds = iter([settings.seed] * len(magnitudes) if seeds is None else seeds)
         ngs_psf_path = self.configuration.ngs_psf
         if ngs_psf_path is None:
@@ -748,27 +743,36 @@ class E2ECalibration(_CalibrationWorkflow, ABC):
                     y=position[1:2],
                 )
                 previous = position.value.copy()
-            delta = settings.displacement
-            spot = SensingSpot(
-                image=prediction.psfs[0],
-                pixel_scale=prediction.pixel_scale,
-                wavelength=wavelength,
-                photons_per_frame=photometry.magnitude_to_photons_per_frame(magnitude),
-                displacements=np.array([[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]])
-                * delta,
-                dtype=self.configuration.dtype,
+            sampling = SensingWfsSampling(
+                zero_draws=settings.draws, gain_draws=settings.draws,
+                block_draws=settings.block_draws, seed=seed,
             )
-            yield self._measure_sensing_point(
-                zenith_angle,
-                position,
-                magnitude,
-                spot,
-                sampling=SensingWfsSampling(
-                    zero_draws=settings.zero_draws,
-                    gain_draws=settings.gain_draws,
-                    block_draws=settings.block_draws,
-                    seed=seed,
-                ),
-            )
+            photons = photometry.magnitude_to_photons_per_frame(magnitude)
+            measurements = [
+                self._measure_sensing_point(
+                    zenith_angle,
+                    position,
+                    magnitude,
+                    SensingSpot(
+                        image=prediction.psfs[0],
+                        pixel_scale=prediction.pixel_scale,
+                        wavelength=wavelength,
+                        photons_per_frame=photons,
+                        displacements=directions * delta,
+                        dtype=self.configuration.dtype,
+                    ),
+                    sampling=sampling,
+                )
+                for delta in amplitudes
+            ]
+            first = measurements[0]
+            if len(measurements) == 1:
+                yield first
+            else:
+                shifted = np.concatenate([item.samples.shifted for item in measurements])
+                yield replace(
+                    first, displacement=amplitudes,
+                    samples=replace(first.samples, shifted=shifted),
+                )
         if next(seeds, None) is not None:
             raise ValueError("too many effective sensing point seeds")

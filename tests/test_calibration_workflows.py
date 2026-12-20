@@ -145,8 +145,7 @@ def pipeline(tmp_path_factory, request):
         covariance=CovarianceCalibrationSettings(feedback=(0.5, 1, 1.5)),
         coma=ComaCalibrationSettings(samples=32, noise_draws=16),
         sensing=SensingCalibrationSettings(
-            zero_draws=128,
-            gain_draws=64,
+            draws=128,
             block_draws=8,
             noise_realizations=3,
             noise_frames=256,
@@ -233,16 +232,6 @@ def pipeline(tmp_path_factory, request):
         dtype=config.dtype,
     )
     simulation_inputs = {"covariance": covariances, "reconstructor": prior}
-    unexpected_displacement = SyntheticCalibration(
-        config.with_overrides(sensing={"displacement": 11 * u.mas})
-    )
-    with pytest.raises(ValueError, match="differ from captured measurements"):
-        list(
-            unexpected_displacement.simulate_sensing_noise(
-                response, (), **simulation_inputs
-            )
-        )
-
     requests = [
         SensingNoiseRequest(
             key=str(n),
@@ -271,11 +260,8 @@ def pipeline(tmp_path_factory, request):
             magnitude_intervals=[[8, 10]] * u.mag,
             dtype=np.float64,
         )
-        matching_displacement = SyntheticCalibration(
-            config.with_overrides(sensing={"displacement": 10.0000001 * u.mas})
-        )
         histories = list(
-            matching_displacement.simulate_sensing_noise(
+            calibration.simulate_sensing_noise(
                 full_precision_response, requests, **simulation_inputs
             )
         )

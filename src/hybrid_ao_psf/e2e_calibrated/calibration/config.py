@@ -15,11 +15,6 @@ from ao_core.models.config import AtmosphereConfig
 from astropy import units as u
 from numpy.typing import DTypeLike
 
-from ..._sensing_offsets import (
-    MULTI_NGS_DISPLACEMENTS,
-    ONE_NGS_DISPLACEMENTS,
-    _read_sensing_displacement_sets,
-)
 from ..._units import _quantity
 from ..._validation import validate_psf_dtype
 from ...fitted.contracts import _count
@@ -140,41 +135,55 @@ class SensingCalibrationSettings(_PhysicalRecord):
     """Fixed-spot draw and offline command-simulation controls.
 
     Attributes:
-        zero_draws: Draws for conditional noise statistics.
-        gain_draws: Draws per signed displacement.
+        draws: Common draw count at zero and at each signed displacement.
+        gain_displacement_mas: Signed-axis shift amplitude for fitting gain.
+        variance_displacement_mas: Signed-axis shift amplitude for estimating variance.
+        fourier_displacement_mas: Signed-axis shift amplitude for fitting Fourier tables.
         block_draws: Equal native batch length.
         seed: Native draw/simulation seed, below 2**31.
         noise_realizations: Independent command histories per case.
         noise_frames: Retained simulation frames after settling.
         discard_frames: Initial simulation frames excluded from statistics.
-        displacement: Positive angular shift amplitude for live acquisition and
-            INI configuration. Offline settings can supply the increasing vector
-            of amplitudes recorded in saved telemetry.
     """
 
-    zero_draws: int = 4096
-    gain_draws: int = 16384
+    draws: int = 8192
+    gain_displacement_mas: float = 10.0
+    variance_displacement_mas: float = 10.0
+    fourier_displacement_mas: float = 10.0
     block_draws: int = 1024
     seed: int = 261013700
     noise_realizations: int = 8
     noise_frames: int = 8192
     discard_frames: int = 512
-    displacement: u.Quantity = field(default_factory=lambda: 10.0 * u.mas)
 
     def __post_init__(self):
-        for name in ("zero_draws", "gain_draws", "block_draws"):
-            _count(getattr(self, name), name, 4)
+        _count(self.draws, "draws", 4)
+        _count(self.block_draws, "block_draws", 4)
+        amplitudes = (
+            self.gain_displacement_mas,
+            self.variance_displacement_mas,
+            self.fourier_displacement_mas,
+        )
+        if not all(np.isfinite(value) and value > 0 for value in amplitudes):
+            raise ValueError("Supply positive gain, variance and Fourier displacements in mas.")
         _count(self.seed, "seed", 0)
         if self.seed >= 2**31:
             raise ValueError("sensing seed must fit uint31")
         for name in ("noise_realizations", "noise_frames", "discard_frames"):
             _count(getattr(self, name), name)
-        displacement = _sensing_amplitudes(self.displacement)
         if self.noise_frames < 4:
             raise ValueError(
                 "need >=4 simulation frames"
             )
-        object.__setattr__(self, "displacement", displacement)
+
+    @property
+    def capture_amplitudes_mas(self) -> tuple[float, ...]:
+        """Return the distinct amplitudes requested for fixed-spot capture."""
+        return tuple(sorted({
+            self.gain_displacement_mas,
+            self.variance_displacement_mas,
+            self.fourier_displacement_mas,
+        }))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -228,8 +237,6 @@ class E2ECalibrationConfiguration:
         covariance_field_pairs: Use the calibrated field-pair fit and spatial spline.
         coma: Effective response controls.
         sensing: Effective fixed-spot/simulation controls.
-        sensing_displacement_sets: Signed-axis amplitudes in mas for separate
-            one- and multi-NGS fits, from the same INI keys as Analytical.
         reconstructor: Effective prior controls.
         fourier_frequency_spacing: Normalized frequency spacing in inverse mas
             for fitted Fourier tables.
@@ -256,9 +263,6 @@ class E2ECalibrationConfiguration:
     coma: ComaCalibrationSettings = field(default_factory=ComaCalibrationSettings)
     sensing: SensingCalibrationSettings = field(
         default_factory=SensingCalibrationSettings
-    )
-    sensing_displacement_sets: tuple[tuple[float, ...], tuple[float, ...]] = (
-        ONE_NGS_DISPLACEMENTS, MULTI_NGS_DISPLACEMENTS,
     )
     reconstructor: ReconstructorCalibrationSettings = field(
         default_factory=ReconstructorCalibrationSettings
@@ -496,9 +500,6 @@ def _read_e2e_calibration_configuration(
         covariance_field_pairs=(
             covariance_family == "calibrated"
             and parser.has_section("covariance.calibrated")
-        ),
-        sensing_displacement_sets=_read_sensing_displacement_sets(
-            parser["hybrid"] if parser.has_section("hybrid") else {}
         ),
         **values,
     )

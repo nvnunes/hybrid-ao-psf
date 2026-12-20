@@ -237,10 +237,7 @@ def test_complete_sensing_noise_simulation_and_saved_product_roundtrip(tmp_path,
         for n in (1, 2, 3)
     ]
     settings = SensingCalibrationSettings(
-        zero_draws=128,
-        gain_draws=64,
         block_draws=8,
-        displacement=amplitudes,
         noise_realizations=3,
         noise_frames=256,
         discard_frames=96,
@@ -255,7 +252,7 @@ def test_complete_sensing_noise_simulation_and_saved_product_roundtrip(tmp_path,
         ).prepare(dtype=np.float64)
         [promoted_history] = simulate_sensing_noise(
             prepared, requests[1:2], covariances, prior,
-            settings=replace(settings, displacement=amplitudes.astype(np.float32)),
+            settings=settings,
             dtype=np.float64,
         )
         assert promoted_history.displacement_sets[1] == (float(np.float32(20.1)),)

@@ -210,7 +210,7 @@ def test_saved_wrong_unit_declaration_is_rejected(tmp_path):
 def test_configuration_precedence_and_native_sections_are_not_opened(tmp_path):
     path = ini(
         tmp_path,
-        "[oomao]\nsource = /absent/native.mat\n[calibration.covariance]\nfeedback = [0.2, 0.7, 2.0]\n[calibration.sensing]\nzero_draws = 8192\n",
+        "[oomao]\nsource = /absent/native.mat\n[calibration.covariance]\nfeedback = [0.2, 0.7, 2.0]\n[calibration.sensing]\ndraws = 4096\n",
     )
     config = load_e2e_calibration_configuration(path)
     assert not config.covariance_model.exists()
@@ -218,7 +218,7 @@ def test_configuration_precedence_and_native_sections_are_not_opened(tmp_path):
     assert config.coma.samples == 512
     changed = config.with_overrides(covariance={"feedback": (0.4, 1.4)})
     assert changed.covariance.feedback == (0.4, 1.4)
-    assert changed.sensing.zero_draws == 8192
+    assert changed.sensing.draws == 4096
     assert config.with_overrides().covariance.feedback == (0.2, 0.7, 2.0)
     with pytest.raises(TypeError):
         config.with_overrides(covariance={"typo": 12})
@@ -235,7 +235,7 @@ def test_owned_section_typo_and_invalid_override_rejected(tmp_path):
         )
     config = load_e2e_calibration_configuration(ini(tmp_path))
     with pytest.raises(ValueError):
-        config.with_overrides(sensing={"zero_draws": 0})
+        config.with_overrides(sensing={"draws": 0})
 
 
 @pytest.mark.parametrize("pixel_value", [1e40, 1e-50])
@@ -381,7 +381,9 @@ def test_sensing_history_controls_load_from_ini(tmp_path):
         "ComaModelPath = products/coma/model.json\n"
         "SensingModelPath = products/sensing/model.json\n"
         "ReconstructorModelPath = products/reconstructor/model.json\n"
-        "[sensing]\nNoiseRealizations = 3\nNoiseFrames = 256\nDisplacement = 12\n"
+        "[sensing]\nNoiseRealizations = 3\nNoiseFrames = 256\n"
+        "Draws = 512\nGainDisplacementMas = 12\nVarianceDisplacementMas = 7\n"
+        "FourierDisplacementMas = 4\n"
     )
     config = load_e2e_calibration_configuration(path)
     assert config.science_psf is None
@@ -390,7 +392,11 @@ def test_sensing_history_controls_load_from_ini(tmp_path):
     settings = config.sensing
     assert settings.noise_realizations == 3
     assert settings.noise_frames == 256
-    assert settings.displacement == 12 * u.mas
+    assert settings.draws == 512
+    assert settings.gain_displacement_mas == 12
+    assert settings.variance_displacement_mas == 7
+    assert settings.fourier_displacement_mas == 4
+    assert settings.capture_amplitudes_mas == (4, 7, 12)
 
 
 @pytest.mark.parametrize("reference", [

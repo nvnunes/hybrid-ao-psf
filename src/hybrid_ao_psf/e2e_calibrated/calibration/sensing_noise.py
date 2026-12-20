@@ -24,8 +24,8 @@ from ...fitted.contracts import _controller_at_precision, _count
 from ...fitted.covariance import CovarianceFunctions
 from ...fitted.products import controller_header, read_controller_header
 from ...fitted.reconstructor import ReconstructorNoiseModel, build_lo_reconstructor
-from .config import SensingCalibrationSettings
-from .contracts import _PhysicalRecord
+from .config import SensingCalibrationSettings, _sensing_amplitudes
+from .contracts import SensingWfsSampling, _PhysicalRecord
 from .io import validate_calibration_data_precision
 from .sensing_response import SensingResponseResult, _displacement_indices
 from .sensing_statistics import pooled_displacement_moments
@@ -123,6 +123,8 @@ class SensingNoiseMeasurements(_PhysicalRecord):
         request: Case inputs and explicit generator seed.
         controller: Fixed numerical delayed integrator used for this case.
         settings: Realization, retained-frame and settling-discard controls.
+        sampling: Draw counts and batch size recorded in the source samples.
+        displacement: Imposed shift amplitudes of the source noise samples.
         displacements: Pooled-centred (realizations,frames,2) angular samples,
             at their captured real precision (including older float32 histories).
         reconstructor: Dimensionless absolute LO weights, shape (2,2*N).
@@ -146,6 +148,8 @@ class SensingNoiseMeasurements(_PhysicalRecord):
     request: SensingNoiseRequest
     controller: FixedGainIntegrator
     settings: SensingCalibrationSettings
+    sampling: SensingWfsSampling
+    displacement: u.Quantity
     displacements: u.Quantity
     reconstructor: u.Quantity
     feedback: u.Quantity
@@ -166,19 +170,22 @@ class SensingNoiseMeasurements(_PhysicalRecord):
             not isinstance(self.request, SensingNoiseRequest)
             or not isinstance(self.controller, FixedGainIntegrator)
             or not isinstance(self.settings, SensingCalibrationSettings)
+            or not isinstance(self.sampling, SensingWfsSampling)
         ):
             raise TypeError("typed measurement request/controller/settings required")
         object.__setattr__(
             self, "controller", _controller_at_precision(self.controller, self.dtype)
         )
+        displacement = _sensing_amplitudes(self.displacement, dtype=self.dtype)
+        object.__setattr__(self, "displacement", displacement)
         if self.displacement_sets is None:
-            if not self.settings.displacement.isscalar:
+            if not displacement.isscalar:
                 raise ValueError("wide sensing histories require their fitted displacement sets")
         else:
             if len(self.displacement_sets) != 2:
                 raise ValueError("sensing histories require one- and multi-NGS sets")
             _displacement_indices(
-                np.atleast_1d(self.settings.displacement.astype(self.dtype).value),
+                np.atleast_1d(displacement.value),
                 self.displacement_sets,
             )
             sets = tuple(tuple(map(float, radii)) for radii in self.displacement_sets)
@@ -306,9 +313,8 @@ def simulate_sensing_noise(
         requests: Asterisms and seeds defining the independent measurement cases.
         covariances: Covariance interpolators used for atmospheric reconstruction geometry.
         noise_prior: Separate pre-filter noise prior used in reconstruction.
-        settings: Noise-history and settling controls. For standalone wide-shift
-            captures, explicitly match the captured amplitudes, draw counts and
-            block size. The configured telemetry workflow infers these values.
+        settings: Noise-history and settling controls. Sampling and offsets are
+            taken from the fitted response.
         dtype: Noise simulation arithmetic precision, either float32 or float64.
 
     Yields:
@@ -334,18 +340,6 @@ def simulate_sensing_noise(
     settings = SensingCalibrationSettings() if settings is None else settings
     if not isinstance(settings, SensingCalibrationSettings):
         raise TypeError("typed sensing settings required")
-    if (
-        any(
-            getattr(settings, key) != getattr(response._sampling, key)
-            for key in ("zero_draws", "gain_draws", "block_draws")
-        )
-        or not np.array_equal(
-            settings.displacement.astype(dtype), response._displacement.astype(dtype)
-        )
-    ):
-        raise ValueError(
-            "measurement sampling/displacement settings differ from captured measurements"
-        )
     controller = response.model.controller
     if (
         controller.gain != covariances.controller.gain
@@ -415,6 +409,8 @@ def simulate_sensing_noise(
             request=request,
             controller=controller,
             settings=settings,
+            sampling=response._sampling,
+            displacement=response._displacement,
             displacements=displacements.astype(dtype).transpose(1, 2, 0) * u.mas,
             reconstructor=weights * u.one,
             feedback=feedback * u.one,
@@ -429,14 +425,18 @@ def simulate_sensing_noise(
         )
 
 
-def _settings_header(settings):
+def _settings_header(measurement):
+    settings = measurement.settings
+    sampling = measurement.sampling
     return {
-        **{
-            name: value
-            for name, value in settings.__dict__.items()
-            if name != "displacement"
-        },
-        "displacement_mas": settings.displacement.value.tolist(),
+        "seed": settings.seed,
+        "noise_realizations": settings.noise_realizations,
+        "noise_frames": settings.noise_frames,
+        "discard_frames": settings.discard_frames,
+        "zero_draws": sampling.zero_draws,
+        "gain_draws": sampling.gain_draws,
+        "block_draws": sampling.block_draws,
+        "displacement_mas": measurement.displacement.value.tolist(),
     }
 
 
@@ -465,7 +465,7 @@ def save_sensing_noise(measurement: SensingNoiseMeasurements, path: str | Path) 
         "zenith_angle_deg": float(request.zenith_angle.value),
         "seed": request.seed,
         "controller": controller_header(measurement.controller),
-        "settings": _settings_header(measurement.settings),
+        "settings": _settings_header(measurement),
     }
     if measurement.displacement_sets is not None:
         header["displacement_sets"] = measurement.displacement_sets
@@ -529,7 +529,12 @@ def load_sensing_noise(path: str | Path) -> SensingNoiseMeasurements:
         sets = header.get("displacement_sets")
         if (header["version"] == 3) != isinstance(sets, list):
             raise ValueError("sensing noise version and displacement layout disagree")
-        settings["displacement"] = u.Quantity(displacement, u.mas)
+        sampling = SensingWfsSampling(
+            zero_draws=settings.pop("zero_draws"),
+            gain_draws=settings.pop("gain_draws"),
+            block_draws=settings.pop("block_draws"),
+            seed=settings["seed"],
+        )
         request = SensingNoiseRequest(
             dtype=dtype,
             key=header["key"],
@@ -546,6 +551,8 @@ def load_sensing_noise(path: str | Path) -> SensingNoiseMeasurements:
             request=request,
             controller=read_controller_header(header["controller"], dtype=dtype),
             settings=SensingCalibrationSettings(**settings),
+            sampling=sampling,
+            displacement=u.Quantity(displacement, u.mas),
             displacement_sets=sets,
             **{
                 name: saved[name] * u.Unit(unit)

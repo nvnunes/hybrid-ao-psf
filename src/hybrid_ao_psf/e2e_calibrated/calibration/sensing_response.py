@@ -200,7 +200,7 @@ class SensingResponseResult:
 
 
 def _displacement_indices(amplitudes, displacement_sets):
-    """Find each captured amplitude requested for the one- and multi-NGS fits."""
+    """Find the signed sample rows for each set of requested amplitudes."""
     selections = []
     axes = np.array([[1, 0], [-1, 0], [0, 1], [0, -1]], dtype=amplitudes.dtype)
     for radii in displacement_sets:
@@ -221,12 +221,16 @@ def _displacement_indices(amplitudes, displacement_sets):
     return tuple(selections)
 
 
-def _response_over_displacements(item, rows, offsets, include_zero, *, retain_noise_samples=True):
-    """Fit gain and variance across offsets and optionally whiten the paired draws."""
+def _gain_over_displacements(item, rows, offsets):
+    """Fit a through-zero response to the mean measured shifts."""
+    means = item.samples.shifted.value[rows].mean(axis=1)
+    return np.sum(offsets * means) / np.sum(offsets**2)
+
+
+def _noise_over_displacements(item, rows, include_zero, *, retain_noise_samples=True):
+    """Remove each offset's mean and optionally whiten the paired draws."""
     shifted = item.samples.shifted.value[rows]
-    means = shifted.mean(axis=1)
-    gain = np.sum(offsets * means) / np.sum(offsets**2)
-    centred = shifted - means[:, None, :]
+    centred = shifted - shifted.mean(axis=1, keepdims=True)
     blocks = tuple(centred)
     if include_zero:
         zero = item.samples.zero.value
@@ -234,10 +238,19 @@ def _response_over_displacements(item, rows, offsets, include_zero, *, retain_no
     covariance = sum(block.T @ block / len(block) for block in blocks) / len(blocks)
     variance = np.trace(covariance) / 2
     if not retain_noise_samples:
-        return gain, variance, None
+        return variance, None
     pooled = np.concatenate(blocks)
     white = np.linalg.solve(np.linalg.cholesky(covariance), pooled.T).T
-    return gain, variance, _immutable_array(white, item.dtype)
+    return variance, _immutable_array(white, item.dtype)
+
+
+def _response_over_displacements(item, rows, offsets, include_zero, *, retain_noise_samples=True):
+    """Fit gain and variance over the same shifts in the legacy recipe."""
+    gain = _gain_over_displacements(item, rows, offsets)
+    variance, white = _noise_over_displacements(
+        item, rows, include_zero, retain_noise_samples=retain_noise_samples,
+    )
+    return gain, variance, white
 
 
 def build_sensing_response(
@@ -246,6 +259,8 @@ def build_sensing_response(
     field_radius: u.Quantity,
     magnitude_intervals: u.Quantity | None = None,
     displacement_sets: tuple[tuple[float, ...], tuple[float, ...]] | None = None,
+    gain_displacement_mas: float | None = None,
+    variance_displacement_mas: float | None = None,
     dtype: DTypeLike = np.float32,
     retain_noise_samples: bool = True,
 ) -> SensingResponseResult:
@@ -265,6 +280,10 @@ def build_sensing_response(
             the separate one- and multi-NGS fits. Wide-shift captures default to
             the same sets as Analytical. Local-shift captures use the
             single-response recipe when no sets are supplied.
+        gain_displacement_mas: Positive amplitude for the shared gain fit.
+        variance_displacement_mas: Positive amplitude for the shared variance
+            fit and optional offline noise samples. Supply both amplitudes in
+            place of the legacy displacement sets.
         dtype: Calculation precision, either float32 or float64.
         retain_noise_samples: Keep the paired draws for offline noise simulation.
 
@@ -275,6 +294,13 @@ def build_sensing_response(
         ValueError: If measurements conflict or leave required grid points unmeasured.
     """
     dtype = validate_psf_dtype(dtype)
+    shared_amplitudes = (gain_displacement_mas, variance_displacement_mas)
+    shared_recipe = any(value is not None for value in shared_amplitudes)
+    if shared_recipe and (
+        displacement_sets is not None
+        or any(value is None or not np.isfinite(value) or value <= 0 for value in shared_amplitudes)
+    ):
+        raise ValueError("Supply both shared displacements without separate NGS sets.")
     rows = {}
     noise_samples = {}
     spot_metrics = {}
@@ -296,7 +322,12 @@ def build_sensing_response(
         )
         if first is None:
             first = item
-            if not item.displacement.isscalar or displacement_sets is not None:
+            if shared_recipe:
+                gain_selection, variance_selection = _displacement_indices(
+                    np.atleast_1d(item.displacement.value),
+                    ((gain_displacement_mas,), (variance_displacement_mas,)),
+                )
+            elif not item.displacement.isscalar or displacement_sets is not None:
                 sets = displacement_sets if displacement_sets is not None else (
                     ONE_NGS_DISPLACEMENTS, MULTI_NGS_DISPLACEMENTS,
                 )
@@ -337,7 +368,14 @@ def build_sensing_response(
                 raise ValueError(
                     "Spot metrics must match across magnitudes at a direction."
                 )
-        if selections:
+        if shared_recipe:
+            gain_rows, offsets, _ = gain_selection
+            variance_rows, _, include_zero = variance_selection
+            gain = _gain_over_displacements(item, gain_rows, offsets)
+            variance, white = _noise_over_displacements(
+                item, variance_rows, include_zero, retain_noise_samples=retain_noise_samples,
+            )
+        elif selections:
             fits = [
                 _response_over_displacements(
                     item, *selection, retain_noise_samples=retain_noise_samples
@@ -399,7 +437,10 @@ def build_sensing_response(
     object.__setattr__(result, "_noise_samples", MappingProxyType(noise_samples))
     object.__setattr__(result, "_spot_metrics", MappingProxyType(spot_metrics))
     object.__setattr__(result, "_sampling", first.sampling)
-    object.__setattr__(result, "_displacement", first.displacement)
+    object.__setattr__(
+        result, "_displacement",
+        variance_displacement_mas * u.mas if shared_recipe else first.displacement,
+    )
     object.__setattr__(result, "_noise_group_sizes", noise_group_sizes)
     object.__setattr__(result, "_displacement_sets", selected_sets)
     return result

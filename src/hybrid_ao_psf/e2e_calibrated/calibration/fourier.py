@@ -14,7 +14,7 @@ from ...fitted.fourier import (
     save_fourier_tables,
 )
 from ...fitted.sensing_grid import rectangular_neighbors
-from .sensing_response import _displacement_indices, _response_over_displacements
+from .sensing_response import _displacement_indices, _noise_over_displacements
 from .telemetry import TelemetryCalibration
 
 
@@ -22,18 +22,6 @@ def _sensing_axes(plane):
     with h5py.File(plane.sensing_path, "r") as file:
         x, y = file["positions"][:].T
         return np.unique(x), np.unique(y), file["magnitudes"][:]
-
-
-def _normalized_draws(item, selection):
-    _, _, white = _response_over_displacements(item, *selection)
-    if not selection[2]:
-        return white
-    # Each signed offset and the unshifted spot have equal probability.
-    zero = item.sampling.zero_draws
-    repeats, remainder = divmod(item.sampling.gain_draws, zero)
-    if remainder or not repeats:
-        raise ValueError("Fourier fitting requires shifted draw counts divisible by unshifted counts.")
-    return np.concatenate((np.repeat(white[:zero], repeats, axis=0), white[zero:]))
 
 
 def _plane_tables(calibration, plane, sensing_axes, field, frequency_band, frequency_spacing):
@@ -45,29 +33,28 @@ def _plane_tables(calibration, plane, sensing_axes, field, frequency_band, frequ
     required = {position for neighbors in corners.values() for position, _ in neighbors}
     magnitude_indices = {value: i for i, value in enumerate(magnitudes)}
     tables = {}
-    selections = None
+    rows = None
+    amplitude = calibration.configuration.sensing.fourier_displacement_mas
     for item in calibration._read_sensing_measurements(plane):
         position = tuple(item.position.to_value(u.arcsec))
         if position not in required:
             continue
-        if selections is None:
-            selections = _displacement_indices(
-                np.atleast_1d(item.displacement.to_value(u.mas)),
-                calibration.configuration.sensing_displacement_sets,
+        if rows is None:
+            ((rows, _, _),) = _displacement_indices(
+                np.atleast_1d(item.displacement.to_value(u.mas)), ((amplitude,),),
             )
         im = magnitude_indices[item.magnitude.to_value(u.mag)]
-        for family, selection in enumerate(selections):
-            tables[family, position, im] = _packed_centroid_table(
-                _normalized_draws(item, selection), frequency_band, frequency_spacing,
-            )
+        _, white = _noise_over_displacements(item, rows, False)
+        tables[position, im] = _packed_centroid_table(white, frequency_band, frequency_spacing)
 
     for (i, j), neighbors in corners.items():
-        for family, im in product(range(2), range(len(magnitudes))):
+        for im in range(len(magnitudes)):
             packed = sum(
-                weight * tables[family, position, im].astype(np.complex128)
+                weight * tables[position, im].astype(np.complex128)
                 for position, weight in neighbors
             )
-            yield (family, i, j, im), packed
+            for family in range(2):
+                yield (family, i, j, im), packed
 
 
 def fit_calibrated_fourier(
@@ -86,9 +73,8 @@ def fit_calibrated_fourier(
 
     Returns:
         Path to the fitted bank. Sensing telemetry is processed one zenith
-        plane at a time using the configured frequency spacing. Shifted draw
-        counts must be divisible by unshifted counts when a family includes
-        the unshifted spot.
+        plane at a time using the configured frequency spacing and Fourier
+        displacement. Both NGS count families use the same fitted tables.
     """
     field = np.asarray(field, dtype=np.float64)
     planes = sorted(calibration._planes.items())

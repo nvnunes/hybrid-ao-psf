@@ -49,9 +49,6 @@ PRIOR_FWHM_POINTS = 33
 PUPIL_RESOLUTION = 32
 COMA_SAMPLES = 256
 COMA_NOISE_DRAWS = 2048
-SENSING_ZERO_DRAWS = 2048
-SENSING_GAIN_DRAWS = 256
-SENSING_DISPLACEMENT = 10 * u.mas
 
 RANDOM_SEED = 42
 REALIZATIONS = 4
@@ -205,8 +202,8 @@ def _measure_fixed_spot(
     ) * _relative_response(photons_per_frame)
 
     rng = np.random.default_rng(seed)
-    unshifted = _centroid_noise(rng, photons_per_frame, (settings.zero_draws,))
-    paired_noise = _centroid_noise(rng, photons_per_frame, (settings.gain_draws,))
+    unshifted = _centroid_noise(rng, photons_per_frame, (settings.draws,))
+    paired_noise = _centroid_noise(rng, photons_per_frame, (settings.draws,))
     shifted = gain * shifts[:, None, :] + paired_noise[None, :, :]
     return unshifted, shifted
 
@@ -243,15 +240,15 @@ def _write_sensing(
     )
     photon_counts = photometry.magnitude_to_photons_per_frame(magnitudes).value
     airmass = 1 / np.cos(zenith_angle.to_value(u.rad))
-    shifts = config.sensing.displacement.to_value(u.mas) * np.array(
-        [[1, 0], [-1, 0], [0, 1], [0, -1]]
-    )
+    axes = np.array([[1, 0], [-1, 0], [0, 1], [0, -1]])
+    amplitudes = np.asarray(config.sensing.capture_amplitudes_mas)
+    shifts = (amplitudes[:, None, None] * axes).reshape(-1, 2)
     grid_shape = (len(positions), len(magnitudes))
     tilt_unshifted = np.empty(
-        (*grid_shape, config.sensing.zero_draws, 2), dtype=config.dtype
+        (*grid_shape, config.sensing.draws, 2), dtype=config.dtype
     )
     tilt_shifted = np.empty(
-        (*grid_shape, len(shifts), config.sensing.gain_draws, 2), dtype=config.dtype
+        (*grid_shape, len(shifts), config.sensing.draws, 2), dtype=config.dtype
     )
     first_seed = config.sensing.seed + plane * np.prod(grid_shape)
     for case, (direction, magnitude) in enumerate(np.ndindex(grid_shape)):
@@ -336,11 +333,6 @@ def main(ini: Path, output_dir: Path) -> None:
     config = load_e2e_calibration_configuration(ini).with_overrides(
         dtype=np.float64,
         coma={"samples": COMA_SAMPLES, "noise_draws": COMA_NOISE_DRAWS},
-        sensing={
-            "zero_draws": SENSING_ZERO_DRAWS,
-            "gain_draws": SENSING_GAIN_DRAWS,
-            "displacement": SENSING_DISPLACEMENT,
-        },
     )
     _, sections = read_ini(config.source)
     frame_rate_hz = read_ini_scalar(

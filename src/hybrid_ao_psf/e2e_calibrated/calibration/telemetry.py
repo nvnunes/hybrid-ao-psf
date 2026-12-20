@@ -27,7 +27,6 @@ from .coma import (
 from .config import (
     _SENSING_ASTERISM_COUNT_KEYS,
     E2ECalibrationConfiguration,
-    SensingCalibrationSettings,
     _read_e2e_calibration_configuration,
 )
 from .contracts import (
@@ -510,17 +509,23 @@ class TelemetryCalibration(_CalibrationWorkflow):
         measurements: Iterable[SensingCalibrationMeasurements],
         *,
         retain_noise_samples: bool = True,
+        magnitude_intervals: u.Quantity | None = None,
     ) -> SensingResponseResult:
         """Fit gain and variance at the configured field radius and precision.
 
         The measurements supply the common photometry, controller and sampling.
         Retain paired draws when the result will be used for offline noise simulation.
+        Optional magnitude intervals declare nonuniform grid spacing.
         """
+        recipe = self.configuration.sensing
         return build_sensing_response(
             measurements,
             field_radius=self._field_radius,
             dtype=self.configuration.dtype,
             retain_noise_samples=retain_noise_samples,
+            magnitude_intervals=magnitude_intervals,
+            gain_displacement_mas=recipe.gain_displacement_mas,
+            variance_displacement_mas=recipe.variance_displacement_mas,
         )
 
     def sensing_noise_requests(
@@ -582,20 +587,6 @@ class TelemetryCalibration(_CalibrationWorkflow):
                     dtype=self.configuration.dtype,
                 )
             yield histories
-
-    def _sensing_simulation_settings(
-        self, response: SensingResponseResult
-    ) -> SensingCalibrationSettings:
-        """Use captured draw counts and displacement with the configured simulation lengths."""
-        if not isinstance(response, SensingResponseResult):
-            raise TypeError("response must be a SensingResponseResult")
-        return replace(
-            self.configuration.sensing,
-            zero_draws=response._sampling.zero_draws,
-            gain_draws=response._sampling.gain_draws,
-            block_draws=response._sampling.block_draws,
-            displacement=response._displacement,
-        )
 
     def _read_sensing_measurements(self, plane: ZenithTelemetry):
         """Yield one calibration measurement per position and magnitude in the file.

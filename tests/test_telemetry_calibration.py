@@ -32,6 +32,7 @@ def _calibration(
     block_draws=4,
     asterism_counts=None,
     fourier_frequency_spacing=0.05,
+    sensing_amplitudes=(10, 10, 10),
 ) -> TelemetryCalibration:
     return TelemetryCalibration(
         E2ECalibrationConfiguration(
@@ -40,7 +41,12 @@ def _calibration(
             reconstructor_model="reconstructor/model.json",
             coma_model="coma/model.json",
             sensing_model="sensing/model.json",
-            sensing=SensingCalibrationSettings(block_draws=block_draws),
+            sensing=SensingCalibrationSettings(
+                block_draws=block_draws,
+                gain_displacement_mas=sensing_amplitudes[0],
+                variance_displacement_mas=sensing_amplitudes[1],
+                fourier_displacement_mas=sensing_amplitudes[2],
+            ),
             fourier_frequency_spacing=fourier_frequency_spacing,
             dtype=dtype,
         ),
@@ -160,6 +166,8 @@ def test_sensing_infers_draws_and_orders_shifts_from_the_file(tmp_path, wide):
 
 @pytest.mark.parametrize(("spacing", "shape"), [(0.05, (2, 74, 147)), (0.10, (2, 39, 77))])
 def test_calibrated_fourier_blends_normalized_tables_on_the_output_grid(tmp_path, spacing, shape):
+    from hybrid_ao_psf.fitted.fourier import _packed_centroid_table
+
     rng = np.random.default_rng(22)
     shifts = np.concatenate([
         [[r, 0], [-r, 0], [0, r], [0, -r]] for r in (10, 20, 30, 40, 50, 70)
@@ -179,17 +187,32 @@ def test_calibrated_fourier_blends_normalized_tables_on_the_output_grid(tmp_path
         coma_path=tmp_path / "coma.h5",
         sensing_path=path,
     )
-    calibration = _calibration(tmp_path, [plane], fourier_frequency_spacing=spacing)
+    calibration = _calibration(
+        tmp_path, [plane], fourier_frequency_spacing=spacing, sensing_amplitudes=(10, 20, 40),
+    )
     band = 3.5
     native = fit_calibrated_fourier(calibration, tmp_path / "native", field=[-12, 12], frequency_band=band)
     coarse = fit_calibrated_fourier(calibration, tmp_path / "coarse", field=[0], frequency_band=band)
-    with h5py.File(native, "r") as reference, h5py.File(coarse, "r") as fitted:
+    with (
+        h5py.File(native, "r") as reference,
+        h5py.File(coarse, "r") as fitted,
+        h5py.File(path, "r") as draws,
+    ):
+        shifts_40 = np.max(np.abs(shifts), axis=1) == 40
+        measured = draws["tilt_shifted"][0, 0, shifts_40]
+        centred = (measured - measured.mean(axis=1, keepdims=True)).reshape(-1, 2)
+        lower = np.linalg.cholesky(centred.T @ centred / len(centred))
+        white = np.linalg.solve(lower, centred.T).T
+        expected_corner = _packed_centroid_table(white, band, spacing)
+        np.testing.assert_allclose(
+            reference["coefficients"][0, 0, 0, 0, 0], expected_corner, atol=2e-7,
+        )
         expected = reference["coefficients"][:, 0, :, :, 0].astype(np.complex128).mean(axis=(1, 2))
         actual = fitted["coefficients"][:, 0, 0, 0, 0]
         assert reference.attrs["frequency_band"] == fitted.attrs["frequency_band"] == band
         assert reference.attrs["frequency_spacing"] == fitted.attrs["frequency_spacing"] == spacing
         assert actual.shape == shape
-        assert not np.array_equal(expected[0], expected[1])
+        np.testing.assert_array_equal(expected[0], expected[1])
         np.testing.assert_array_equal(actual, expected.astype(np.complex64))
 
 
@@ -395,7 +418,8 @@ def test_sensing_uses_measured_directions_and_retained_spot_metrics(tmp_path):
         20: [(0, 0), (2, 3), (5, 4)],
         30: [(3, 2), (6, 4), (8, 7)],
     }
-    shifts = np.array([[8, 0], [-8, 0], [0, 8], [0, -8]])
+    axes = np.array([[1, 0], [-1, 0], [0, 1], [0, -1]])
+    shifts = np.concatenate((8 * axes, 15 * axes))
     for angle, positions in positions_by_angle.items():
         path = tmp_path / f"sensing-{angle}.h5"
         with h5py.File(path, "w") as file:
@@ -406,9 +430,10 @@ def test_sensing_uses_measured_directions_and_retained_spot_metrics(tmp_path):
             file["shifts"] = shifts
             noise = rng.standard_normal((3, 2, 120, 2))
             file["tilt_unshifted"] = noise
-            file["tilt_shifted"] = (
-                noise[:, :, None] + 0.9 * shifts[None, None, :, None, :]
-            )
+            file["tilt_shifted"] = np.concatenate((
+                2 * noise[:, :, None] + 0.5 * shifts[None, None, :4, None, :],
+                noise[:, :, None] + 0.9 * shifts[None, None, 4:, None, :],
+            ), axis=2)
         planes.append(
             ZenithTelemetry(
                 zenith_angle=angle * u.deg,
@@ -418,13 +443,24 @@ def test_sensing_uses_measured_directions_and_retained_spot_metrics(tmp_path):
             )
         )
     calibration = _calibration(
-        tmp_path, planes, block_draws=6, asterism_counts=(1, 1, 0)
+        tmp_path, planes, block_draws=6, asterism_counts=(1, 1, 0), sensing_amplitudes=(15, 8, 15),
     )
     measurements = list(calibration.read_sensing())
     saved = tmp_path / "sensing-measurements.npz"
     save_sensing_measurements(measurements[0], saved)
     measurements[0] = load_sensing_measurements(saved)
     response = calibration.build_sensing_response(measurements)
+    point = measurements[0]
+    for family in ("single", "multi"):
+        prediction = response.model.predict(
+            positions=point.position[None, :],
+            magnitudes=point.magnitude,
+            zenith_angle=point.zenith_angle,
+            family=family,
+        )
+        np.testing.assert_allclose(prediction.gain.value, 0.9)
+        expected_variance = np.var(point.samples.shifted.value[:4], axis=1).mean()
+        np.testing.assert_allclose(prediction.variance.value, expected_variance)
     for plane in planes:
         plane.sensing_path.unlink()
 
