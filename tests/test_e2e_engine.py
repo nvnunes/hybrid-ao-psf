@@ -629,7 +629,7 @@ def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path, 
         replace(science, path=None, psf_shape=(11, 11), psf_grid=science.psf_grid[..., 1:-1]),
         science_path, overwrite=True,
     )
-    gaussian = replace(load_configuration(configured, lo_model="precomputed"), noise_model="gaussian")
+    gaussian = load_configuration(configured, lo_model="precomputed")
     gaussian_checksum = gaussian.prediction_inputs_checksum()
     original_ini = configured.read_text()
     with configured.open("a") as stream:
@@ -664,12 +664,19 @@ def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path, 
     )
 
     configured.write_text(original_ini)
-    default = load_configuration(configured, lo_model="precomputed")
-    assert default.noise_model == "fourier"
-    assert default.prediction_inputs_checksum() == config.prediction_inputs_checksum()
+    gaussian = load_configuration(configured, lo_model="precomputed")
+    assert gaussian.noise_model == "gaussian"
+    assert gaussian.prediction_inputs_checksum() == gaussian_checksum
+    baseline = simulate_configuration(gaussian, diagnostics="validation")
+
+    configured.write_text(original_ini + "NoiseModel = fourier\n")
+    assert config.noise_model == "fourier"
+    inputs = load_model(config).inputs
+    assert inputs.fourier_tables is not None
+    assert replace(inputs, noise_model=None).noise_model == "gaussian"
     with pytest.raises(ValueError, match="Saved Fourier results"):
-        default.diagnostic_fields("debug")
-    result = simulate_configuration(default, diagnostics="debug")
+        config.diagnostic_fields("debug")
+    result = simulate_configuration(config, diagnostics="debug")
     distribution = result.diagnostics.e2e_calibrated.displacement_distribution
     assert isinstance(distribution, FourierCentroidErrorDistribution)
     assert len(distribution.tables) == 2
@@ -677,11 +684,6 @@ def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path, 
     for table, weights in zip(distribution.tables, ([0.75, 0.25], [0.25, 0.75]), strict=True):
         expected = np.einsum("i,j,k,ijkab->ab", weights, weights, [0.5, 0.5], packed[1, 0])
         np.testing.assert_allclose(table.coefficients[centre:], expected, rtol=0, atol=1e-10)
-    configured.write_text(original_ini + "NoiseModel = gaussian\n")
-    override = load_configuration(configured, lo_model="precomputed")
-    assert override.noise_model == "gaussian"
-    baseline = simulate_configuration(override, diagnostics="validation")
-    configured.write_text(original_ini)
     np.testing.assert_array_equal(result.diagnostics.covariance.ctot, baseline.diagnostics.covariance.ctot)
     assert not np.array_equal(result.psfs, baseline.psfs)
     saved = run_configuration(configured, lo_model="precomputed", output=output, diagnostics="validation")
@@ -690,21 +692,21 @@ def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path, 
 
     working = DiskCachePath(path=tmp_path / "working", retention="lru", max_disk_bytes=1_000_000)
     cache = DiskCache(paths=(working,))
-    ordinary = simulate(default.request, lo_model=load_model(default, cache=cache))
+    ordinary = simulate(config.request, lo_model=load_model(config, cache=cache))
     np.testing.assert_array_equal(ordinary.psfs, result.psfs)
     assert cache.size_bytes == cache.disk_size_bytes == 0
 
     warmup = DiskCachePath(path=tmp_path / "warmup", retention="warmup", max_disk_bytes=1_000_000)
     seed = DiskCache(paths=(warmup,), max_bytes=0)
-    simulate(default.request, lo_model=load_model(default, cache=seed))
+    simulate(config.request, lo_model=load_model(config, cache=seed))
     assert len(list(warmup.path.rglob("*.prepared"))) == 1
 
-    _, first, *_ = default.request.science_positions
-    subset = replace(default.request, science_positions=first[None])
+    _, first, *_ = config.request.science_positions
+    subset = replace(config.request, science_positions=first[None])
     readonly = replace(warmup, retention="readonly", max_disk_bytes=None)
     reader = DiskCache(paths=(readonly, working))
-    model = load_model(default, cache=reader)
-    provider = model.inputs.bind(default.request.zenith_angle)
+    model = load_model(config, cache=reader)
+    provider = model.inputs.bind(config.request.zenith_angle)
     digest = sha256(path.read_bytes()).hexdigest()
     assert provider.cache_identity == f"{_revisions.PRECOMPUTED_LO_LOOKUP_REVISION}:{digest}"
 
@@ -719,8 +721,8 @@ def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path, 
         repeated = simulate(subset, lo_model=model)
     np.testing.assert_array_equal(loaded.psfs, result.psfs[1:2])
 
-    same_metrics = load_psf_metric_interpolator(default.ngs_metric_file)
-    same_fit = load_model(default, cache=reader, ngs_metrics=same_metrics)
+    same_metrics = load_psf_metric_interpolator(config.ngs_metric_file)
+    same_fit = load_model(config, cache=reader, ngs_metrics=same_metrics)
     with monkeypatch.context() as patches:
         patches.setattr(FourierCentroidErrorDistribution, "noise_otf", unexpected)
         np.testing.assert_array_equal(simulate(subset, lo_model=same_fit).psfs, loaded.psfs)
@@ -738,7 +740,7 @@ def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path, 
         blur_calls.append(True)
         return noise_otf(*args, **kwargs)
 
-    override = load_model(default, cache=reader, ngs_metrics=AlternateMetrics())
+    override = load_model(config, cache=reader, ngs_metrics=AlternateMetrics())
     with monkeypatch.context() as patches:
         patches.setattr(FourierCentroidErrorDistribution, "noise_otf", record_noise_otf)
         changed = simulate(subset, lo_model=override)
@@ -761,7 +763,7 @@ def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path, 
             _revisions, "PRECOMPUTED_LO_LOOKUP_REVISION",
             _revisions.PRECOMPUTED_LO_LOOKUP_REVISION + 1,
         )
-        revised_model = load_model(default, cache=reader)
+        revised_model = load_model(config, cache=reader)
         revised = simulate(subset, lo_model=revised_model)
     assert len(rebuilds) == 1
     np.testing.assert_array_equal(revised.psfs, loaded.psfs)
@@ -787,7 +789,7 @@ def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path, 
                 else:
                     artifact.write_bytes(original + b"\n")
                 assert artifact.read_bytes() != original
-                changed_model = load_model(default, cache=reader)
+                changed_model = load_model(config, cache=reader)
                 changed = simulate(subset, lo_model=changed_model)
                 assert len(rebuilds) == expected, artifact.name
                 np.testing.assert_array_equal(changed.psfs, loaded.psfs)
@@ -795,7 +797,7 @@ def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path, 
                 if artifact != artifacts.fourier_tables:
                     artifact.write_bytes(original)
 
-    changed_provider = changed_model.inputs.bind(default.request.zenith_angle)
+    changed_provider = changed_model.inputs.bind(config.request.zenith_angle)
     assert changed_provider.cache_identity != provider.cache_identity
     assert config.prediction_inputs_checksum() != checksum
     assert gaussian.prediction_inputs_checksum() == gaussian_checksum
@@ -803,13 +805,13 @@ def test_precomputed_fourier_loads_selected_packed_tables(configured, tmp_path, 
         save_result(tmp_path / "fourier-debug.h5", result)
 
     with pytest.raises(ValueError, match="loading must be"):
-        load_model(default, loading="invalid")
-    ondemand = load_model(default, loading="ondemand")
-    eager = load_model(default, loading="eager")
+        load_model(config, loading="invalid")
+    ondemand = load_model(config, loading="ondemand")
+    eager = load_model(config, loading="eager")
     path.unlink()
     with pytest.raises(FileNotFoundError, match="fourier.h5"):
-        simulate(default.request, lo_model=ondemand)
-    loaded = simulate(default.request, lo_model=eager, diagnostics="debug")
+        simulate(config.request, lo_model=ondemand)
+    loaded = simulate(config.request, lo_model=eager, diagnostics="debug")
     np.testing.assert_array_equal(loaded.psfs, result.psfs)
     loaded_distribution = loaded.diagnostics.e2e_calibrated.displacement_distribution
     for actual, expected in zip(loaded_distribution.tables, distribution.tables, strict=True):

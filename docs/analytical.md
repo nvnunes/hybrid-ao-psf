@@ -58,8 +58,8 @@ Use `sample_analytical_fourier()` to generate the companion `fourier.h5`
 product from paired detector draws. Supply the normalized coverage per
 frequency axis with `frequency_band` and the normalized spacing in inverse
 mas with `frequency_spacing` (default 0.05). The bank records these values for
-Precomputed prediction, which uses Fourier by default when the bank is present. Set `NoiseModel = gaussian` under
-`[hybrid]` to select Single Gaussian.
+Precomputed prediction. Set `NoiseModel = fourier` under `[hybrid]` to use the
+bank.
 [Precomputed configuration](configuration.md#precomputed-configuration)
 
 ## Physical Inputs

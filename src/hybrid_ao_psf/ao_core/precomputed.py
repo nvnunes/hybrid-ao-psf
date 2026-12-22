@@ -105,8 +105,7 @@ class PrecomputedInputs:
         if self.noise_model not in (None, "gaussian", "fourier"):
             raise ValueError("Precomputed NoiseModel must be gaussian or fourier.")
         if self.noise_model is None:
-            default = "fourier" if self.fourier_tables is not None else "gaussian"
-            object.__setattr__(self, "noise_model", default)
+            object.__setattr__(self, "noise_model", "gaussian")
         if self.noise_model == "fourier" and self.fourier_tables is None:
             raise ValueError("Precomputed Fourier blur requires fitted Fourier tables.")
         if not isinstance(self.ngs_metrics, PsfMetricProvider):

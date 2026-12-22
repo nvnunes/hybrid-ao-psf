@@ -191,14 +191,12 @@ containing `reconstructor.json`, `covariance.json`, `coma.json` and
 provider uses the controller and photometry settings saved with the fitted models.
 The recorded `E2ECalibratedModelPath` spelling is accepted for existing runs.
 
-Set `NoiseModel = gaussian` for Single Gaussian. Set `NoiseModel = fourier`
+Precomputed prediction uses Single Gaussian by default. Set `NoiseModel = fourier`
 to use `fourier.h5` beside the sensing manifest.
 Hybrid reads the neighboring packed tables for each guide star. AO Core
 restores the angular scale from the fitted sensing variance. Fourier
 requires square science PSFs. Saved Fourier results support `none` and
 `validation` diagnostics.
-If `NoiseModel` is omitted, Hybrid selects Fourier when `fourier.h5` is
-present and Single Gaussian otherwise.
 The requested wavelength, ZA, directions, magnitudes and feedback strengths
 must lie within the applicable provider/product supports.
 

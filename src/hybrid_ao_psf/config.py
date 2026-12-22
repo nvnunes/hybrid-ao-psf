@@ -98,8 +98,7 @@ class HybridConfiguration(Configuration):
         estimator_regularization: Common HO reconstructor's diagonal regularization
             as a fraction of the mean prior slope variance.
         noise_model: Analytical blur uses Sampled Centroid Error by default and also accepts
-            gaussian or fourier. Precomputed blur defaults to Fourier when
-            a fitted bank is present and to Single Gaussian otherwise.
+            gaussian or fourier. Precomputed blur defaults to Single Gaussian.
         fourier_frequency_band: Normalized frequency coverage per axis for
             Direct Fourier and the offline bank builders.
         one_ngs_displacements: Signed-axis displacement magnitudes in mas for
@@ -153,8 +152,7 @@ class HybridConfiguration(Configuration):
             if inputs is not None and self.ngs_metric_file != inputs.ngs_metrics:
                 raise ValueError("E2E ngs_metric_file must match calibrated_inputs.ngs_metrics.")
             if self.noise_model is None:
-                has_fourier = inputs is not None and inputs.fourier_tables.is_file()
-                object.__setattr__(self, "noise_model", "fourier" if has_fourier else "gaussian")
+                object.__setattr__(self, "noise_model", "gaussian")
         if self.lo_model is LowOrderModel.MASTSEL and self.mastsel_ini:
             native = parse_ini(self.mastsel_ini)
             if native.has_option("telescope", "windPsdFile"):
