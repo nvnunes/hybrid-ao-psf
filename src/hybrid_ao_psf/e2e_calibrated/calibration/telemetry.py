@@ -304,7 +304,6 @@ class TelemetryCalibration(_CalibrationWorkflow):
             discard=discard,
             checkpoints=checkpoints,
             solver=settings,
-            field_pairs=self.configuration.covariance_field_pairs,
         )
 
     def measure_covariance(self) -> Iterator[CovarianceCalibrationMeasurements]:

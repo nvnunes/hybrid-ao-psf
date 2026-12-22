@@ -233,7 +233,7 @@ NoiseFrames = 2048
 DiscardFrames = 384
 ```
 
-For the field-pair covariance fit, set `FieldArcsec`, `SeparationArcsec` and
+For the joint covariance fit, set `FieldArcsec`, `SeparationArcsec` and
 `DiscardFrames` in `[covariance.calibrated]`. The Cartesian field knots use uniform
 spacing. The signed separation knots are symmetric about zero and include
 all differences between field knots. `DiscardFrames` is the fixed number of
@@ -244,13 +244,13 @@ optimality gap and relative coma eigenvalue cutoff. Their defaults are
 500, 0.10 and 1e-8. Explicit arguments to
 `TelemetryCalibration.fit_covariance()` override the INI values.
 
-The calibrated fit pools tilt-only targets by signed separation, keeps
-coma-related targets by field-point pair, and fits the joint covariance
-with fixed tilt variances. Version 6 covariance products use unsmoothed
-thin-plate field weights and linear interpolation in feedback and airmass.
+The calibrated fit averages tilt-only measurements by signed separation
+and fits all six covariance blocks jointly with fixed tilt variances.
+Version 7 products interpolate tilt-only blocks linearly in signed
+separation and blocks involving coma with thin-plate splines in field
+position. Both use linear interpolation in feedback and airmass.
 Analytical sampling selects `[covariance.analytical]`. Both readers fall
-back to `[covariance]` for existing configurations. A telemetry fit using
-that legacy section retains the stationary-tilt fit.
+back to `[covariance]` for existing configurations.
 
 Each calibration family has its own section. For HDF5 noise simulation,
 set `OneNGSAsterisms`,
@@ -427,9 +427,8 @@ Serialize writers.
 New files respect the process umask and replacement preserves file permissions.
 
 The joint Calibrated covariance fit stores tilt-only blocks by signed
-separation. The field-pair fit stores these blocks by absolute position.
-Both layouts store coma terms by field pair and pack the symmetric
-field-pair autocovariances. Prediction reads the packed tables directly.
+separation and coma terms by field pair. It packs the symmetric coma
+autocovariances. Prediction reads the packed tables directly.
 The `normalized_tables` property expands each requested table for inspection.
 Older dense covariance archives remain readable.
 

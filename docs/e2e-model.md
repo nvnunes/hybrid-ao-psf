@@ -44,10 +44,10 @@ each guide star. Standalone INI runs record the fitted input paths under
 
 Both sources use a JSON manifest per product and an NPZ array file where
 required. The loader uses the representation recorded in the manifest.
-Analytical and joint Calibrated covariance fits use signed Cartesian
-separation for tilt-only blocks and absolute field positions for blocks
-involving coma. The Calibrated field-pair fit uses absolute field
-positions for all blocks. Three-order
+Analytical and Calibrated covariance fits use signed Cartesian separation
+for tilt-only blocks and absolute field positions for blocks involving
+coma. The Calibrated fit uses thin-plate interpolation for blocks involving
+coma. Three-order
 coma products use a common interpolator. The Analytical response varies
 with field position. The Calibrated response uses a single field entry
 that applies across the field.

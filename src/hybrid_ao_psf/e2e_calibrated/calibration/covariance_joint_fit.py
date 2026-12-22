@@ -13,7 +13,6 @@ import numpy as np
 from scipy.interpolate import RegularGridInterpolator
 from scipy.linalg import eigh
 from scipy.linalg.blas import dsyrk
-from scipy.optimize import minimize
 
 from ...fitted.covariance import CovarianceFunctions
 from ...fitted.covariance_grid import (
@@ -28,7 +27,6 @@ from .covariance_validation import joint_query_check
 
 CHECKPOINT_INTERVAL = 100
 SOLVER_CONTEXT = "solver-context.npz"
-FIELD_PAIR_CHECKPOINT = "field-pair-fit.npz"
 
 
 def _field_points(x, y):
@@ -174,54 +172,6 @@ def _load_checkpoint(path, identity, target):
     return dual, accelerated, step, history
 
 
-def _fit_field_pairs(target, tilt_size, solver):
-    """Project a normalized target onto PSD matrices with fixed tilt variances."""
-    fixed = np.arange(tilt_size)
-    variances = target[fixed, fixed]
-    target_half_norm = 0.5 * np.sum(target**2)
-
-    def evaluate(multipliers):
-        shifted = target.copy()
-        shifted[fixed, fixed] += multipliers
-        values, vectors = eigh(shifted, driver="evd", check_finite=False)
-        positive = values > 0
-        values, vectors = values[positive], vectors[:, positive]
-        loss = 0.5 * (values @ values) - multipliers @ variances
-        gradient = (vectors[fixed] ** 2) @ values - variances
-        return loss, gradient, values, vectors
-
-    def objective(multipliers):
-        loss, gradient, _, _ = evaluate(multipliers)
-        return loss - target_half_norm, gradient
-
-    result = minimize(
-        objective,
-        np.zeros(tilt_size),
-        jac=True,
-        method="L-BFGS-B",
-        options={"maxiter": solver.maximum_iterations, "ftol": 1e-12, "gtol": 1e-7},
-    )
-    loss, _, values, vectors = evaluate(result.x)
-    fitted = (vectors * values) @ vectors.T
-    # Scale both arguments to restore the fixed variances while preserving PSD.
-    scale = np.sqrt(variances / fitted[fixed, fixed])
-    fitted[fixed, :] *= scale[:, None]
-    fitted[:, fixed] *= scale
-    np.testing.assert_allclose(fitted[fixed, fixed], variances, rtol=1e-13, atol=0)
-    primal = 0.5 * np.sum((fitted - target) ** 2)
-    dual = target_half_norm - loss
-    tolerance = np.finfo(target.dtype).eps * max(target_half_norm, 1)
-    gap = 0.0 if abs(primal - dual) <= tolerance else (primal - dual) / max(primal, tolerance)
-    if not -1e-8 <= gap <= solver.relative_gap:
-        raise RuntimeError(f"Uncertified covariance fit: gap {gap:.4g}, {result.message}")
-    return fitted, {
-        "iteration": result.nit,
-        "relative_gap": gap,
-        "primal_objective": primal,
-        "dual_bound": dual,
-    }
-
-
 def _expand_fit(fitted, basis, tilt_rms, coma_rms):
     """Restore the original field channels and each channel's physical scale."""
     tilt_size = len(tilt_rms)
@@ -252,7 +202,6 @@ def _joint_fit(
     resume,
     input_identity,
     solver,
-    field_pairs=False,
 ):
     """Fit a joint PSD on the rectangular field grid with stationary tilt blocks.
 
@@ -346,21 +295,6 @@ def _joint_fit(
         f"Joint fit dimension {len(target)} ({basis.shape[1]} retained coma modes)",
         flush=True,
     )
-
-    if field_pairs:
-        fitted, certificate = _fit_field_pairs(target, tilt_size, solver)
-        variances = fitted[tilt_diagonal, tilt_diagonal]
-        certificate["max_relative_zero_variance_error"] = float(
-            np.max(abs(variances / target_variances - 1))
-        )
-        certificate["primal_objective"] += omitted_loss
-        certificate["dual_bound"] += omitted_loss
-        print(
-            f"Fit certified after {certificate['iteration']} iterations "
-            f"(relative gap {certificate['relative_gap']:.3g}).",
-            flush=True,
-        )
-        return _expand_fit(fitted, basis, tilt_rms, coma_rms), None, [certificate]
 
     def project(matrix):
         blocks = matrix[:tilt_size, :tilt_size].reshape(n, channels, n, channels)
@@ -504,11 +438,8 @@ def _tables(joint, stationary, n, feedback, separation):
     size = n * channels
     cross = joint[:size, size:].reshape(n, b + 1, 2, n, b, 6)
     coma = joint[size:, size:].reshape(n, b, 6, n, b, 6)
-    if stationary is None:
-        tilt = joint[:size, :size].reshape(n, b + 1, 2, n, b + 1, 2)
-    else:
-        tilt = stationary.reshape(len(separation), len(separation), b + 1, 2, b + 1, 2)
-        tilt = tilt.transpose(0, 2, 3, 1, 4, 5)
+    tilt = stationary.reshape(len(separation), len(separation), b + 1, 2, b + 1, 2)
+    tilt = tilt.transpose(0, 2, 3, 1, 4, 5)
     tables = {
         "C_t_t": tilt[:, 0, :, :, 0, :].transpose(0, 2, 1, 3).copy(),
         "C_t_Tt": tilt[:, 0, :, :, 1:, :].transpose(0, 2, 3, 1, 4).copy(),
@@ -525,7 +456,6 @@ def _tables(joint, stationary, n, feedback, separation):
 def fit_covariance_planes(
     planes, controller, *, atmosphere, field, separation, feedback, discard, checkpoints,
     solver: CovarianceCalibrationSettings | None = None,
-    field_pairs: bool = False,
 ):
     """Fit the retained HDF5 planes and assemble the packed covariance model."""
     axis = np.asarray(field, dtype=np.float64)
@@ -559,30 +489,30 @@ def fit_covariance_planes(
     # Checkpoints created before the INI controls used these exact solver values.
     original_controls = {"maximum_iterations": 500, "relative_gap": 0.10, "coma_rank_cutoff": 1e-8}
     overrides = solver_controls if solver_controls != original_controls else {}
-    if field_pairs:
-        overrides = {**overrides, "fit": "field-pairs"}
     input_settings = json.dumps(settings.record() | overrides, sort_keys=True)
     field_points_xy = _field_points(axis, axis)
     channels = 2 * (1 + len(feedback))
     diagnostics = {}
-    model_positions = field_points_xy
-    if field_pairs:
-        field_indices = {tuple(point): index for index, point in enumerate(field_points_xy)}
-        for path in planes.values():
-            with h5py.File(path) as telemetry:
-                positions = telemetry["positions"][:]
-            if not all(tuple(point) in field_indices for point in positions):
-                raise ValueError("Measured covariance positions must lie on the configured field grid.")
-            if model_positions is field_points_xy:
-                model_positions = positions
-            elif not np.array_equal(model_positions, positions):
-                raise ValueError("Covariance telemetry must share the same ordered field positions.")
-        measured = np.array([field_indices[tuple(point)] for point in model_positions])
-        tilt_channels = measured[:, None] * channels + np.arange(channels)
-        coma_channels = measured[:, None] * (6 * len(feedback)) + np.arange(6 * len(feedback))
-        selected = np.concatenate(
-            (tilt_channels.ravel(), len(field_points_xy) * channels + coma_channels.ravel())
-        )
+    model_positions = None
+    for path in planes.values():
+        with h5py.File(path) as telemetry:
+            positions = telemetry["positions"][:]
+        if model_positions is None:
+            model_positions = positions
+        elif not np.array_equal(model_positions, positions):
+            raise ValueError("Covariance telemetry must share the same ordered field positions.")
+    if model_positions is None:
+        raise ValueError("Provide at least one covariance telemetry plane.")
+    field_indices = {tuple(point): index for index, point in enumerate(field_points_xy)}
+    if not all(tuple(point) in field_indices for point in model_positions):
+        raise ValueError("Measured covariance positions must lie on the configured field grid.")
+    measured = np.array([field_indices[tuple(point)] for point in model_positions])
+    tilt_channels = measured[:, None] * channels + np.arange(channels)
+    coma_count = 6 * len(feedback)
+    coma_channels = measured[:, None] * coma_count + np.arange(coma_count)
+    selected = np.concatenate(
+        (tilt_channels.ravel(), len(field_points_xy) * channels + coma_channels.ravel())
+    )
 
     def fit_samples():
         for angle, path in sorted(planes.items()):
@@ -602,16 +532,6 @@ def fit_covariance_planes(
                 np.array([digest, input_settings]),
             )
             print(f"Fitting covariance at ZA{angle:g}", flush=True)
-            if field_pairs:
-                checkpoint = directory / FIELD_PAIR_CHECKPOINT
-                if checkpoint.is_file():
-                    with np.load(checkpoint, allow_pickle=False) as saved:
-                        if saved["input_identity"].item() != identity:
-                            raise ValueError("Field-pair checkpoint inputs do not match this fit")
-                        fitted = saved["covariance"]
-                        diagnostics[f"za{angle:g}"] = json.loads(saved["diagnostics"].item())
-                    yield _tables(fitted, None, len(model_positions), feedback, separation)
-                    continue
             if resume is None:
                 positions, native, joint = _measure(path, field_points_xy, settings)
                 prior = _tilt_prior(native, positions, separation, channels)
@@ -630,18 +550,8 @@ def fit_covariance_planes(
                 resume=resume,
                 input_identity=identity,
                 solver=solver,
-                field_pairs=field_pairs,
             )
             del joint
-            if field_pairs:
-                fitted = fitted[np.ix_(selected, selected)]
-                diagnostics[f"za{angle:g}"] = history[-1]
-                _save_solver_archive(
-                    checkpoint, input_identity=identity, covariance=fitted,
-                    diagnostics=json.dumps(history[-1]),
-                )
-                yield _tables(fitted, None, len(model_positions), feedback, separation)
-                continue
             if prior is None:
                 with np.load(directory / SOLVER_CONTEXT, allow_pickle=False) as saved:
                     prior = saved["prior"]
@@ -655,7 +565,8 @@ def fit_covariance_planes(
                 ),
             }
             yield _tables(
-                fitted, stationary, len(field_points_xy), feedback, separation
+                fitted[np.ix_(selected, selected)], stationary,
+                len(model_positions), feedback, separation,
             )
 
     model = CovarianceFunctions.from_samples(
@@ -666,8 +577,8 @@ def fit_covariance_planes(
         controller=controller,
         discard=discard,
         atmosphere=atmosphere,
-        separation=None if field_pairs else (separation, separation),
-        field_interpolation="thin-plate" if field_pairs else "linear",
+        separation=(separation, separation),
+        field_interpolation="thin-plate",
     )
     return CovarianceCalibrationResult(
         model=model,

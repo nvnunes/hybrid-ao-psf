@@ -327,7 +327,7 @@ def test_order_resolved_covariances_match_independent_recurrence_and_round_trip(
     np.testing.assert_allclose(actual.value, expected["C_Tc_Tc"][0, -1, 0, -1], rtol=1e-11)
 
 
-def test_calibrated_field_pair_fit_and_interpolation_round_trip(tmp_path):
+def test_calibrated_joint_fit_and_interpolation_round_trip(tmp_path):
     planes = {}
     for za in (0, 40):
         record = telemetry(zenith=za)
@@ -346,7 +346,6 @@ def test_calibrated_field_pair_fit_and_interpolation_round_trip(tmp_path):
         "feedback": (0.5, 1.0),
         "discard": 0,
         "checkpoints": tmp_path / "checkpoints",
-        "field_pairs": True,
     }
     result = fit_covariance_planes(planes, controller, **settings)
     assert result.diagnostics["joint_query"]["joint_correlation_min_eigenvalue"] >= -1e-12
@@ -356,7 +355,7 @@ def test_calibrated_field_pair_fit_and_interpolation_round_trip(tmp_path):
     )
     model_path = tmp_path / "covariance.json"
     save_covariance_calibration(result.model, model_path)
-    assert json.loads(model_path.read_text())["version"] == 6
+    assert json.loads(model_path.read_text())["version"] == 7
     loaded = load_covariance_calibration(model_path)
     resumed = fit_covariance_planes(planes, controller, **settings).model
 
@@ -381,7 +380,22 @@ def test_calibrated_field_pair_fit_and_interpolation_round_trip(tmp_path):
         [1 - za_weight, za_weight], w1, w2, [0.5, 0.5], [0.25, 0.75], table,
     ) / (0.75 * 0.875)
     for candidate in (result.model, loaded, resumed):
+        interpolator = candidate._interpolator
+        for name, strengths in (
+            ("C_t_t", ()),
+            ("C_t_Tt", (0.75,)),
+            ("C_Tt_Tt", (0.75, 0.875)),
+        ):
+            evaluate = getattr(interpolator, name)
+            first = evaluate(0.0, -0.5, 0.5, 0.0, *strengths, zenith_deg=20)
+            shifted = evaluate(-0.5, 0.0, 0.0, 0.5, *strengths, zenith_deg=20)
+            np.testing.assert_array_equal(first, shifted)
         actual = candidate._interpolator.C_Tt_Tc(
             *locations.ravel(), 0.75, 0.875, zenith_deg=20
         )
         np.testing.assert_allclose(actual, expected, rtol=1e-11, atol=1e-11)
+
+    header = json.loads(model_path.read_text())
+    model_path.write_text(json.dumps({**header, "version": 6}))
+    with pytest.raises(ValueError, match="unsupported .* product schema"):
+        load_covariance_calibration(model_path)

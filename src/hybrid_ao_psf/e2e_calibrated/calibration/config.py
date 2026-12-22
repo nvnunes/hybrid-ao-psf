@@ -234,7 +234,6 @@ class E2ECalibrationConfiguration:
         ngs_metrics: NGS HO metric interpolator path for calibrated prediction.
         atmosphere: Nominal zenith atmosphere represented by the covariance histories.
         covariance: Effective common interpolator controls.
-        covariance_field_pairs: Use the calibrated field-pair fit and spatial spline.
         coma: Effective response controls.
         sensing: Effective fixed-spot/simulation controls.
         reconstructor: Effective prior controls.
@@ -259,7 +258,6 @@ class E2ECalibrationConfiguration:
     covariance: CovarianceCalibrationSettings = field(
         default_factory=CovarianceCalibrationSettings
     )
-    covariance_field_pairs: bool = False
     coma: ComaCalibrationSettings = field(default_factory=ComaCalibrationSettings)
     sensing: SensingCalibrationSettings = field(
         default_factory=SensingCalibrationSettings
@@ -497,9 +495,5 @@ def _read_e2e_calibration_configuration(
     return E2ECalibrationConfiguration(
         source=source,
         atmosphere=atmosphere,
-        covariance_field_pairs=(
-            covariance_family == "calibrated"
-            and parser.has_section("covariance.calibrated")
-        ),
         **values,
     )

@@ -183,7 +183,7 @@ class _CovarianceInterpolator:
                 *[x.reshape(-1) for x in args],
             ]
         )
-        if self.field_interpolation == "thin-plate":
+        if self.field_interpolation == "thin-plate" and not self._uses_separation(name):
             coordinates = np.concatenate((points[:, 1:3], points[:, 3:5]))
             unique, inverse = np.unique(coordinates, return_inverse=True, axis=0)
             tolerance = 2 * np.finfo(self.grid_precision).eps * max(
@@ -269,7 +269,8 @@ class CovarianceFunctions:
         Each plane maps the six covariance names to values in field, feedback,
         then component order. With separation axes, stationary blocks use
         Cartesian separation in arcseconds and the coma blocks use field pairs.
-        Thin-plate interpolation uses measured field positions for all blocks.
+        The calibrated thin-plate fit uses measured field positions for the
+        coma blocks and signed separation for the tilt-only blocks.
         """
         zenith = np.asarray(zenith)
         names = FUNCTIONS if separation is None else FUNCTIONS.keys() - _STATIONARY
@@ -334,7 +335,8 @@ class CovarianceFunctions:
             atmosphere: Complete nominal zenith profile, if recorded.
             packed_coma_components: Coma axis size for an owned packed array bank.
                 Omit for dense tables.
-            field_interpolation: Linear rectangular or thin-plate field-pair weights.
+            field_interpolation: Linear or thin-plate interpolation for field-pair
+                blocks. Tilt-only blocks with separation axes use linear interpolation.
 
         Returns:
             A provider with read-only array copies and interpolators at the
@@ -347,7 +349,7 @@ class CovarianceFunctions:
         dtype = validate_psf_dtype(arrays["C_t_t"].dtype)
         separation = set(arrays).intersection(_SEPARATION_AXES)
         if field_interpolation not in ("linear", "thin-plate") or (
-            field_interpolation == "thin-plate" and separation
+            field_interpolation == "thin-plate" and not separation
         ):
             raise ValueError("Invalid spatial interpolation for covariance axes")
         if (separation and separation != set(_SEPARATION_AXES)) or (set(arrays) - separation != set(FUNCTIONS) | {
@@ -416,6 +418,8 @@ class CovarianceFunctions:
         if field_interpolation == "thin-plate" and not packed:
             packed_arrays = dict(arrays)
             for name, (left, right, _) in FUNCTIONS.items():
+                if name in _STATIONARY:
+                    continue
                 axes = [arrays["airmass"], arrays["x_arcsec"], arrays["y_arcsec"],
                         arrays["x_arcsec"], arrays["y_arcsec"]] + [b] * (left + right)
                 grid = PackedCovarianceGrid(name, axes, mapping, coma_components)
@@ -782,8 +786,7 @@ def save_covariance_calibration(
         metadata["atmosphere"] = _atmosphere_header(model.atmosphere)
     version = 5 if _SEPARATION_AXES[0] in model._interpolator.arrays else 4
     if model._interpolator.field_interpolation == "thin-plate":
-        metadata["field_interpolation"] = "thin-plate"
-        version = 6
+        version = 7
     save_product(
         path, _KIND, metadata, model._interpolator.pack(), diagnostics=diagnostics,
         version=version,
@@ -806,8 +809,9 @@ def load_covariance_calibration(path: str | Path) -> CovarianceFunctions:
     header, arrays = load_product(path, _KIND)
     if arrays is None:
         raise ValueError("covariance product requires an array file")
-    packed = header["version"] in (4, 5, 6)
-    if (header["version"] == 5) != all(key in arrays for key in _SEPARATION_AXES):
+    version = header["version"]
+    packed = version in (4, 5, 7)
+    if (version in (5, 7)) != all(key in arrays for key in _SEPARATION_AXES):
         raise ValueError("covariance axes disagree with product version")
     expected = {
         "schema",
@@ -821,12 +825,6 @@ def load_covariance_calibration(path: str | Path) -> CovarianceFunctions:
     }
     if packed:
         expected.add("coma_components")
-    method = "linear"
-    if header["version"] == 6:
-        expected.add("field_interpolation")
-        method = header.get("field_interpolation")
-        if method != "thin-plate":
-            raise ValueError("Version 6 covariance products require thin-plate field interpolation")
     if (
         (set(header) - {"precision", "producer_precision", "grid_precision", "atmosphere"})
         != expected
@@ -842,7 +840,7 @@ def load_covariance_calibration(path: str | Path) -> CovarianceFunctions:
         components = header["coma_components"]
         if type(components) is not int or components not in (2, 6):
             raise ValueError("packed covariance requires 2 or 6 coma components")
-    elif arrays["C_Tc_Tc"].shape[-1:] != (6 if header["version"] == 3 else 2,):
+    elif arrays["C_Tc_Tc"].shape[-1:] != (6 if version == 3 else 2,):
         raise ValueError("covariance array layout disagrees with product version")
     controller = _HybridFixedGainIntegrator(
         dtype=dtype,
@@ -859,5 +857,5 @@ def load_covariance_calibration(path: str | Path) -> CovarianceFunctions:
         header.get("grid_precision"),
         atmosphere=_atmosphere_from_header(header["atmosphere"]) if "atmosphere" in header else None,
         packed_coma_components=components if packed else None,
-        field_interpolation=method,
+        field_interpolation="thin-plate" if version == 7 else "linear",
     )
