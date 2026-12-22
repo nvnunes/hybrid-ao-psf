@@ -21,7 +21,7 @@ from .files import _digest, _read_calibration_manifest
 
 _PRODUCT_VERSIONS = {
     "hybrid-ao-psf-sensing-calibration": (3, 4, 5),
-    "hybrid-ao-psf-coma-response": (1, 2, 3, 5),
+    "hybrid-ao-psf-coma-response": (1, 2, 3, 5, 6),
     "hybrid-ao-psf-analytical-samples": (3,),
     "hybrid-ao-psf-covariance-functions": (1, 2, 3, 4, 5, 7),
 }

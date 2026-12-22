@@ -10,9 +10,11 @@ import numpy as np
 from astropy import units as u
 from numpy.typing import DTypeLike
 from scipy.interpolate import RegularGridInterpolator
+from scipy.special import expit
 
 from .._units import _quantity
 from .._validation import coarsest_precision, snap_coordinate_range, validate_psf_dtype
+from ..interpolation._spatial import fit_spatial_spline, spatial_weights
 from .contracts import (
     CalibrationPhotometry,
     _PhysicalRecord,
@@ -307,11 +309,99 @@ class GriddedComaResponse:
         return result.astype(self.dtype) * u.mas / u.nm
 
 
+def _magnitude_scale(magnitude, m_half):
+    return expit(0.4 * np.log(10) * (m_half - magnitude))
+
+
+@dataclass(frozen=True, kw_only=True, eq=False)
+class FieldComaResponse(_PhysicalRecord):
+    """Evaluate three coma responses from plateau amplitudes and one magnitude law.
+
+    Positions and primary plateaus pair one-for-one at sampled field nodes.
+    The higher plateaus are field-wide, ordered 5 then 7. All plateaus use
+    mas per nm OPD. The half-response magnitude can lie beyond the calibrated
+    query range.
+    """
+
+    positions: u.Quantity
+    primary_plateaus: u.Quantity
+    higher_plateaus: u.Quantity
+    m_half: u.Quantity
+    magnitude_range: u.Quantity
+    photometry: CalibrationPhotometry
+    producer_dtype: DTypeLike | None = None
+    grid_precision: DTypeLike | None = None
+    num_orders = 3
+    _spline: object = field(init=False, repr=False)
+
+    def __post_init__(self):
+        if not isinstance(self.photometry, CalibrationPhotometry):
+            raise TypeError("photometry must be CalibrationPhotometry")
+        if self.producer_dtype is not None:
+            object.__setattr__(self, "producer_dtype", validate_psf_dtype(self.producer_dtype))
+        object.__setattr__(
+            self, "grid_precision", coarsest_precision(self.dtype, self.producer_dtype, self.grid_precision),
+        )
+        for name, unit, ndim in (
+            ("positions", u.arcsec, 2),
+            ("primary_plateaus", u.mas / u.nm, 1),
+            ("higher_plateaus", u.mas / u.nm, 1),
+            ("m_half", u.mag, 0),
+            ("magnitude_range", u.mag, 1),
+        ):
+            value = _quantity(getattr(self, name), unit, name, ndim, dtype=self.dtype)
+            object.__setattr__(self, name, value)
+        if self.positions.shape != (len(self.primary_plateaus), 2) or not len(self.positions):
+            raise ValueError("each field position must have one primary coma plateau")
+        if self.higher_plateaus.shape != (2,) or np.any(self.primary_plateaus.value <= 0):
+            raise ValueError("invalid coma plateau amplitudes")
+        bounds = self.magnitude_range.value
+        if bounds.shape != (2,) or bounds[0] >= bounds[1]:
+            raise ValueError("increasing coma magnitude bounds required")
+        nodes = self.positions.to_value(u.arcsec).astype(np.float64, copy=False)
+        object.__setattr__(self, "_spline", fit_spatial_spline(nodes))
+
+    @property
+    def dtype(self):
+        return self.photometry.dtype
+
+    def prepare(self, *, dtype):
+        """Copy the fitted response to the requested prediction precision."""
+        return replace(self, photometry=replace(self.photometry, dtype=dtype))
+
+    def predict(self, *, magnitude: u.Quantity, positions: u.Quantity) -> u.Quantity:
+        """Return responses in mas/nm for each field position, ordered 3, 5, 7."""
+        field_positions = _quantity(positions, u.arcsec, "coma positions", 2, dtype=self.dtype).value
+        if field_positions.shape[-1] != 2:
+            raise ValueError("coma positions must contain Cartesian coordinates")
+        mag = _quantity(magnitude, u.mag, "coma magnitude", np.ndim(magnitude), dtype=self.dtype).value
+        mag = np.broadcast_to(mag, (len(field_positions),))
+        mag = snap_coordinate_range(
+            mag, self.magnitude_range.value, dtype=self.grid_precision, label="coma-response magnitude",
+        )
+        nodes = self.positions.value.astype(np.float64, copy=False)
+        if len(nodes) > 1:
+            field_positions = np.column_stack([
+                snap_coordinate_range(
+                    query, [axis.min(), axis.max()], dtype=self.grid_precision,
+                    label=f"coma response {name}",
+                )
+                for name, query, axis in zip(("x", "y"), field_positions.T, nodes.T, strict=True)
+            ])
+        weights = spatial_weights(nodes, self._spline, field_positions, tolerance=0)
+        primary = weights @ self.primary_plateaus.value
+        higher = np.broadcast_to(self.higher_plateaus.value, (len(primary), 2))
+        result = np.column_stack((primary, higher)) * _magnitude_scale(mag, self.m_half.value)[:, None]
+        return result.astype(self.dtype) * u.mas / u.nm
+
+
 _RESPONSE_UNITS = {"response": "mas/nm", "magnitude": "mag", "zenith": "deg"}
+_FIELD_RESPONSE_UNITS = {"response": "mas/nm", "magnitude": "mag", "position": "arcsec"}
 
 
 def save_coma_calibration(
-    model: ComaResponseModel | GriddedComaResponse, path: str | Path, *, diagnostics=None
+    model: ComaResponseModel | GriddedComaResponse | FieldComaResponse,
+    path: str | Path, *, diagnostics=None,
 ) -> None:
     """Save the fitted response and its physical ranges in a versioned manifest.
 
@@ -324,6 +414,24 @@ def save_coma_calibration(
     Raises:
         TypeError: If the input is not the expected calibration record.
     """
+    if isinstance(model, FieldComaResponse):
+        save_product(
+            path, _KIND,
+            {
+                "precision": model.dtype.name,
+                "grid_precision": model.grid_precision.name,
+                "producer_precision": model.producer_dtype.name if model.producer_dtype is not None else None,
+                "photometry": photometry_header(model.photometry),
+                "units": _FIELD_RESPONSE_UNITS,
+                "positions": model.positions.value.tolist(),
+                "primary_plateaus": model.primary_plateaus.value.tolist(),
+                "higher_plateaus": model.higher_plateaus.value.tolist(),
+                "m_half": float(model.m_half.value),
+                "magnitude_range": model.magnitude_range.value.tolist(),
+            },
+            diagnostics=diagnostics, version=6,
+        )
+        return
     if isinstance(model, GriddedComaResponse):
         save_product(
             path, _KIND,
@@ -371,7 +479,7 @@ def save_coma_calibration(
     )
 
 
-def load_coma_calibration(path: str | Path) -> ComaResponseModel | GriddedComaResponse:
+def load_coma_calibration(path: str | Path) -> ComaResponseModel | GriddedComaResponse | FieldComaResponse:
     """Load exactly the shared response schema; never search native output trees.
 
     Args:
@@ -385,6 +493,22 @@ def load_coma_calibration(path: str | Path) -> ComaResponseModel | GriddedComaRe
         ValueError: If its schema or numerical contents are invalid.
     """
     header, arrays = load_product(path, _KIND)
+    if header["version"] == 6:
+        if arrays is not None or header.get("units") != _FIELD_RESPONSE_UNITS or set(header) != {
+            "schema", "version", "precision", "producer_precision", "grid_precision", "units",
+            "photometry", "positions", "primary_plateaus", "higher_plateaus", "m_half", "magnitude_range",
+        }:
+            raise ValueError("invalid field coma model fields/units")
+        return FieldComaResponse(
+            positions=header["positions"] * u.arcsec,
+            primary_plateaus=header["primary_plateaus"] * (u.mas / u.nm),
+            higher_plateaus=header["higher_plateaus"] * (u.mas / u.nm),
+            m_half=header["m_half"] * u.mag,
+            magnitude_range=header["magnitude_range"] * u.mag,
+            photometry=read_photometry_header(header["photometry"], dtype=header["precision"]),
+            producer_dtype=header["producer_precision"],
+            grid_precision=header["grid_precision"],
+        )
     if header["version"] == 5:
         if arrays is None or header["units"] != _RESPONSE_UNITS or set(header) - {
             "schema", "version", "array_file", "array_file_sha256", "precision",

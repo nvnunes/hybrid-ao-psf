@@ -15,6 +15,7 @@ from hybrid_ao_psf import (
     TelemetryCalibration,
     ZenithTelemetry,
     fit_calibrated_fourier,
+    load_coma_calibration,
     load_e2e_calibration_configuration,
     load_reconstructor_measurements,
     load_sensing_measurements,
@@ -67,6 +68,56 @@ def test_fit_coma_requires_zenith_planes(tmp_path):
     calibration = _calibration(tmp_path, [])
     with pytest.raises(ValueError, match="No coma telemetry planes"):
         calibration.fit_coma()
+
+
+def test_field_coma_fits_one_spatial_and_magnitude_model_across_zeniths(tmp_path):
+    positions = np.array([[-10, -10], [-10, 10], [10, -10], [10, 10]], dtype=float)
+    magnitudes = np.array([8, 14, 17, 19, 20], dtype=float)
+    half = 19.6
+    scale = 1 / (1 + 10 ** (0.4 * (magnitudes - half)))
+    modes = np.random.default_rng(17).normal(size=(4, 16, 3, 2))
+    planes = []
+    for index, angle in enumerate((0, 20, 30, 40)):
+        plateaus = np.column_stack((
+            0.12 + 0.001 * positions[:, 0] + 0.002 * index,
+            np.full(4, 0.11),
+            np.full(4, 0.10),
+        ))
+        tilt = np.einsum("fsna,fn,m->fsma", modes, plateaus, scale) + index
+        tilt[:, :, -1] *= 2  # The R = 20 measurement is outside the fit range.
+        path = tmp_path / f"coma-za{angle}.h5"
+        with h5py.File(path, "w") as data:
+            data.attrs.update(schema="hybrid-ao-psf-coma-telemetry-reduced/1", zenith_deg=angle, noise_draws=4)
+            data["positions"] = positions
+            data["phase_numbers"] = np.arange(1, 17)
+            data["magnitudes"] = magnitudes
+            data["coma"] = modes.reshape(4, 16, 6) + index
+            data["tilt_batches"] = np.repeat(tilt[:, :, :, None, :], 4, axis=3)
+            data["tilt_noiseless"] = tilt
+        planes.append(ZenithTelemetry(
+            zenith_angle=angle * u.deg,
+            coma_path=path,
+            covariance_path=tmp_path / f"covariance-za{angle}.h5",
+            sensing_path=tmp_path / f"sensing-za{angle}.h5",
+        ))
+
+    calibration = _calibration(tmp_path, planes)
+    result = calibration.fit_coma(magnitude_range=[8, 19] * u.mag)
+    path = calibration.save_coma(result, output=tmp_path / "models")
+    loaded = load_coma_calibration(path)
+    query = np.array([[0, 0], [10, 10]]) * u.arcsec
+    prediction = loaded.predict(positions=query, magnitude=[14, 19] * u.mag)
+    expected = np.array([[0.123, 0.11, 0.10], [0.133, 0.11, 0.10]]) * scale[[1, 3], None]
+    np.testing.assert_allclose(prediction.to_value(u.mas / u.nm), expected, rtol=1e-8)
+    assert loaded.m_half.value == pytest.approx(half)
+    assert tuple(result.diagnostics["zenith_deg"]) == (0, 20, 30, 40)
+    prepared = loaded.prepare(dtype=np.float32)
+    assert prepared.producer_dtype == np.float64
+    assert prepared.predict(positions=query, magnitude=14 * u.mag).dtype == np.float32
+    with pytest.raises(ValueError, match="outside the calibrated range"):
+        loaded.predict(positions=query, magnitude=20 * u.mag)
+    with pytest.raises(TypeError, match="zenith_angle"):
+        loaded.predict(positions=query, magnitude=14 * u.mag, zenith_angle=20 * u.deg)
 
 
 def test_coma_reads_each_files_sampling_without_opening_other_families(tmp_path):

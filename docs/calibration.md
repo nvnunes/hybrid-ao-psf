@@ -150,10 +150,16 @@ per realization and magnitude.
 | `tilt_batches` | `(direction, realization, magnitude, 4, 2)` | WFS tilt by detector batch in mas |
 | `tilt_noiseless` | `(direction, realization, magnitude, 2)` | Noiseless WFS tilt in mas |
 
-Use the same field coordinates and field order at every zenith.
-`TelemetryCalibration.fit_coma()` fits all zeniths at each field knot on a
-complete Cartesian grid. Full or reduced on-axis data give a field-independent
-response.
+Use the same complete Cartesian field grid and field order at every
+zenith. `TelemetryCalibration.fit_coma()` centres the coma coefficients and
+WFS centroid shifts at each field position and zenith angle. It fits one
+model directly to the centred shifts from all zenith planes. The model
+has a primary-coma plateau at each
+position and one field-wide plateau for each higher order. A thin-plate
+spline supplies the primary plateau at the requested position, and one
+shared half-response magnitude scales all three plateaus. Pass
+`magnitude_range` to select the measured magnitudes used in this fit.
+Primary-only on-axis data use the field-independent fit.
 
 In either format, use realization and draw counts divisible by four and a
 common strictly increasing magnitude grid with at least two magnitudes across
@@ -361,11 +367,11 @@ field-centre weights from loaded covariance/prior products, with I for one NGS.
 `solve_lo_reconstructor()` exposes the same solver for supplied physical
 covariance matrices. Neither operation conditions matrices or normalizes blocks.
 
-The primary-only coma fit estimates scalar and matrix responses with
+The on-axis primary-only coma fit estimates scalar and matrix responses with
 wavefront bootstrap and detector-batch diagnostics. The three-order fit
 uses joint least squares on the mean WFS tilts to estimate one scalar per
 coma order. It reports wavefront bootstrap and split-half estimates. Both
-fit the primary magnitude–airmass law. For three orders, evaluate the law
+fit the on-axis primary magnitude–airmass law. For three orders, evaluate the law
 on a magnitude grid and retain the measured order-5 and order-7 values
 at their original knots. Prediction interpolates all three orders in
 magnitude and airmass using a single field-independent response.
@@ -480,7 +486,9 @@ Primary-only covariance and coma NPZ records and fitted products use
 version 2 with a precision declaration. Their three-order counterparts use
 version 3. This includes generic calibration sample NPZs with six coma
 components and covariance and coma measurement NPZs. The shared gridded
-coma product uses a version-5 JSON manifest and a companion NPZ.
+coma product uses a version-5 JSON manifest and a companion NPZ. The
+field-calibrated coma product stores its field nodes, plateau amplitudes
+and magnitude law in a version-6 JSON manifest.
 The covariance tables keep every order pairing and every cross-covariance
 with tilt. Version-1 inputs remain readable. Loaders preserve stored numeric
 values and leave producer precision unspecified when the manifest omits it.

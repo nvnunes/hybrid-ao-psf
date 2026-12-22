@@ -37,7 +37,12 @@ from ..e2e_calibrated.prediction import (
     _NgsDiagnostics,
 )
 from ..fitted._atmosphere import _check_atmosphere
-from ..fitted.coma import ComaResponseModel, GriddedComaResponse, load_coma_calibration
+from ..fitted.coma import (
+    ComaResponseModel,
+    FieldComaResponse,
+    GriddedComaResponse,
+    load_coma_calibration,
+)
 from ..fitted.covariance import (
     CovarianceFunctions,
     load_covariance_calibration,
@@ -64,7 +69,7 @@ class PrecomputedInputs:
 
     dtype: DTypeLike = np.float32
     covariance: CovarianceFunctions
-    coma: ComaResponseModel | GriddedComaResponse
+    coma: ComaResponseModel | GriddedComaResponse | FieldComaResponse
     sensing: SensingModel
     reconstructor: ReconstructorNoiseModel
     ngs_metrics: PsfMetricProvider
@@ -110,7 +115,7 @@ class PrecomputedInputs:
             object.__setattr__(self, "ngs_metrics", self.ngs_metrics._with_dtype(dtype))
         for name, cls in (
             ("covariance", CovarianceFunctions),
-            ("coma", (ComaResponseModel, GriddedComaResponse)),
+            ("coma", (ComaResponseModel, GriddedComaResponse, FieldComaResponse)),
             ("sensing", SensingModel),
             ("reconstructor", ReconstructorNoiseModel),
         ):
@@ -234,11 +239,12 @@ class _FittedLoLookup:
             zenith_angle=self.zenith,
             family=family,
         )
-        coma = products.coma.predict(
-            magnitude=magnitudes,
-            zenith_angle=self.zenith,
-            positions=positions,
-        )
+        if isinstance(products.coma, FieldComaResponse):
+            coma = products.coma.predict(magnitude=magnitudes, positions=positions)
+        else:
+            coma = products.coma.predict(
+                magnitude=magnitudes, zenith_angle=self.zenith, positions=positions,
+            )
         photons = products.coma.photometry.magnitude_to_photons_per_frame(magnitudes)
         if np.any(photons.value <= 0):
             raise ValueError("positive photon counts required")

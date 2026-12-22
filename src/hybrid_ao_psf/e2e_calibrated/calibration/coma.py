@@ -15,7 +15,7 @@ from numpy.typing import DTypeLike
 from ..._io import atomic_output_path
 from ..._units import _angle, _quantity
 from ..._validation import coarsest_precision, validate_psf_dtype
-from ...fitted.coma import ComaResponseModel, GriddedComaResponse
+from ...fitted.coma import ComaResponseModel, FieldComaResponse, GriddedComaResponse
 from ...fitted.coma import save_coma_calibration as save_coma_calibration_product
 from ...fitted.contracts import CalibrationPhotometry, _count
 from ...fitted.products import (
@@ -133,17 +133,17 @@ class ComaCalibrationResult:
     """Fitted coma response and immutable regression diagnostics.
 
     Attributes:
-        model: Fitted response law for primary coma or a table for three orders.
+        model: Fitted response for primary coma or all three orders.
         diagnostics: Per-plane scalar/matrix/bootstrap estimates and joint-law
             checks. Array dimensions are retained as tuples; undefined optional
             matrix/half uncertainties are None, never invented finite values.
     """
 
-    model: ComaResponseModel | GriddedComaResponse
+    model: ComaResponseModel | GriddedComaResponse | FieldComaResponse
     diagnostics: Mapping
 
     def __post_init__(self):
-        if not isinstance(self.model, (ComaResponseModel, GriddedComaResponse)):
+        if not isinstance(self.model, (ComaResponseModel, GriddedComaResponse, FieldComaResponse)):
             raise TypeError("model must be a fitted coma response")
         object.__setattr__(
             self, "diagnostics", immutable_metadata(_diagnostics(self.diagnostics))
@@ -432,7 +432,8 @@ def load_coma_measurements(path: str | Path) -> ComaCalibrationMeasurements:
         )
 
 def save_coma_calibration(
-    model: ComaResponseModel | GriddedComaResponse | ComaCalibrationResult, path: str | Path
+    model: ComaResponseModel | GriddedComaResponse | FieldComaResponse | ComaCalibrationResult,
+    path: str | Path,
 ) -> None:
     """Save the fitted model and, when supplied, its calibration diagnostics."""
     if isinstance(model, ComaCalibrationResult):

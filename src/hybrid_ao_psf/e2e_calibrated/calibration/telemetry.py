@@ -17,7 +17,6 @@ from astropy import units as u
 from numpy.typing import ArrayLike, DTypeLike
 
 from ..._units import _angle, _quantity
-from ...fitted.coma import GriddedComaResponse
 from ...fitted.contracts import CalibrationPhotometry, _count
 from .coma import (
     ComaCalibrationMeasurements,
@@ -44,6 +43,7 @@ from .covariance import (
     CovarianceCalibrationResult,
     measure_covariance_calibration,
 )
+from .field_coma import build_field_coma_calibration
 from .reconstructor import (
     ReconstructorCalibrationMeasurements,
 )
@@ -450,47 +450,25 @@ class TelemetryCalibration(_CalibrationWorkflow):
             ),
         )
 
-    def fit_coma(self, *, magnitude_grid: u.Quantity | None = None) -> ComaCalibrationResult:
-        """Fit the coma law at each field knot and combine the fitted responses.
+    def fit_coma(self, *, magnitude_range: u.Quantity | None = None) -> ComaCalibrationResult:
+        """Fit the field coma model jointly over the configured zenith measurements.
 
-        The field axes must form a complete Cartesian grid across all zeniths.
-        On-axis records continue to produce the ordinary field-independent fit.
+        Optionally restrict the measured magnitudes used for the field fit.
+        Single-position primary-only telemetry uses the on-axis calibration workflow.
         """
         positions = self.coma_positions()
-        if np.array_equal(positions, [[0.0, 0.0]]):
-            return self.build_coma(self.measure_coma(), magnitude_grid=magnitude_grid)
-        x, y = (np.unique(axis) for axis in positions.T)
-        if len(x) * len(y) != len(positions):
+        if np.prod([len(np.unique(axis)) for axis in positions.T]) != len(positions):
             raise ValueError("Coma field calibration requires a complete Cartesian grid.")
-        fits = {}
-        for px, py in product(x, y):
-            fits[px, py] = self.build_coma(
-                self.measure_coma(position=(px, py)), magnitude_grid=magnitude_grid
-            )
-        first = fits[x[0], y[0]].model
-        if not isinstance(first, GriddedComaResponse):
-            raise TypeError("Coma field calibration requires three coma orders.")
-        arrays = first.arrays
-        response = np.stack([
-            np.stack([
-                fits[px, py].model.arrays["response_mas_per_nm"][:, 0, 0, :, :]
-                for py in y
-            ], axis=1)
-            for px in x
-        ], axis=1)
-        return ComaCalibrationResult(
-            model=GriddedComaResponse.from_samples(
-                zenith=arrays["zenith_deg"],
-                x=x,
-                y=y,
-                magnitude=arrays["magnitude"],
-                response=response,
-                photometry=first.photometry,
-                grid_precision=first.grid_precision,
-            ),
-            diagnostics={
-                f"{px:.17g},{py:.17g}": fit.diagnostics for (px, py), fit in fits.items()
-            },
+        measurements = [tuple(self.measure_coma(position=tuple(point))) for point in positions]
+        if len(positions) == 1 and measurements[0][0].response.coma.shape[1] == 2:
+            if magnitude_range is not None:
+                raise ValueError("a magnitude range requires three-order coma measurements")
+            return self.build_coma(measurements[0])
+        return build_field_coma_calibration(
+            positions * u.arcsec,
+            measurements,
+            dtype=self.configuration.dtype,
+            magnitude_range=magnitude_range,
         )
 
     def read_sensing(self) -> Iterator[SensingCalibrationMeasurements]:

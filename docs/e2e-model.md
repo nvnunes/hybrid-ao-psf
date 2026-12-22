@@ -47,10 +47,10 @@ required. The loader uses the representation recorded in the manifest.
 Analytical and Calibrated covariance fits use signed Cartesian separation
 for tilt-only blocks and absolute field positions for blocks involving
 coma. The Calibrated fit uses thin-plate interpolation for blocks involving
-coma. Three-order
-coma products use a common interpolator. The Analytical response varies
-with field position. The Calibrated response uses a single field entry
-that applies across the field.
+coma. The field-calibrated coma response evaluates a
+thin-plate spline for the primary plateau and field-wide plateaus for
+orders 5 and 7. A shared magnitude law scales the three responses. The
+Analytical coma product interpolates its sampled response table.
 
 [Analytical sampling and fitting](analytical.md#sampling-and-fitting) and
 [E2E calibration](calibration.md) produce these files independently. Load
